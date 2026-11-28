@@ -10,6 +10,7 @@ mod benchmarks;
 mod cue;
 mod diagnostics;
 mod digest;
+mod file_assoc;
 mod fonts;
 mod gain;
 mod gapless_ui;
@@ -25,6 +26,7 @@ mod plugins;
 mod presence;
 mod relink;
 mod save_worker;
+mod search;
 mod settings;
 mod tagging;
 mod taskbar;
@@ -42,7 +44,8 @@ use library::{
 };
 use rand::seq::SliceRandom;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    io::Write,
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
@@ -59,7 +62,6 @@ struct Playing {
     id: TrackId,
     counted: bool,
     lastfm: lastfm::Listen,
-    track: Track,
     sink: audio::AudioTrack,
     duration: Option<Duration>,
     media: Media,
@@ -90,21 +92,82 @@ struct SavedTrack {
 }
 
 enum PlaylistDialog {
-    Name { target: Option<usize>, name: String },
+    Name {
+        target: Option<usize>,
+        name: String,
+    },
+    Smart {
+        target: Option<usize>,
+        name: String,
+        query: String,
+    },
     Delete(usize),
 }
 
+#[derive(Clone, Copy)]
 enum TrackEdit {
-    Remove,
+    /// Swap adjacent rows (context menu).
     Move(usize),
+    /// Remove a row and insert it before the target (drag and drop).
+    Reorder(usize),
+}
+
+/// Pure membership evaluation for a saved smart query. Metadata is keyed by
+/// `library::path_key`; paths without metadata still match path/file terms.
+fn smart_query_members(
+    query: &str,
+    universe: &[PathBuf],
+    metadata: &HashMap<String, TrackInfo>,
+) -> Vec<PathBuf> {
+    let query = search::Query::compile(query);
+    universe
+        .iter()
+        .filter(|path| {
+            if let Some(info) = metadata.get(&library::path_key(path)) {
+                query.matches(Some(info), path)
+            } else {
+                query.matches(Some(&TrackInfo::read(path)), path)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn apply_track_edit<T>(items: &mut Vec<T>, index: usize, edit: TrackEdit) {
+    match edit {
+        TrackEdit::Move(other) if index.max(other) < items.len() => items.swap(index, other),
+        TrackEdit::Reorder(target) if index < items.len() => {
+            let item = items.remove(index);
+            items.insert(target.min(items.len()), item);
+        }
+        _ => {}
+    }
+}
+
+/// Enough state to restore one playlist after a track-level edit. The metadata
+/// copy is in-memory only; it is rebuilt from the cache when absent.
+#[derive(Clone)]
+struct PlaylistSnapshot {
+    list: usize,
+    tracks: Vec<PathBuf>,
+    ids: Vec<TrackId>,
+    metadata: Vec<TrackInfo>,
+    has_view: bool,
+    sort: Sort,
+    descending: bool,
+    favorites: Option<Vec<Option<TrackId>>>,
 }
 
 enum PlaylistAction {
     TogglePin,
     Rename,
+    EditSmartQuery,
+    RefreshSmart,
+    MakeNormal,
     Copy,
     Delete,
-    Export,
+    ExportAbsolute,
+    ExportRelative,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -130,6 +193,130 @@ enum HeaderAction {
     Plugins,
     Discord,
     GitHub,
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    PlayPause,
+    Next,
+    Previous,
+    Stop,
+    Mute,
+    Favorite,
+    Shuffle,
+    Undo,
+    Redo,
+}
+
+fn shortcut(modifiers: egui::Modifiers, key: egui::Key) -> Option<Shortcut> {
+    let plain = modifiers == egui::Modifiers::default();
+    if plain && key == egui::Key::Space {
+        Some(Shortcut::PlayPause)
+    } else if plain && key == egui::Key::N {
+        Some(Shortcut::Next)
+    } else if plain && key == egui::Key::P {
+        Some(Shortcut::Previous)
+    } else if plain && key == egui::Key::S {
+        Some(Shortcut::Stop)
+    } else if plain && key == egui::Key::M {
+        Some(Shortcut::Mute)
+    } else if plain && key == egui::Key::F {
+        Some(Shortcut::Favorite)
+    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::S {
+        Some(Shortcut::Shuffle)
+    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::ArrowRight {
+        Some(Shortcut::Next)
+    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::ArrowLeft {
+        Some(Shortcut::Previous)
+    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::Z {
+        Some(Shortcut::Undo)
+    } else if (modifiers == (egui::Modifiers::CTRL | egui::Modifiers::SHIFT) && key == egui::Key::Z)
+        || (modifiers == egui::Modifiers::CTRL && key == egui::Key::Y)
+    {
+        Some(Shortcut::Redo)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn plain_keys_map_to_transport_actions() {
+        let plain = egui::Modifiers::default();
+        assert_eq!(shortcut(plain, egui::Key::Space), Some(Shortcut::PlayPause));
+        assert_eq!(shortcut(plain, egui::Key::N), Some(Shortcut::Next));
+        assert_eq!(shortcut(plain, egui::Key::P), Some(Shortcut::Previous));
+        assert_eq!(shortcut(plain, egui::Key::S), Some(Shortcut::Stop));
+        assert_eq!(shortcut(plain, egui::Key::M), Some(Shortcut::Mute));
+        assert_eq!(shortcut(plain, egui::Key::F), Some(Shortcut::Favorite));
+    }
+
+    #[test]
+    fn ctrl_modifiers_are_not_treated_as_plain_keys() {
+        assert_eq!(
+            shortcut(egui::Modifiers::CTRL, egui::Key::S),
+            Some(Shortcut::Shuffle)
+        );
+        assert_eq!(
+            shortcut(egui::Modifiers::CTRL, egui::Key::ArrowRight),
+            Some(Shortcut::Next)
+        );
+        assert_eq!(shortcut(egui::Modifiers::CTRL, egui::Key::Space), None);
+        assert_eq!(shortcut(egui::Modifiers::SHIFT, egui::Key::N), None);
+    }
+
+    #[test]
+    fn undo_and_redo_have_distinct_modifiers() {
+        assert_eq!(
+            shortcut(egui::Modifiers::CTRL, egui::Key::Z),
+            Some(Shortcut::Undo)
+        );
+        assert_eq!(
+            shortcut(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z),
+            Some(Shortcut::Redo)
+        );
+        assert_eq!(
+            shortcut(egui::Modifiers::CTRL, egui::Key::Y),
+            Some(Shortcut::Redo)
+        );
+    }
+}
+
+#[cfg(test)]
+mod queue_title_tests {
+    use super::*;
+
+    fn info(title: &str) -> TrackInfo {
+        TrackInfo {
+            title: title.into(),
+            ..TrackInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_missing_owning_view_does_not_borrow_a_title_from_another_playlist() {
+        let views = HashMap::from([(
+            1,
+            PlaylistView::build(vec![info("Unrelated track")], Sort::Added, false),
+        )]);
+
+        assert_eq!(Player::view_title(&views, 0, 0), None);
+        assert_eq!(
+            Player::view_title(&views, 1, 0).as_deref(),
+            Some("Unrelated track")
+        );
+    }
+
+    #[test]
+    fn an_empty_title_is_not_used_for_a_queued_label() {
+        let views = HashMap::from([(0, PlaylistView::build(vec![info("")], Sort::Added, false))]);
+        assert_eq!(Player::view_title(&views, 0, 0), None);
+    }
 }
 
 struct ThemeDraft {
@@ -138,6 +325,7 @@ struct ThemeDraft {
     font_error: String,
     background: background::Settings,
     themes: Vec<theme::NamedTheme>,
+    saved_themes_changed: bool,
     selected: Option<usize>,
     name: String,
     theme_error: String,
@@ -162,11 +350,217 @@ struct CoverViewer {
     cover: background::Cover,
     title: String,
     artist: String,
+    source: Option<PathBuf>,
 }
 
-struct Notice {
-    message: String,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TagAction {
+    #[default]
+    Keep,
+    Set,
+    Clear,
+}
+
+impl TagAction {
+    const ALL: [Self; 3] = [Self::Keep, Self::Set, Self::Clear];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "Keep",
+            Self::Set => "Set",
+            Self::Clear => "Clear",
+        }
+    }
+}
+
+#[derive(Default)]
+struct TagField {
+    action: TagAction,
+    value: String,
+}
+
+impl TagField {
+    fn value(&self) -> Option<String> {
+        match self.action {
+            TagAction::Keep => None,
+            TagAction::Clear => Some(String::new()),
+            TagAction::Set => Some(self.value.trim().to_owned()),
+        }
+    }
+}
+
+/// One bulk-edit dialog for a multi-row playlist selection.
+#[derive(Default)]
+struct TagEditor {
+    paths: Vec<PathBuf>,
+    title: TagField,
+    artist: TagField,
+    album: TagField,
+    album_artist: TagField,
+    genre: TagField,
+    year: TagField,
+}
+
+struct TagJob {
+    total: usize,
+    received: usize,
+    errors: Vec<String>,
+    rx: mpsc::Receiver<Result<(), String>>,
+}
+
+const STATUS_VISIBLE: Duration = Duration::from_secs(3);
+const STATUS_FADE: Duration = Duration::from_millis(450);
+
+/// Tracks how long the current `Player.status` text has been on screen.
+///
+/// The status text itself stays a plain `String`, so every existing write site
+/// keeps working. One-shot messages (`"Audio output changed. Playback paused."`)
+/// disappear after three seconds. Messages ending in an ellipsis are progress
+/// reports and stay until a worker replaces them, so a long import does not
+/// vanish while it is still running.
+#[derive(Debug)]
+struct StatusTimer {
+    shown: String,
     started: Instant,
+    hold: bool,
+}
+
+impl StatusTimer {
+    fn new() -> Self {
+        Self {
+            shown: String::new(),
+            started: Instant::now(),
+            hold: false,
+        }
+    }
+
+    /// Progress reports and state-bearing errors must not fade away while
+    /// they are still true. The signal-path panel reads the audio error text
+    /// from `status`, so it has to stay until the sink recovers.
+    fn is_held(message: &str) -> bool {
+        message.contains('…')
+            || message.contains("...")
+            || message.starts_with("Audio output:")
+            || message.starts_with("Could not reopen the audio output:")
+            || message.starts_with("Could not load playlists:")
+    }
+
+    /// Restarts the timer unconditionally, used by explicit notices.
+    fn arm(&mut self, message: &str) {
+        self.shown = message.to_owned();
+        self.started = Instant::now();
+        self.hold = Self::is_held(message);
+    }
+
+    /// Restarts only when the status text changed, used once per UI frame.
+    fn observe(&mut self, message: &str) {
+        if self.shown != message {
+            self.arm(message);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.shown.clear();
+        self.started = Instant::now();
+        self.hold = false;
+    }
+
+    fn alpha_at(&self, now: Instant) -> f32 {
+        if self.shown.is_empty() || self.hold {
+            return 1.0;
+        }
+        let elapsed = now.saturating_duration_since(self.started);
+        (STATUS_VISIBLE.saturating_sub(elapsed).as_secs_f32() / STATUS_FADE.as_secs_f32())
+            .clamp(0.0, 1.0)
+    }
+
+    fn expired_at(&self, now: Instant) -> bool {
+        !self.shown.is_empty()
+            && !self.hold
+            && now.saturating_duration_since(self.started) >= STATUS_VISIBLE
+    }
+
+    fn repaint_after(&self, now: Instant) -> Option<Duration> {
+        if self.shown.is_empty() || self.hold {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.started);
+        let fade_start = STATUS_VISIBLE.saturating_sub(STATUS_FADE);
+        Some(if elapsed < fade_start {
+            fade_start - elapsed
+        } else {
+            Duration::from_millis(16)
+        })
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    fn timer(message: &str) -> StatusTimer {
+        let mut timer = StatusTimer::new();
+        timer.arm(message);
+        timer
+    }
+
+    #[test]
+    fn one_shot_status_fades_and_expires() {
+        let timer = timer("Audio output changed. Playback paused.");
+        let started = timer.started;
+        assert_eq!(timer.alpha_at(started + Duration::from_secs(2)), 1.0);
+        let fading = timer.alpha_at(started + Duration::from_millis(2700));
+        assert!((0.0..1.0).contains(&fading), "unexpected alpha {fading}");
+        assert_eq!(timer.alpha_at(started + STATUS_VISIBLE), 0.0);
+        assert!(timer.expired_at(started + STATUS_VISIBLE));
+    }
+
+    #[test]
+    fn progress_status_stays_until_it_is_replaced() {
+        let timer = timer("Importing audio…");
+        let late = timer.started + Duration::from_secs(30);
+        assert!(timer.hold);
+        assert_eq!(timer.alpha_at(late), 1.0);
+        assert!(!timer.expired_at(late));
+        assert_eq!(timer.repaint_after(late), None);
+    }
+
+    #[test]
+    fn audio_failure_stays_visible_but_the_pause_notice_fades() {
+        let failure = timer("Audio output: device is in use");
+        let late = failure.started + Duration::from_secs(30);
+        assert!(failure.hold);
+        assert!(!failure.expired_at(late));
+
+        let paused = timer("Audio output changed. Playback paused.");
+        assert!(!paused.hold);
+        assert!(paused.expired_at(paused.started + STATUS_VISIBLE));
+    }
+
+    #[test]
+    fn repaint_wakes_for_the_fade_window() {
+        let timer = timer("Undid playlist edit.");
+        assert_eq!(
+            timer.repaint_after(timer.started),
+            Some(STATUS_VISIBLE - STATUS_FADE)
+        );
+        assert_eq!(
+            timer.repaint_after(timer.started + Duration::from_millis(2600)),
+            Some(Duration::from_millis(16))
+        );
+    }
+
+    #[test]
+    fn observing_restarts_only_for_a_new_message() {
+        let mut timer = timer("Old message");
+        let old = timer.started;
+        timer.observe("Old message");
+        assert_eq!(timer.started, old);
+        timer.observe("Audio output changed. Playback paused.");
+        assert!(timer.started >= old);
+        assert!(!timer.expired_at(timer.started + Duration::from_secs(2)));
+        assert!(!timer.hold);
+    }
 }
 
 impl TrackProperties {
@@ -295,8 +689,8 @@ struct SearchResults {
 }
 
 impl SearchResults {
-    fn new(list: usize, query: &str, playlist: &Playlist, view: Option<&PlaylistView>) -> Self {
-        let needle = query.to_lowercase();
+    fn new(list: usize, text: &str, playlist: &Playlist, view: Option<&PlaylistView>) -> Self {
+        let query = search::Query::compile(text);
         let mut rows = Vec::new();
         let mut count = 0;
         let mut indexed = 0;
@@ -307,8 +701,11 @@ impl SearchResults {
                 match row {
                     PlaylistRow::Album(label) => album = Some(label),
                     PlaylistRow::Track(index) => {
+                        let Some(path) = playlist.tracks.get(*index) else {
+                            continue;
+                        };
                         let track = &view.tracks[*index];
-                        if !needle.contains('\0') && track.search_key.contains(&needle) {
+                        if query.matches(Some(track), path) {
                             if let Some(label) = album.take() {
                                 rows.push(PlaylistRow::Album(label.clone()));
                             }
@@ -320,24 +717,138 @@ impl SearchResults {
             }
         }
         for (index, path) in playlist.tracks.iter().enumerate().skip(indexed) {
-            if file_title(path).to_lowercase().contains(&needle) {
+            if query.matches(None, path) {
                 rows.push(PlaylistRow::Track(index));
                 count += 1;
             }
         }
         Self {
             list,
-            query: query.into(),
+            query: text.into(),
             rows,
             count,
         }
     }
 }
 
+#[cfg(test)]
+mod search_results_tests {
+    use super::*;
+
+    fn playlist() -> Playlist {
+        Playlist {
+            name: "Test".into(),
+            tracks: vec![
+                PathBuf::from("Music/A/Help.flac"),
+                PathBuf::from("Music/B/Other.flac"),
+            ],
+            ids: vec![],
+            pinned: false,
+            sidebar_position: None,
+            sort: Sort::Added,
+            descending: false,
+            smart_query: None,
+        }
+    }
+
+    #[test]
+    fn search_skips_rows_removed_while_the_view_is_being_rebuilt() {
+        let mut list = playlist();
+        let view = PlaylistView::build(vec![TrackInfo::default(); 2], Sort::Added, false);
+        list.tracks.pop();
+        let result = SearchResults::new(0, "file:flac", &list, Some(&view));
+        assert_eq!(result.count, 1);
+        assert!(matches!(result.rows.as_slice(), [PlaylistRow::Track(0)]));
+    }
+
+    #[test]
+    fn field_queries_filter_indexed_rows_and_unindexed_paths() {
+        let list = playlist();
+        let mut info = TrackInfo {
+            title: "Help!".into(),
+            artist: "The Beatles".into(),
+            ..Default::default()
+        };
+        info.prepare_search(&list.tracks[0]);
+        let view = PlaylistView::build(vec![info], Sort::Added, false);
+
+        let by_artist = SearchResults::new(0, "artist:beatles", &list, Some(&view));
+        assert_eq!(by_artist.count, 1);
+        assert!(matches!(by_artist.rows.as_slice(), [PlaylistRow::Track(0)]));
+
+        let by_file = SearchResults::new(0, "file:other.flac", &list, Some(&view));
+        assert_eq!(by_file.count, 1);
+        assert!(matches!(by_file.rows.as_slice(), [PlaylistRow::Track(1)]));
+
+        let no_match = SearchResults::new(0, "-path:music", &list, Some(&view));
+        assert_eq!(no_match.count, 0);
+    }
+}
+
+#[cfg(test)]
+mod smart_playlist_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn info(title: &str, artist: &str) -> TrackInfo {
+        let mut info = TrackInfo {
+            title: title.into(),
+            artist: artist.into(),
+            ..Default::default()
+        };
+        info.prepare_search(Path::new("Music/A/Help.flac"));
+        info
+    }
+
+    #[test]
+    fn saved_query_filters_the_library_universe() {
+        let universe = vec![
+            PathBuf::from("Music/A/Help.flac"),
+            PathBuf::from("Music/B/Other.flac"),
+        ];
+        let metadata = HashMap::from([
+            (
+                library::path_key(&universe[0]),
+                info("Help!", "The Beatles"),
+            ),
+            (
+                library::path_key(&universe[1]),
+                info("Other", "Miles Davis"),
+            ),
+        ]);
+        let members = smart_query_members("artist:beatles", &universe, &metadata);
+        assert_eq!(members, vec![universe[0].clone()]);
+    }
+
+    #[test]
+    fn path_terms_work_without_cached_metadata() {
+        let universe = vec![PathBuf::from("Music/B/Other.flac")];
+        let members = smart_query_members("file:other.flac", &universe, &HashMap::new());
+        assert_eq!(members, universe);
+    }
+
+    #[test]
+    fn old_saved_playlists_default_to_a_normal_playlist() {
+        let playlist: Playlist = serde_json::from_str(
+            r#"{"name":"Old","tracks":[],"ids":[],"pinned":false,
+                "sidebar_position":null,"sort":"Album","descending":false}"#,
+        )
+        .expect("old playlist loads");
+        assert_eq!(playlist.smart_query, None);
+    }
+}
+
+#[derive(Default)]
+struct FacetCache {
+    list: usize,
+    values: Vec<search::Facet>,
+}
+
 #[derive(Default)]
 struct Dialogs {
     playlist_dialog: Option<PlaylistDialog>,
     track_properties: Option<TrackProperties>,
+    tag_editor: Option<TagEditor>,
     cover_viewer: Option<CoverViewer>,
     activity_open: bool,
     plugins_open: bool,
@@ -352,8 +863,11 @@ struct Player {
     media_job: Option<(u64, mpsc::Receiver<Media>)>,
     media_generation: u64,
     property_jobs: HashMap<PathBuf, mpsc::Receiver<TrackProperties>>,
+    tag_job: Option<TagJob>,
     cached_favorite: Option<(TrackId, bool)>,
     search_deadline: Option<Instant>,
+    facets: Option<FacetCache>,
+    facets_expanded: bool,
     dialogs: Dialogs,
     indexer: metadata_cache::Indexer,
     save_worker: save_worker::SaveWorker,
@@ -366,14 +880,12 @@ struct Player {
     playing: Option<Playing>,
     library: Library,
     library_path: PathBuf,
-    library_needs_backup: bool,
-    playback_needs_backup: bool,
-    listening_needs_backup: bool,
+    backup: save_worker::BackupTracker,
     restore_track: bool,
     volume_changed: bool,
     volume_save_at: Option<Instant>,
     status: String,
-    notice: Option<Notice>,
+    status_timer: StatusTimer,
     updater: update::State,
     thumbs: thumbnails::Cache,
 
@@ -390,6 +902,11 @@ struct Player {
     artwork_url: String,
     track_search: String,
     search_results: Option<SearchResults>,
+    track_selection: HashSet<usize>,
+    track_anchor: Option<usize>,
+    selection_list: Option<usize>,
+    undo: Vec<PlaylistSnapshot>,
+    redo: Vec<PlaylistSnapshot>,
     rpc: presence::Presence,
     lastfm: lastfm::Client,
     order: Vec<TrackId>,
@@ -398,11 +915,35 @@ struct Player {
     queue_order_edited: bool,
     play_queue: play_queue::PlayQueue,
     inspector_tab: InspectorTab,
+    lyrics_expanded: bool,
+    mini_player_open: bool,
     imports: Vec<(usize, mpsc::Receiver<ImportResult>)>,
+    /// Files handed over by Windows on a double-click. Imported and played on
+    /// the first frame once the UI is ready.
+    startup_files: Vec<PathBuf>,
+    play_first_import: bool,
+    file_assoc_status: String,
     playlist_imports: Vec<mpsc::Receiver<Vec<PlaylistImportResult>>>,
     playlist_exports: Vec<mpsc::Receiver<PlaylistExportResult>>,
     views: HashMap<usize, PlaylistView>,
     indexing: HashMap<usize, mpsc::Receiver<Vec<TrackInfo>>>,
+    /// Opt-in UI frame timing: set RUST_PLAYER_FRAME_LOG to a CSV path.
+    frame_log: Option<std::io::BufWriter<std::fs::File>>,
+    frame_log_count: usize,
+}
+
+/// `prune_favorites()` rewrites the Favorites playlist when a source is
+/// deleted, renamed or relinked. Cached rows and a running index job belong to
+/// the old list and must be dropped together with it.
+fn invalidate_favorites_cache(
+    favorites: Option<usize>,
+    views: &mut HashMap<usize, PlaylistView>,
+    indexing: &mut HashMap<usize, mpsc::Receiver<Vec<TrackInfo>>>,
+) {
+    if let Some(index) = favorites {
+        views.remove(&index);
+        indexing.remove(&index);
+    }
 }
 
 impl Player {
@@ -424,10 +965,34 @@ impl Player {
             match listening::Listening::load(&library_path.with_file_name("listening.json")) {
                 Ok(data) => (data, false),
                 Err(error) => {
-                    status = format!("Could not load listening activity: {error}");
+                    let message = format!("Could not load listening activity: {error}");
+                    if status.is_empty() {
+                        status = message;
+                    } else {
+                        // Both files can be corrupt; do not hide the more
+                        // important playlist error behind the listening one.
+                        status = format!("{status} · {message}");
+                    }
                     (listening::Listening::default(), true)
                 }
             };
+        let queue_path = library_path.with_file_name("queue.json");
+        let (play_queue, queue_needs_backup) = match play_queue::PlayQueue::load(&queue_path) {
+            Ok(mut queue) => {
+                queue.retain(|id| library.locations.contains_key(&id));
+                (queue, false)
+            }
+            Err(play_queue::LoadError::Missing) => (play_queue::PlayQueue::default(), false),
+            Err(play_queue::LoadError::Invalid(error)) => {
+                let message = format!("Could not load queue: {error}");
+                if status.is_empty() {
+                    status = message;
+                } else {
+                    status = format!("{status} · {message}");
+                }
+                (play_queue::PlayQueue::default(), true)
+            }
+        };
         let plugins = plugins::Host::load(&library.plugins);
         let lastfm = lastfm::Client::new(ctx, &library_path, &library);
         let setup = audio_setup::Setup::new(!library_path.exists() && !library.audio_setup_done);
@@ -435,14 +1000,35 @@ impl Player {
         if library.check_for_updates {
             updater.check(ctx, env!("CARGO_PKG_VERSION"));
         }
-        let player = Self {
+        let mut backup = save_worker::BackupTracker::default();
+        if library_needs_backup {
+            backup.need(library_path.clone());
+        }
+        if listening_needs_backup {
+            backup.need(library_path.with_file_name("listening.json"));
+        }
+        if queue_needs_backup {
+            backup.need(queue_path);
+        }
+        let mut frame_log = std::env::var_os("RUST_PLAYER_FRAME_LOG").and_then(|path| {
+            std::fs::File::create(path)
+                .ok()
+                .map(|file| std::io::BufWriter::with_capacity(64 * 1024, file))
+        });
+        if let Some(log) = &mut frame_log {
+            let _ = writeln!(log, "frame,micros");
+        }
+        let mut player = Self {
             relink: None,
             gain_jobs: HashMap::new(),
             media_job: None,
             media_generation: 0,
             property_jobs: HashMap::new(),
+            tag_job: None,
             cached_favorite: None,
             search_deadline: None,
+            facets: None,
+            facets_expanded: false,
             background: background::Preview::default(),
             indexer: metadata_cache::Indexer::new(
                 library_path.with_file_name("metadata-cache.json"),
@@ -456,20 +1042,20 @@ impl Player {
             search_results: None,
             order_list: None,
             queue_order_edited: false,
-            play_queue: Default::default(),
+            play_queue,
             inspector_tab: InspectorTab::Queue,
+            lyrics_expanded: false,
+            mini_player_open: false,
             audio_release: None,
             playing: None,
             library,
             library_path,
-            library_needs_backup,
-            playback_needs_backup: false,
-            listening_needs_backup,
+            backup,
             restore_track: true,
             volume_changed: false,
             volume_save_at: None,
             status,
-            notice: None,
+            status_timer: StatusTimer::new(),
             updater,
             thumbs: thumbnails::Cache::new(ctx),
 
@@ -485,16 +1071,27 @@ impl Player {
 
             artwork_url: String::new(),
             track_search: String::new(),
+            track_selection: HashSet::new(),
+            track_anchor: None,
+            selection_list: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
             rpc: presence::Presence::new(),
             lastfm,
             order: Vec::new(),
             cursor: usize::MAX,
             imports: Vec::new(),
+            startup_files: Vec::new(),
+            play_first_import: false,
+            file_assoc_status: String::new(),
             playlist_imports: Vec::new(),
             playlist_exports: Vec::new(),
             views: HashMap::new(),
             indexing: HashMap::new(),
+            frame_log,
+            frame_log_count: 0,
         };
+        player.refresh_smart_playlists();
         player.sync_cache_paths();
         player
     }
@@ -509,48 +1106,41 @@ impl Player {
         self.indexer.set_paths(paths);
     }
 
+    fn invalidate_search(&mut self) {
+        self.search_results = None;
+        self.facets = None;
+    }
+
     fn save(&mut self) {
         self.cached_favorite = None;
-        self.search_results = None;
+        self.invalidate_search();
         self.volume_save_at = None;
-        self.library.prune_favorites();
+        if self.library.prune_favorites() {
+            // Favorites rows may have been removed or repointed to a relinked
+            // source. A cached view would still contain the old rows and can
+            // make the UI index past the end of the shorter playlist.
+            invalidate_favorites_cache(self.library.favorites, &mut self.views, &mut self.indexing);
+        }
         self.sync_cache_paths();
         let mut notices = Vec::new();
-        if self.library_needs_backup {
-            match Library::back_up_invalid_file(&self.library_path) {
-                Ok(backup) => notices.push(format!(
-                    "Saved a copy of unreadable settings to {}",
-                    backup.display()
-                )),
-                Err(error) => {
-                    self.status = format!("Could not back up unreadable settings: {error}");
-                    return;
-                }
-            }
+        if !self.prepare_backup(
+            self.library_path.clone(),
+            "library.invalid-",
+            "settings",
+            &mut notices,
+        ) {
+            return;
         }
-        if self.listening_needs_backup {
-            let path = self.library_path.with_file_name("listening.json");
-            match Library::back_up_invalid_json(&path, "listening.invalid-") {
-                Ok(backup) => notices.push(format!(
-                    "Saved a copy of unreadable listening activity to {}",
-                    backup.display()
-                )),
-                Err(error) => {
-                    self.status =
-                        format!("Could not back up unreadable listening activity: {error}");
-                    return;
-                }
-            }
-        }
+        // listening.json is written by record_play(), which backs it up right
+        // before its own enqueue. A failure there must not block settings.
         // Serialize on the UI thread, let the worker do the atomic write.
         // The snapshot belongs to the state right now, so a later save simply
-        // replaces it in the worker's queue.
+        // replaces it in the worker's queue. The backup stays pending until the
+        // worker confirms that the replacement reached the disk.
         match serde_json::to_vec(&self.library) {
             Ok(bytes) => {
                 self.save_worker.enqueue(self.library_path.clone(), bytes);
                 self.volume_changed = false;
-                self.library_needs_backup = false;
-                self.listening_needs_backup = false;
                 if !notices.is_empty() {
                     self.status = notices.join(" ");
                 }
@@ -558,6 +1148,57 @@ impl Player {
             Err(error) => {
                 notices.push(format!("Could not save playlists or settings: {error}"));
                 self.status = notices.join(" ");
+            }
+        }
+        self.save_queue();
+    }
+
+    /// Persist only the explicit "PLAY NEXT" entries. The playlist part of the
+    /// queue is derived from the current order and is saved with playback.json.
+    fn save_queue(&mut self) {
+        let path = self.library_path.with_file_name("queue.json");
+        let mut notices = Vec::new();
+        if !self.prepare_backup(path.clone(), "queue.invalid-", "queue", &mut notices) {
+            return;
+        }
+        match serde_json::to_vec(&self.play_queue) {
+            Ok(bytes) => {
+                self.save_worker.enqueue(path, bytes);
+                if !notices.is_empty() {
+                    self.status = notices.join(" ");
+                }
+            }
+            Err(error) => {
+                notices.push(format!("Could not save queue: {error}"));
+                self.status = notices.join(" ");
+            }
+        }
+    }
+
+    /// Copy a corrupt file before its replacement is written. `false` aborts
+    /// the save so the original stays untouched for a later retry.
+    fn prepare_backup(
+        &mut self,
+        path: PathBuf,
+        prefix: &str,
+        label: &str,
+        notices: &mut Vec<String>,
+    ) -> bool {
+        if !self.backup.should_back_up(&path) {
+            return true;
+        }
+        match Library::back_up_invalid_json(&path, prefix) {
+            Ok(backup) => {
+                self.backup.mark_backed_up(path);
+                notices.push(format!(
+                    "Saved a copy of unreadable {label} to {}",
+                    backup.display()
+                ));
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not back up unreadable {label}: {error}");
+                false
             }
         }
     }
@@ -584,10 +1225,8 @@ impl Player {
     }
 
     fn show_notice(&mut self, message: impl Into<String>) {
-        self.notice = Some(Notice {
-            message: message.into(),
-            started: Instant::now(),
-        });
+        self.status = message.into();
+        self.status_timer.arm(&self.status);
     }
 
     fn flush_volume(&mut self, ctx: &egui::Context) {
@@ -611,28 +1250,34 @@ impl Player {
                 return None;
             }
         };
-        let mut saved: SavedTrack = match serde_json::from_slice(&bytes) {
+        let saved: SavedTrack = match serde_json::from_slice(&bytes) {
             Ok(Some(saved)) => saved,
             Ok(None) => return None,
             Err(error) => {
                 self.status = format!("Could not read saved playback: {error}");
-                self.playback_needs_backup = true;
+                self.backup.need(path.clone());
                 self.back_up_invalid_playback(&path);
                 return None;
             }
         };
         let missing_id = saved.id.is_none();
-        let id = saved.resolve(&self.library)?;
-        let track = self.library.locate(id)?;
-        saved.id = Some(id);
-        saved.track = track;
-        saved.path = self
-            .library
-            .track_path(id)
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let saved = self.normalize_saved(saved)?;
         if missing_id {
             self.write_playback(Some(saved.clone()));
+        }
+        Some(saved)
+    }
+
+    /// Refresh identity, coordinates and path of a persisted track together.
+    /// Both restore paths use this so a reorder cannot leave them disagreeing.
+    fn normalize_saved(&self, mut saved: SavedTrack) -> Option<SavedTrack> {
+        let id = saved.resolve(&self.library)?;
+        saved.id = Some(id);
+        if let Some(track) = self.library.locate(id) {
+            saved.track = track;
+        }
+        if let Some(path) = self.library.track_path(id) {
+            saved.path = path.to_path_buf();
         }
         Some(saved)
     }
@@ -647,22 +1292,22 @@ impl Player {
         let Some(track) = self.library.locate(id) else {
             return;
         };
-        match self.open_id(id, ctx, Some(saved.position)) {
+        match self.open(id, ctx, Some(saved.position)) {
             Ok(()) => {
                 self.library.selected = track.0;
-                self.plan(track);
+                self.plan(id);
             }
             Err(error) => self.status = format!("Could not restore last track: {error}"),
         }
     }
 
     fn back_up_invalid_playback(&mut self, path: &std::path::Path) {
-        if !self.playback_needs_backup {
+        if !self.backup.should_back_up(path) {
             return;
         }
         match Library::back_up_invalid_json(path, "playback.invalid-") {
             Ok(backup) => {
-                self.playback_needs_backup = false;
+                self.backup.mark_backed_up(path.to_path_buf());
                 self.status = format!(
                     "Saved a copy of unreadable playback state to {}",
                     backup.display()
@@ -676,8 +1321,9 @@ impl Player {
 
     fn save_playback(&mut self, position: Duration) {
         let Some(playing) = &self.playing else { return };
-        let track = playing.track;
         let id = playing.id;
+        // The coordinates are only written for older builds; identity is the ID.
+        let track = self.library.locate(id).unwrap_or((0, 0));
         let saved = SavedTrack {
             id: Some(id),
             track,
@@ -694,22 +1340,17 @@ impl Player {
     fn write_playback(&mut self, saved: Option<SavedTrack>) {
         let path = self.library_path.with_file_name("playback.json");
         let mut notices = Vec::new();
-        if self.playback_needs_backup {
-            match Library::back_up_invalid_json(&path, "playback.invalid-") {
-                Ok(backup) => notices.push(format!(
-                    "Saved a copy of unreadable playback state to {}",
-                    backup.display()
-                )),
-                Err(error) => {
-                    self.status = format!("Could not back up unreadable playback state: {error}");
-                    return;
-                }
-            }
+        if !self.prepare_backup(
+            path.clone(),
+            "playback.invalid-",
+            "playback state",
+            &mut notices,
+        ) {
+            return;
         }
         match serde_json::to_vec(&saved) {
             Ok(bytes) => {
-                self.save_worker.enqueue(path.clone(), bytes);
-                self.playback_needs_backup = false;
+                self.save_worker.enqueue(path, bytes);
                 if !notices.is_empty() {
                     self.status = notices.join(" ");
                 }
@@ -736,8 +1377,8 @@ impl Player {
             .and_then(|id| locations.get(id))
             .map(|loc| loc.0);
         if let Some(playing) = &mut self.playing {
-            if let Some(&new) = locations.get(&playing.id) {
-                playing.track = new;
+            if locations.contains_key(&playing.id) {
+                // The ID survives the reorder; no coordinate rebase is needed.
                 let position = playing.sink.get_pos();
                 self.save_playback(position);
                 return;
@@ -748,19 +1389,9 @@ impl Player {
             self.clear_order();
             self.sync_presence();
             self.write_playback(None);
-        } else if let Some(mut saved) = saved {
-            if let Some(id) = saved.resolve(&self.library) {
-                saved.id = Some(id);
-                saved.track = self.library.locate(id).unwrap_or(saved.track);
-                saved.path = self
-                    .library
-                    .track_path(id)
-                    .map(PathBuf::from)
-                    .unwrap_or(saved.path);
-                self.write_playback(Some(saved));
-            } else {
-                self.write_playback(None);
-            }
+        } else if let Some(saved) = saved {
+            let saved = self.normalize_saved(saved);
+            self.write_playback(saved);
         }
     }
 
@@ -780,6 +1411,8 @@ impl Player {
             .unwrap_or_else(|| list.min(self.library.playlists.len() - 1));
         self.views.clear();
         self.indexing.clear();
+        self.undo.clear();
+        self.redo.clear();
         self.imports.retain_mut(|(index, _)| {
             if let Some(new) = rebase(*index) {
                 *index = new;
@@ -810,6 +1443,28 @@ impl Player {
                     name: self.library.playlists[index].name.clone(),
                 });
             }
+            PlaylistAction::EditSmartQuery => {
+                let playlist = &self.library.playlists[index];
+                self.dialogs.playlist_dialog = Some(PlaylistDialog::Smart {
+                    target: Some(index),
+                    name: playlist.name.clone(),
+                    query: playlist.smart_query.clone().unwrap_or_default(),
+                });
+            }
+            PlaylistAction::RefreshSmart => {
+                if self.refresh_smart_playlists() {
+                    self.status = "Smart playlists updated".into();
+                    self.save();
+                } else {
+                    self.status = "Smart playlists are already up to date".into();
+                }
+                self.request_index(index, ctx);
+            }
+            PlaylistAction::MakeNormal => {
+                self.library.playlists[index].smart_query = None;
+                self.status = "Smart query removed; the current tracks were kept".into();
+                self.save();
+            }
             PlaylistAction::Copy => {
                 let mut playlist = self.library.playlists[index].clone();
                 playlist.ids.clear();
@@ -824,7 +1479,7 @@ impl Player {
             PlaylistAction::Delete => {
                 self.dialogs.playlist_dialog = Some(PlaylistDialog::Delete(index))
             }
-            PlaylistAction::Export => {
+            PlaylistAction::ExportAbsolute | PlaylistAction::ExportRelative => {
                 let playlist = self.library.playlists[index].clone();
                 let name = playlist
                     .name
@@ -834,12 +1489,17 @@ impl Player {
                     .set_file_name(format!("{name}.m3u8"))
                     .save_file()
                 {
+                    let mode = if matches!(action, PlaylistAction::ExportRelative) {
+                        playlist_io::PathMode::Relative
+                    } else {
+                        playlist_io::PathMode::Absolute
+                    };
                     let (send, receive) = mpsc::channel();
                     self.playlist_exports.push(receive);
                     let label = playlist.name.clone();
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
-                        let result = playlist_io::export(&playlist, &path)
+                        let result = playlist_io::export(&playlist, &path, mode)
                             .map_err(|error| error.to_string());
                         let _ = send.send((label, result));
                         ctx.request_repaint();
@@ -895,13 +1555,17 @@ impl Player {
                     Ok((mut playlist, ignored)) => {
                         playlist.name = self.unique_playlist_name(&playlist.name);
                         self.library.playlists.push(playlist);
-                        self.library.rebuild_locations();
-                        self.library.selected = self.library.playlists.len() - 1;
                         imported += 1;
                         skipped += ignored;
                     }
                     Err(error) => errors.push(error),
                 }
+            }
+            // Importing N playlists used to rebuild the whole location/ID map N
+            // times. New playlists have no IDs yet, so one pass is equivalent.
+            if imported > 0 {
+                self.library.rebuild_locations();
+                self.library.selected = self.library.playlists.len() - 1;
             }
             self.status = format!("Imported {imported} playlists");
             if skipped > 0 {
@@ -942,11 +1606,10 @@ impl Player {
 
     /// Toggle a track by identity, whether it is currently playing or only a row.
     fn toggle_favorite_id(&mut self, id: TrackId) {
-        let playing_track = self
+        let playing_in_favorites = self
             .playing
             .as_ref()
-            .filter(|playing| playing.id == id)
-            .map(|playing| playing.track);
+            .is_some_and(|playing| playing.id == id);
         let path = self
             .library
             .track_path(id)
@@ -963,7 +1626,9 @@ impl Player {
         }
 
         let notice = format!("Removed from {}", self.library.playlists[index].name);
-        if playing_track.is_some_and(|track| track.0 == index) {
+        if playing_in_favorites {
+            // The sink keeps playing the file. Point the identity at the same
+            // path in another playlist before the favorite entry disappears.
             let replacement = self
                 .library
                 .playlists
@@ -976,12 +1641,11 @@ impl Player {
                         .iter()
                         .position(|track| same_path(track, &path))
                         .map(|entry| (list, entry))
-                });
-            if let Some(track) = replacement {
-                let p = self.playing.as_mut().expect("active track");
-                p.track = track;
-                p.id = self.library.track_id(track).unwrap_or(p.id);
-                self.plan(track);
+                })
+                .and_then(|track| self.library.track_id(track));
+            if let Some(new_id) = replacement {
+                self.playing.as_mut().expect("active track").id = new_id;
+                self.plan(new_id);
             }
         }
         let saved = self.previously_saved();
@@ -1024,52 +1688,202 @@ impl Player {
             .record(path, &playing.media.title, &playing.media.artist);
         self.listening_ranks = None;
         let path = self.library_path.with_file_name("listening.json");
+        let mut notices = Vec::new();
+        if !self.prepare_backup(
+            path.clone(),
+            "listening.invalid-",
+            "listening activity",
+            &mut notices,
+        ) {
+            return;
+        }
         match serde_json::to_vec(&self.listening) {
-            Ok(bytes) => self.save_worker.enqueue(path, bytes),
+            Ok(bytes) => {
+                self.save_worker.enqueue(path, bytes);
+                if !notices.is_empty() {
+                    self.status = notices.join(" ");
+                }
+            }
             Err(error) => self.status = format!("Could not save listening activity: {error}"),
         }
     }
 
+    fn snapshot_playlist(&self, list: usize) -> PlaylistSnapshot {
+        let playlist = &self.library.playlists[list];
+        let view = self.views.get(&list);
+        PlaylistSnapshot {
+            list,
+            tracks: playlist.tracks.clone(),
+            ids: playlist.ids.clone(),
+            metadata: view.map(|view| view.tracks.clone()).unwrap_or_default(),
+            has_view: view.is_some(),
+            sort: playlist.sort,
+            descending: playlist.descending,
+            favorites: (Some(list) == self.library.favorites)
+                .then(|| self.library.favorite_ids.clone()),
+        }
+    }
+
+    fn record_edit(&mut self, list: usize) {
+        self.undo.push(self.snapshot_playlist(list));
+        if self.undo.len() > 64 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn apply_playlist_snapshot(&mut self, snapshot: PlaylistSnapshot) {
+        let saved = self.previously_saved();
+        {
+            let playlist = &mut self.library.playlists[snapshot.list];
+            playlist.tracks = snapshot.tracks;
+            playlist.ids = snapshot.ids;
+            playlist.sort = snapshot.sort;
+            playlist.descending = snapshot.descending;
+        }
+        if let Some(favorites) = snapshot.favorites {
+            self.library.favorite_ids = favorites;
+        }
+        self.indexing.remove(&snapshot.list);
+        self.views.remove(&snapshot.list);
+        if snapshot.has_view {
+            self.views.insert(
+                snapshot.list,
+                PlaylistView::build(snapshot.metadata, snapshot.sort, snapshot.descending),
+            );
+        }
+        self.cached_favorite = None;
+        self.invalidate_search();
+        self.library.rebuild_locations();
+        self.save();
+        self.refresh_playback_ids(saved);
+        self.clear_track_selection();
+    }
+
+    fn undo_edit(&mut self) {
+        let Some(snapshot) = self.undo.pop() else {
+            self.status = "Nothing to undo.".into();
+            return;
+        };
+        self.redo.push(self.snapshot_playlist(snapshot.list));
+        self.apply_playlist_snapshot(snapshot);
+        self.status = "Undid playlist edit.".into();
+    }
+
+    fn redo_edit(&mut self) {
+        let Some(snapshot) = self.redo.pop() else {
+            self.status = "Nothing to redo.".into();
+            return;
+        };
+        self.undo.push(self.snapshot_playlist(snapshot.list));
+        self.apply_playlist_snapshot(snapshot);
+        self.status = "Redid playlist edit.".into();
+    }
+
     fn edit_track(&mut self, (list, index): Track, edit: TrackEdit) {
+        let len = self.library.playlists[list].tracks.len();
+        let changed = match edit {
+            TrackEdit::Move(other) => index.max(other) < len,
+            TrackEdit::Reorder(target) => index < len && target != index,
+        };
+        if changed {
+            self.record_edit(list);
+        }
         let saved = self.previously_saved();
         let playlist = &mut self.library.playlists[list];
-        match edit {
-            TrackEdit::Remove => {
-                playlist.ids.remove(index);
-            }
-            TrackEdit::Move(other) => playlist.ids.swap(index, other),
-        }
-        let tracks = &mut playlist.tracks;
-        match edit {
-            TrackEdit::Remove => {
-                tracks.remove(index);
-            }
-            TrackEdit::Move(other) => tracks.swap(index, other),
-        }
+        apply_track_edit(&mut playlist.ids, index, edit);
+        apply_track_edit(&mut playlist.tracks, index, edit);
         if Some(list) == self.library.favorites {
-            match edit {
-                TrackEdit::Remove => {
-                    if index < self.library.favorite_ids.len() {
-                        self.library.favorite_ids.remove(index);
-                    }
+            apply_track_edit(&mut self.library.favorite_ids, index, edit);
+        }
+        self.indexing.remove(&list);
+        if let Some(view) = self.views.remove(&list) {
+            let mut metadata = view.tracks;
+            apply_track_edit(&mut metadata, index, edit);
+            let playlist = &self.library.playlists[list];
+            self.views.insert(
+                list,
+                PlaylistView::build(metadata, playlist.sort, playlist.descending),
+            );
+        }
+        self.library.rebuild_locations();
+        self.save();
+        self.refresh_playback_ids(saved);
+        if matches!(edit, TrackEdit::Move(_) | TrackEdit::Reorder(_))
+            && !self.library.shuffle
+            && self.order_list == Some(list)
+            && let Some(id) = self.order_id()
+        {
+            self.plan(id);
+        }
+    }
+
+    fn enqueue_tracks(&mut self, list: usize, indices: &[usize]) {
+        let mut added = 0;
+        for &index in indices {
+            let Some(id) = self.library.track_id((list, index)) else {
+                continue;
+            };
+            let title = self
+                .views
+                .get(&list)
+                .and_then(|view| view.tracks.get(index))
+                .map(|track| track.title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| file_title(&self.library.playlists[list].tracks[index]));
+            self.play_queue.push(id, title);
+            added += 1;
+        }
+        if added > 0 {
+            self.save_queue();
+            self.status = if added == 1 {
+                "Added 1 track to the queue.".into()
+            } else {
+                format!("Added {added} tracks to the queue.")
+            };
+        }
+    }
+
+    fn remove_tracks(&mut self, list: usize, indices: &[usize]) {
+        let total = self.library.playlists[list].tracks.len();
+        let mut unique: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < total)
+            .collect();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.is_empty() {
+            return;
+        }
+        self.record_edit(list);
+        let saved = self.previously_saved();
+        let favorites = Some(list) == self.library.favorites;
+        {
+            let playlist = &mut self.library.playlists[list];
+            for &index in unique.iter().rev() {
+                if index < playlist.ids.len() {
+                    playlist.ids.remove(index);
                 }
-                TrackEdit::Move(other) => self.library.favorite_ids.swap(index, other),
+                if index < playlist.tracks.len() {
+                    playlist.tracks.remove(index);
+                }
+            }
+        }
+        if favorites {
+            for &index in unique.iter().rev() {
+                if index < self.library.favorite_ids.len() {
+                    self.library.favorite_ids.remove(index);
+                }
             }
         }
         self.indexing.remove(&list);
         if let Some(view) = self.views.remove(&list) {
             let mut metadata = view.tracks;
-            match edit {
-                TrackEdit::Remove if index < metadata.len() => {
+            for &index in unique.iter().rev() {
+                if index < metadata.len() {
                     metadata.remove(index);
                 }
-                TrackEdit::Move(other) if index.max(other) < metadata.len() => {
-                    metadata.swap(index, other)
-                }
-                TrackEdit::Move(other) if index.min(other) < metadata.len() => {
-                    metadata.truncate(index.min(other))
-                }
-                _ => {}
             }
             let playlist = &self.library.playlists[list];
             self.views.insert(
@@ -1080,12 +1894,16 @@ impl Player {
         self.library.rebuild_locations();
         self.save();
         self.refresh_playback_ids(saved);
-        if matches!(edit, TrackEdit::Move(_))
-            && !self.library.shuffle
-            && let Some(track) = self.order_track().filter(|track| track.0 == list)
-        {
-            self.plan(track);
-        }
+        self.status = if unique.len() == 1 {
+            "Removed 1 track.".into()
+        } else {
+            format!("Removed {} tracks.", unique.len())
+        };
+    }
+
+    fn clear_track_selection(&mut self) {
+        self.track_selection.clear();
+        self.track_anchor = None;
     }
 
     fn open_containing_folder(&mut self, path: PathBuf) {
@@ -1113,7 +1931,7 @@ impl Player {
         });
     }
 
-    fn finish_imports(&mut self) {
+    fn finish_imports(&mut self, ctx: &egui::Context) {
         let mut index = 0;
         while index < self.imports.len() {
             let (list, rx) = &self.imports[index];
@@ -1121,11 +1939,18 @@ impl Player {
             match rx.try_recv() {
                 Ok((tracks, skipped)) => {
                     self.imports.remove(index);
+                    let play = std::mem::take(&mut self.play_first_import);
                     let count = tracks.len();
                     let playlist = &mut self.library.playlists[list];
                     let first_new = playlist.tracks.len();
                     playlist.tracks.extend(tracks);
                     self.library.rebuild_locations();
+                    let first_id = if play {
+                        self.library.playlists[list].ids.get(first_new).copied()
+                    } else {
+                        None
+                    };
+                    self.refresh_smart_playlists();
                     let playlist = &self.library.playlists[list];
                     if self.order_list == Some(list) {
                         let mut extra: Vec<_> =
@@ -1143,6 +1968,10 @@ impl Player {
                         )
                     };
                     self.save();
+                    if let Some(id) = first_id {
+                        self.library.selected = list;
+                        self.start(id, ctx);
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.imports.remove(index);
@@ -1153,7 +1982,13 @@ impl Player {
         }
     }
 
-    fn plan(&mut self, (list, index): Track) {
+    /// Build the playback order around a track identity. Coordinates are
+    /// looked up once here; no caller has to keep a `(list, index)` in sync
+    /// with the library after a reorder.
+    fn plan(&mut self, id: TrackId) {
+        let Some((list, index)) = self.library.locate(id) else {
+            return;
+        };
         self.queue_order_edited = false;
         self.order_list = Some(list);
         let ids = &self.library.playlists[list].ids;
@@ -1161,9 +1996,9 @@ impl Player {
         self.order.clear();
         if self.library.shuffle {
             self.order
-                .extend(ids.iter().copied().filter(|&id| id != ids[index]));
+                .extend(ids.iter().copied().filter(|&item| item != id));
             self.order.shuffle(&mut rand::rng());
-            self.order.insert(0, ids[index]);
+            self.order.insert(0, id);
             self.cursor = 0;
         } else if let Some(view) = self.views.get(&list) {
             self.order.extend(view.order.iter().map(|&i| ids[i]));
@@ -1171,7 +2006,7 @@ impl Player {
             self.cursor = self
                 .order
                 .iter()
-                .position(|&item| item == ids[index])
+                .position(|&item| item == id)
                 .unwrap_or(index);
         } else {
             self.order.extend_from_slice(ids);
@@ -1186,7 +2021,85 @@ impl Player {
             self.indexing.remove(&list);
             self.request_index(list, ctx);
         }
-        self.search_results = None;
+        self.invalidate_search();
+        self.thumbs.invalidate_all();
+    }
+
+    /// Rebuild smart playlists from the ordinary library playlists. Membership
+    /// is materialized so sorting, playback order and stable IDs keep working;
+    /// only the query editor changes the list contents.
+    fn refresh_smart_playlists(&mut self) -> bool {
+        let mut metadata: HashMap<String, TrackInfo> = HashMap::new();
+        let mut universe: Vec<PathBuf> = Vec::new();
+        let mut seen = HashSet::new();
+        for (list, playlist) in self.library.playlists.iter().enumerate() {
+            if playlist.smart_query.is_some() {
+                continue;
+            }
+            let view = self.views.get(&list);
+            for (index, path) in playlist.tracks.iter().enumerate() {
+                let key = library::path_key(path);
+                if seen.insert(key.clone()) {
+                    universe.push(path.clone());
+                }
+                let info = view
+                    .and_then(|view| view.tracks.get(index))
+                    .cloned()
+                    .unwrap_or_else(|| TrackInfo::read(path));
+                metadata.insert(key, info);
+            }
+        }
+        let cache_file = self.library_path.with_file_name("metadata-cache.json");
+        let cached = metadata_cache::cached_infos(&cache_file, &universe);
+        for path in &universe {
+            let key = library::path_key(path);
+            if !metadata.contains_key(&key)
+                && let Some(info) = cached.get(path)
+            {
+                metadata.insert(key, info.clone());
+            }
+        }
+        let mut updates: Vec<(usize, Vec<PathBuf>, Vec<TrackId>)> = Vec::new();
+        for (list, playlist) in self.library.playlists.iter().enumerate() {
+            let Some(query_text) = &playlist.smart_query else {
+                continue;
+            };
+            let mut old_ids = HashMap::new();
+            for (path, id) in playlist.tracks.iter().zip(playlist.ids.iter()) {
+                old_ids.insert(library::path_key(path), *id);
+            }
+            let tracks = smart_query_members(query_text, &universe, &metadata);
+            let mut ids = Vec::new();
+            for path in &tracks {
+                // Zero is replaced by `rebuild_locations` with a fresh,
+                // collision-free identity.
+                ids.push(
+                    old_ids
+                        .get(&library::path_key(path))
+                        .copied()
+                        .unwrap_or(TrackId(0)),
+                );
+            }
+            if tracks != playlist.tracks || ids != playlist.ids {
+                updates.push((list, tracks, ids));
+            }
+        }
+        let changed = !updates.is_empty();
+        for (list, tracks, ids) in updates {
+            let playlist = &mut self.library.playlists[list];
+            playlist.tracks = tracks;
+            playlist.ids = ids;
+        }
+        if changed {
+            self.library.rebuild_locations();
+            for list in 0..self.library.playlists.len() {
+                self.views.remove(&list);
+                self.indexing.remove(&list);
+            }
+            self.invalidate_search();
+            self.track_selection.clear();
+        }
+        changed
     }
 
     /// Collect background ReplayGain scans without blocking the UI thread.
@@ -1223,10 +2136,18 @@ impl Player {
         }
     }
 
-    /// Report disk failures from the background writer on the next frame.
+    /// Report disk failures and retire pending backups on the next frame.
     fn finish_saves(&mut self) {
-        for error in self.save_worker.take_errors() {
-            self.status = error;
+        for report in self.save_worker.take_reports() {
+            match report.error {
+                Some(error) => {
+                    // The corrupt original is still on disk. Require a fresh
+                    // backup before the next attempt can overwrite it.
+                    self.backup.failed(report.path);
+                    self.status = error;
+                }
+                None => self.backup.written(&report.path),
+            }
         }
     }
 
@@ -1240,6 +2161,42 @@ impl Player {
 
         self.indexing
             .insert(list, self.indexer.request(tracks, ctx));
+    }
+
+    /// Title from the owning playlist view only. A different playlist can have
+    /// a row at the same index, but that row is a different track; borrowing its
+    /// title would silently relabel the queued entry.
+    fn view_title(
+        views: &HashMap<usize, PlaylistView>,
+        list: usize,
+        track: usize,
+    ) -> Option<String> {
+        views
+            .get(&list)
+            .and_then(|view| view.tracks.get(track))
+            .filter(|info| !info.title.is_empty())
+            .map(|info| info.title.clone())
+    }
+
+    /// Best-known title for a stable ID from indexed playlist views. Mirrors
+    /// the lookup used by the queue panel so saved labels stay identical.
+    fn queued_title(&self, id: TrackId) -> Option<String> {
+        let (list, track) = self.library.locate(id)?;
+        Self::view_title(&self.views, list, track)
+    }
+
+    /// Queued titles are snapshots taken when a row was added. Re-read them
+    /// once fresh metadata arrives, e.g. after a tag edit or ReplayGain scan.
+    fn refresh_queue_titles(&mut self) {
+        let titles: HashMap<TrackId, String> = self
+            .play_queue
+            .queued_tracks()
+            .into_iter()
+            .filter_map(|id| self.queued_title(id).map(|title| (id, title)))
+            .collect();
+        if self.play_queue.refresh_titles(&titles) {
+            self.save_queue();
+        }
     }
 
     fn finish_indexes(&mut self) {
@@ -1263,20 +2220,25 @@ impl Player {
             Err(mpsc::TryRecvError::Empty) => true,
         });
         if !changed.is_empty() {
-            self.search_results = None;
+            self.invalidate_search();
+            // Fresh metadata can change which tracks a saved query matches.
+            self.refresh_smart_playlists();
+            self.refresh_queue_titles();
         }
-        if let Some(track) = self.order_track()
+        if let Some(id) = self.order_id()
             && !self.queue_order_edited
             && !self.library.shuffle
-            && changed.contains(&track.0)
+            && self
+                .library
+                .locate(id)
+                .is_some_and(|track| changed.contains(&track.0))
         {
-            self.plan(track);
+            self.plan(id);
         }
     }
 
-    /// ID-based entry point for playback. Locations are derived and may move,
-    /// the ID is not.
-    fn open_id(
+    /// Playback entry point. Locations are derived and may move, the ID is not.
+    fn open(
         &mut self,
         id: TrackId,
         ctx: &egui::Context,
@@ -1285,19 +2247,6 @@ impl Player {
         let track = self
             .library
             .locate(id)
-            .ok_or_else(|| "Track is no longer in the library".to_string())?;
-        self.open(track, ctx, restore)
-    }
-
-    fn open(
-        &mut self,
-        track: Track,
-        ctx: &egui::Context,
-        restore: Option<Duration>,
-    ) -> Result<(), String> {
-        let id = self
-            .library
-            .track_id(track)
             .ok_or_else(|| "Track is no longer in the library".to_string())?;
         self.setup.stop_tone();
         let path = &self.library.playlists[track.0].tracks[track.1];
@@ -1367,7 +2316,6 @@ impl Player {
             id,
             counted: false,
             lastfm: lastfm::Listen::default(),
-            track,
             sink,
             duration,
             media,
@@ -1451,7 +2399,7 @@ impl Player {
             "lrc"
         };
         playing.lyrics_status =
-            match lyrics::save(&track.with_extension(extension), &playing.media.lyrics) {
+            match lyrics::overwrite(&track.with_extension(extension), &playing.media.lyrics) {
                 Ok(()) => {
                     playing.lyrics_online = false;
                     format!("Saved .{extension} next to the track.")
@@ -1568,6 +2516,100 @@ impl Player {
         }
     }
 
+    fn open_tag_editor(&mut self, paths: Vec<PathBuf>) {
+        self.dialogs.tag_editor = Some(TagEditor {
+            paths,
+            ..TagEditor::default()
+        });
+    }
+
+    /// Hand a bulk edit to a worker thread so hundreds of files never block
+    /// the UI. Each field is independently Keep / Set / Clear.
+    fn start_tag_job(&mut self, editor: TagEditor, ctx: &egui::Context) {
+        let values = (
+            editor.title.value(),
+            editor.artist.value(),
+            editor.album.value(),
+            editor.album_artist.value(),
+            editor.genre.value(),
+            editor.year.value(),
+        );
+        let paths = editor.paths;
+        if paths.is_empty() || values == (None, None, None, None, None, None) {
+            self.status = "No tag fields selected".into();
+            return;
+        }
+        let total = paths.len();
+        let (tx, rx) = mpsc::channel();
+        let paint = ctx.clone();
+        std::thread::spawn(move || {
+            for path in &paths {
+                let result = tagging::write_batch(
+                    path,
+                    tagging::BatchEdit {
+                        title: values.0.as_deref(),
+                        artist: values.1.as_deref(),
+                        album: values.2.as_deref(),
+                        album_artist: values.3.as_deref(),
+                        genre: values.4.as_deref(),
+                        year: values.5.as_deref(),
+                    },
+                );
+                let _ = tx.send(result);
+            }
+            paint.request_repaint();
+        });
+        self.tag_job = Some(TagJob {
+            total,
+            received: 0,
+            errors: Vec::new(),
+            rx,
+        });
+        self.status = format!("Writing tags for {total} files…");
+    }
+
+    fn finish_tag_jobs(&mut self, ctx: &egui::Context) {
+        let mut done = false;
+        if let Some(job) = &mut self.tag_job {
+            loop {
+                match job.rx.try_recv() {
+                    Ok(Ok(())) => job.received += 1,
+                    Ok(Err(error)) => {
+                        job.received += 1;
+                        if !job.errors.contains(&error) {
+                            job.errors.push(error);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            done |= job.received >= job.total;
+            if done {
+                let ok = job.received.saturating_sub(job.errors.len());
+                let errors = job.errors.clone();
+                self.status = if errors.is_empty() {
+                    format!("Tagged {ok} files")
+                } else {
+                    format!(
+                        "Tagged {ok} files · {} failed: {}",
+                        errors.len(),
+                        errors.first().map_or("", String::as_str)
+                    )
+                };
+            } else {
+                self.status = format!("Writing tags… {}/{}", job.received, job.total);
+            }
+        }
+        if done {
+            self.tag_job = None;
+            self.refresh_metadata(ctx);
+        }
+    }
+
     fn finish_media_job(&mut self, ctx: &egui::Context) {
         let ready = match &self.media_job {
             Some((generation, receiver)) => match receiver.try_recv() {
@@ -1620,10 +2662,10 @@ impl Player {
         }
     }
 
-    fn start(&mut self, track: Track, ctx: &egui::Context) {
-        match self.open(track, ctx, None) {
+    fn start(&mut self, id: TrackId, ctx: &egui::Context) {
+        match self.open(id, ctx, None) {
             Ok(()) => {
-                self.plan(track);
+                self.plan(id);
                 self.refresh_gapless();
                 self.status.clear();
                 self.save_playback(Duration::ZERO);
@@ -1638,8 +2680,10 @@ impl Player {
     fn start_playlist(&mut self, list: usize, ctx: &egui::Context) {
         let len = self.library.playlists[list].tracks.len();
         let order = self.views.get(&list).map(|view| view.order.as_slice());
-        if let Some(index) = playlist_entry(len, self.library.shuffle, order) {
-            self.start((list, index), ctx);
+        if let Some(index) = playlist_entry(len, self.library.shuffle, order)
+            && let Some(id) = self.library.track_id((list, index))
+        {
+            self.start(id, ctx);
         }
     }
 
@@ -1665,12 +2709,19 @@ impl Player {
             }
             return;
         };
-        let mut candidate = self.adjacent_cursor(offset);
+        // Manual Next (button, taskbar, media key) must honour Repeat::All just
+        // like the automatic transition does.
+        let mut candidate = gapless_ui::step_cursor(
+            self.library.repeat,
+            self.adjacent_cursor(offset),
+            self.order.len(),
+            offset,
+        );
         while let Some(cursor) = candidate
             && let Some(&id) = self.order.get(cursor)
             && self.library.locate(id).is_some()
         {
-            match self.open_id(id, ctx, None) {
+            match self.open(id, ctx, None) {
                 Ok(()) => {
                     self.cursor = cursor;
                     self.refresh_gapless();
@@ -1708,8 +2759,8 @@ impl Player {
         if self.previous_restarts_track() && self.seek(Duration::ZERO, ctx) {
             return;
         }
-        if let Some(anchor) = self.order_track()
-            && self.playing.as_ref().is_some_and(|p| p.track != anchor)
+        if let Some(anchor) = self.order_id()
+            && self.playing.as_ref().is_some_and(|p| p.id != anchor)
         {
             match self.open(anchor, ctx, None) {
                 Ok(()) => {
@@ -1782,10 +2833,66 @@ impl Player {
 
     fn toggle_shuffle(&mut self) {
         self.library.shuffle = !self.library.shuffle;
-        if let Some(track) = self.order_track() {
-            self.plan(track);
+        if let Some(id) = self.order_id() {
+            self.plan(id);
         }
         self.save();
+    }
+
+    /// foobar-style global keys. Skipped while a widget has keyboard focus so
+    /// typing in the search box or a settings field never changes playback.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|memory| memory.focused().is_some()) {
+            return;
+        }
+        let candidates = [
+            (egui::Modifiers::default(), egui::Key::Space),
+            (egui::Modifiers::default(), egui::Key::N),
+            (egui::Modifiers::default(), egui::Key::P),
+            (egui::Modifiers::default(), egui::Key::S),
+            (egui::Modifiers::default(), egui::Key::M),
+            (egui::Modifiers::default(), egui::Key::F),
+            (egui::Modifiers::CTRL, egui::Key::S),
+            (egui::Modifiers::CTRL, egui::Key::ArrowRight),
+            (egui::Modifiers::CTRL, egui::Key::ArrowLeft),
+            (egui::Modifiers::CTRL, egui::Key::Z),
+            (egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z),
+            (egui::Modifiers::CTRL, egui::Key::Y),
+        ];
+        let mut actions = Vec::new();
+        ctx.input_mut(|input| {
+            for (modifiers, key) in candidates {
+                if input.consume_key(modifiers, key)
+                    && let Some(action) = shortcut(modifiers, key)
+                    && !actions.contains(&action)
+                {
+                    actions.push(action);
+                }
+            }
+        });
+        for action in actions {
+            match action {
+                Shortcut::PlayPause => {
+                    if self
+                        .playing
+                        .as_ref()
+                        .is_some_and(|playing| !playing.sink.is_paused())
+                    {
+                        self.pause();
+                    } else {
+                        self.resume(ctx);
+                    }
+                }
+                Shortcut::Next => self.step(1, ctx),
+                Shortcut::Previous => self.previous(ctx),
+                Shortcut::Stop => self.stop(),
+                Shortcut::Mute => self.toggle_mute(),
+                Shortcut::Favorite => self.toggle_favorite(),
+                Shortcut::Shuffle => self.toggle_shuffle(),
+                Shortcut::Undo => self.undo_edit(),
+                Shortcut::Redo => self.redo_edit(),
+            }
+        }
     }
 
     fn taskbar_buttons(&self) -> taskbar::Buttons {
@@ -1793,8 +2900,8 @@ impl Player {
         taskbar::Buttons {
             previous: (loaded
                 && (self.adjacent_cursor(-1).is_some()
-                    || self.order_track().is_some_and(|anchor| {
-                        self.playing.as_ref().is_some_and(|p| p.track != anchor)
+                    || self.order_id().is_some_and(|anchor| {
+                        self.playing.as_ref().is_some_and(|p| p.id != anchor)
                     })))
                 || self.previous_restarts_track(),
             can_play: loaded
@@ -1803,7 +2910,7 @@ impl Player {
                     .tracks
                     .is_empty(),
             playing: self.playing.as_ref().is_some_and(|p| !p.sink.is_paused()),
-            next: !self.play_queue.is_empty() || (loaded && self.adjacent_cursor(1).is_some()),
+            next: !self.play_queue.is_empty() || (loaded && self.next_cursor().is_some()),
             shuffle: self.library.shuffle,
         }
     }
@@ -1844,24 +2951,32 @@ impl Player {
 
 impl eframe::App for Player {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
         self.setup.update(ctx);
         self.lastfm.poll(ctx);
         self.updater.poll(ctx);
-        if let Some(notice) = &self.notice {
-            let elapsed = notice.started.elapsed();
-            if elapsed >= Duration::from_secs(3) {
-                self.notice = None;
-            } else if elapsed < Duration::from_millis(2550) {
-                ctx.request_repaint_after(Duration::from_millis(2550) - elapsed);
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
+        self.status_timer.observe(&self.status);
+        let now = Instant::now();
+        if self.status_timer.expired_at(now) {
+            self.status.clear();
+            self.status_timer.clear();
+        } else if let Some(delay) = self.status_timer.repaint_after(now) {
+            ctx.request_repaint_after(delay);
+        }
+        if !self.startup_files.is_empty() {
+            // A file opened from Explorer takes precedence over a restored
+            // session; otherwise the old song would start before the new one.
+            self.restore_track = false;
+            self.play_first_import = true;
+            let files = std::mem::take(&mut self.startup_files);
+            self.import(files, ctx);
         }
         if std::mem::take(&mut self.restore_track) && self.library.restore_last_track {
             self.restore_playback(ctx);
         }
         self.update_audio(ctx);
         self.run_transport_commands(ctx);
+        self.handle_shortcuts(ctx);
         let mut dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -1882,9 +2997,10 @@ impl eframe::App for Player {
             });
         }
         self.import(dropped, ctx);
-        self.finish_imports();
+        self.finish_imports(ctx);
         self.finish_playlist_io();
         self.finish_property_jobs();
+        self.finish_tag_jobs(ctx);
         self.finish_media_job(ctx);
         self.finish_artwork(ctx);
         self.finish_lyrics();
@@ -1918,30 +3034,41 @@ impl eframe::App for Player {
             .show(ctx, |ui| {
                 self.transport(ui, ctx);
                 if !self.status.is_empty() {
-                    ui.weak(&self.status);
-                }
-                if let Some(notice) = &self.notice {
-                    let fade = ((Duration::from_secs(3).saturating_sub(notice.started.elapsed()))
-                        .as_secs_f32()
-                        / 0.45)
-                        .clamp(0.0, 1.0);
+                    let fade = self.status_timer.alpha_at(Instant::now());
                     ui.colored_label(
                         ui.visuals().weak_text_color().gamma_multiply(fade),
-                        &notice.message,
+                        &self.status,
                     );
                 }
             });
 
-        let requested_sort = self.sidebar(ctx);
-
-        self.inspector(ctx);
-
-        self.playlist_panel(ctx, requested_sort);
+        if self.lyrics_expanded {
+            self.expanded_lyrics(ctx);
+        } else {
+            let requested_sort = self.sidebar(ctx);
+            self.inspector(ctx);
+            self.playlist_panel(ctx, requested_sort);
+        }
 
         self.dialogs(ctx);
+        if self.mini_player_open {
+            self.mini_player(ctx);
+        }
         self.refresh_gapless();
         self.flush_volume(ctx);
         self.refresh_windows_controls();
+        if let (Some(log), Some(started)) = (&mut self.frame_log, frame_started) {
+            let _ = writeln!(
+                log,
+                "{},{}",
+                self.frame_log_count,
+                started.elapsed().as_micros()
+            );
+            self.frame_log_count += 1;
+            if self.frame_log_count.is_multiple_of(120) {
+                let _ = log.flush();
+            }
+        }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -1952,8 +3079,21 @@ impl eframe::App for Player {
         if let Some(playing) = &self.playing {
             self.save_playback(playing.sink.get_pos());
         }
-        // Drain and join: graceful exit must never lose a queued snapshot.
-        self.save_worker.shutdown();
+        // Drain and join: graceful exit must never lose a queued snapshot or
+        // the outcome of its final write. The window is gone, so persist any
+        // failure to the diagnostic log instead of showing a status message.
+        let (reports, panicked) = self.save_worker.finish();
+        if panicked {
+            crate::diagnostics::append_shutdown("Save worker stopped unexpectedly.");
+        }
+        for report in reports {
+            if let Some(error) = report.error {
+                crate::diagnostics::append_shutdown(&error);
+            }
+        }
+        if let Some(log) = &mut self.frame_log {
+            let _ = log.flush();
+        }
     }
 }
 
@@ -2035,6 +3175,29 @@ fn playlist_entry(len: usize, shuffle: bool, order: Option<&[usize]>) -> Option<
 }
 
 #[cfg(test)]
+mod track_edit_tests {
+    use super::{TrackEdit, apply_track_edit};
+
+    #[test]
+    fn reorder_moves_a_row_before_the_target() {
+        let mut items = vec!["A", "B", "C", "D"];
+        // A onto C: the UI compensates to target index 1.
+        apply_track_edit(&mut items, 0, TrackEdit::Reorder(1));
+        assert_eq!(items, ["B", "A", "C", "D"]);
+        apply_track_edit(&mut items, 3, TrackEdit::Reorder(0));
+        assert_eq!(items, ["D", "B", "A", "C"]);
+    }
+
+    #[test]
+    fn reorder_ignores_stale_indices() {
+        let mut items = vec!["A", "B"];
+        apply_track_edit(&mut items, 5, TrackEdit::Reorder(0));
+        apply_track_edit(&mut items, 0, TrackEdit::Reorder(9));
+        assert_eq!(items, ["B", "A"]);
+    }
+}
+
+#[cfg(test)]
 mod playlist_entry_tests {
     use super::playlist_entry;
 
@@ -2066,34 +3229,119 @@ fn favorite_column_rect(row: egui::Rect) -> egui::Rect {
     )
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RowFlags {
+    pub active: bool,
+    pub selected: bool,
+    pub header: bool,
+}
+
+/// Elide to the column width before clipping the result to the scroll viewport.
+fn playlist_text(
+    ui: &egui::Ui,
+    cell: egui::Rect,
+    text: &str,
+    align: egui::Align,
+    color: egui::Color32,
+) {
+    if text.is_empty() || !cell.is_positive() || !ui.is_rect_visible(cell) {
+        return;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width());
+    let galley = ui.painter().layout_job(job);
+    let bounds =
+        egui::Align2([align, egui::Align::Center]).align_size_within_rect(galley.size(), cell);
+    ui.painter()
+        .with_clip_rect(cell)
+        .galley(bounds.min, galley, color);
+}
+
+struct ArtistLinkStyle {
+    font: egui::FontId,
+    align: egui::Align,
+}
+
+/// Draw a clickable artist filter inside `rect`; returns true when clicked.
+fn artist_filter_link(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    artist: &str,
+    active: bool,
+    id: egui::Id,
+    style: ArtistLinkStyle,
+) -> bool {
+    if !rect.is_positive() || !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let color = if active {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().hyperlink_color
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), style.font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let galley = ui.painter().layout_job(job);
+    let text_size = egui::vec2(galley.size().x.min(rect.width()), rect.height());
+    let bounds =
+        egui::Align2([style.align, egui::Align::Center]).align_size_within_rect(text_size, rect);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.galley(bounds.min, galley, color);
+    let response = ui
+        .interact(bounds, id, egui::Sense::click())
+        .on_hover_text(format!("Filter: artist:{artist}\nClick again to remove"));
+    if active || response.hovered() {
+        painter.line_segment(
+            [
+                egui::pos2(bounds.left(), bounds.bottom() - 2.0),
+                egui::pos2(bounds.right(), bounds.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.0_f32, color),
+        );
+    }
+    response.clicked()
+}
+
+/// `artist` carries the value and whether its filter clause is already active.
+/// The returned bool is true when the artist link was clicked.
 fn playlist_columns(
     ui: &mut egui::Ui,
     height: f32,
     text: [&str; 4],
-    header: bool,
-    active: bool,
+    flags: RowFlags,
     tooltip: &str,
     artwork: Option<Option<egui::TextureId>>,
-) -> egui::Response {
-    use egui::{Align2, FontId, Rect, Sense, pos2, vec2};
-    let sense = if header {
+    artist: Option<(&str, bool)>,
+) -> (egui::Response, bool) {
+    use egui::{Align, Rect, Sense, pos2, vec2};
+    let mut artist_clicked = false;
+    let sense = if flags.header {
         Sense::hover()
     } else {
         Sense::click()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let painter = ui.painter();
-    if active || response.hovered() && !header {
-        painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+    if flags.active || flags.selected || response.hovered() && !flags.header {
+        let fill = if flags.selected && !flags.active {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        } else {
+            ui.visuals().selection.bg_fill
+        };
+        painter.rect_filled(rect, 0.0, fill);
     }
     painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
     let left = rect.left();
+    // Leave room for an hours field and both gutters at the selected font size.
+    let time_width = 14.0 + egui::TextStyle::Body.resolve(ui.style()).size * 4.1;
     let boundaries = [
         left,
         left + 22.0,
         left + 70.0,
         left + 92.0,
-        (rect.right() - 46.0).max(left + 92.0),
+        (rect.right() - time_width).max(left + 92.0),
         rect.right(),
     ];
     for (column, content) in text.into_iter().enumerate() {
@@ -2105,19 +3353,15 @@ fn playlist_columns(
         let clip = Rect::from_min_max(
             pos2(boundaries[start], rect.top()),
             pos2(boundaries[start + 1], rect.bottom()),
-        )
-        .intersect(ui.clip_rect());
-        let (x, align) = if column == 1 || column == 3 {
-            (boundaries[start + 1] - 7.0, Align2::RIGHT_CENTER)
-        } else {
-            (boundaries[start] + 7.0, Align2::LEFT_CENTER)
-        };
+        );
+        let x = boundaries[start] + 7.0;
         let x = if column == 2
             && let Some(texture) = artwork
         {
-            let size = height - 4.0;
-            let cover = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(size, size));
-            if !header {
+            let size = (height - 4.0).min(28.0);
+            let cover =
+                Rect::from_min_size(pos2(x, rect.center().y - size * 0.5), vec2(size, size));
+            if !flags.header {
                 let p = painter.with_clip_rect(clip);
                 if let Some(texture) = texture {
                     p.image(
@@ -2134,26 +3378,65 @@ fn playlist_columns(
         } else {
             x
         };
-        let color = if header {
+        let color = if flags.header {
             ui.visuals().weak_text_color()
-        } else if active {
+        } else if flags.active {
             ui.visuals().selection.stroke.color
         } else {
             ui.visuals().text_color()
         };
-        painter.with_clip_rect(clip).text(
-            pos2(x, rect.center().y),
-            align,
+        let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(clip.right() - 7.0, rect.bottom()));
+        if column == 2
+            && let Some((name, active)) = artist
+        {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let max_link = (cell.width() * 0.45).max(12.0);
+            let link_rect = Rect::from_min_max(
+                pos2(cell.right() - max_link, cell.top()),
+                pos2(cell.right(), cell.bottom()),
+            );
+            let mut title_job =
+                egui::text::LayoutJob::simple_singleline(content.to_owned(), font.clone(), color);
+            title_job.wrap =
+                egui::text::TextWrapping::truncate_at_width((cell.width() - max_link).max(0.0));
+            let title_galley = ui.painter().layout_job(title_job);
+            let title_bounds =
+                egui::Align2::LEFT_CENTER.align_size_within_rect(title_galley.size(), cell);
+            ui.painter()
+                .with_clip_rect(cell)
+                .galley(title_bounds.min, title_galley, color);
+            artist_clicked = artist_filter_link(
+                ui,
+                link_rect,
+                &format!("  /  {name}"),
+                name,
+                active,
+                egui::Id::new(tooltip).with("artist-filter"),
+                ArtistLinkStyle {
+                    font,
+                    align: Align::Max,
+                },
+            );
+            continue;
+        }
+        playlist_text(
+            ui,
+            cell,
             content,
-            FontId::proportional(13.0),
+            if column == 1 || column == 3 {
+                Align::Max
+            } else {
+                Align::Min
+            },
             color,
         );
     }
-    if tooltip.is_empty() {
+    let response = if tooltip.is_empty() {
         response
     } else {
         response.on_hover_text(tooltip)
-    }
+    };
+    (response, artist_clicked)
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -2185,6 +3468,8 @@ fn cover_image(bytes: &[u8]) -> Option<image::RgbaImage> {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Lyrics,
+    MiniPlayer,
     Stop,
     Play,
     Pause,
@@ -2205,6 +3490,7 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         )
         .on_hover_text(label);
     let main = matches!(icon, Icon::Play | Icon::Pause);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let accent = ui.visuals().selection.stroke.color;
     if main && enabled {
         ui.painter()
@@ -2246,6 +3532,20 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
     };
     let line = |a, b| ui.painter().line_segment([center + a, center + b], stroke);
     match icon {
+        Icon::Lyrics => {
+            for (y, width) in [(-4.0, 6.0), (0.0, 3.0), (4.0, 5.0)] {
+                line(vec2(-6.0, y), vec2(width, y));
+            }
+        }
+        Icon::MiniPlayer => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, vec2(16.0, 12.0)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            rect(3.0, 2.0, 6.0, 4.0);
+        }
         Icon::Stop => {
             rect(0.0, 0.0, 10.0, 10.0);
         }
@@ -2537,7 +3837,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation| {
             let mut player = Player::new(&creation.egui_ctx);
-            player.audio_devices = Some(audio::DeviceMonitor::new(&creation.egui_ctx));
+            player.startup_files = file_assoc::startup_paths();
+            match audio::DeviceMonitor::new(&creation.egui_ctx) {
+                Ok(monitor) => player.audio_devices = Some(monitor),
+                Err(error) => player.status = format!("Device monitor unavailable: {error}"),
+            }
             player.taskbar = taskbar::Taskbar::new(creation, &creation.egui_ctx);
             player.window_chrome = window_chrome::NativeChrome::new(creation);
             player.media_keys = media_keys::MediaKeys::new(creation, &creation.egui_ctx);

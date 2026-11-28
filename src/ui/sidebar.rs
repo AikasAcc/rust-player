@@ -50,6 +50,17 @@ impl Player {
                             name: String::new(),
                         });
                     }
+                    if ui
+                        .small_button("Smart")
+                        .on_hover_text("New smart playlist from a saved query")
+                        .clicked()
+                    {
+                        self.dialogs.playlist_dialog = Some(PlaylistDialog::Smart {
+                            target: None,
+                            name: String::new(),
+                            query: String::new(),
+                        });
+                    }
                 });
                 let mut selected = self.library.selected;
                 ui.horizontal_wrapped(|ui| {
@@ -158,11 +169,30 @@ impl Player {
                                 }
                                 ui.separator();
                             }
+                            if list.smart_query.is_some() {
+                                if ui.button("Edit smart query").clicked() {
+                                    action = Some((index, PlaylistAction::EditSmartQuery));
+                                    ui.close();
+                                }
+                                if ui.button("Refresh from query").clicked() {
+                                    action = Some((index, PlaylistAction::RefreshSmart));
+                                    ui.close();
+                                }
+                                if ui.button("Make normal playlist").clicked() {
+                                    action = Some((index, PlaylistAction::MakeNormal));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            } else if ui.button("Make smart playlist").clicked() {
+                                action = Some((index, PlaylistAction::EditSmartQuery));
+                                ui.close();
+                            }
                             for (label, item) in [
                                 ("Rename", PlaylistAction::Rename),
                                 ("Copy", PlaylistAction::Copy),
                                 ("Delete", PlaylistAction::Delete),
-                                ("Export", PlaylistAction::Export),
+                                ("Export (absolute paths)", PlaylistAction::ExportAbsolute),
+                                ("Export (relative paths)", PlaylistAction::ExportRelative),
                             ] {
                                 if ui.button(label).clicked() {
                                     action = Some((index, item));
@@ -177,6 +207,11 @@ impl Player {
                 if selected != self.library.selected || order_changed {
                     self.library.selected = selected;
                     self.save();
+                }
+                if order_changed {
+                    // Snapshots refer to playlist positions, which just moved.
+                    self.undo.clear();
+                    self.redo.clear();
                 }
                 if let Some((index, action)) = action {
                     self.playlist_action(index, action, ctx);

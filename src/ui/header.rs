@@ -44,17 +44,20 @@ impl Player {
                                         egui::TextEdit::singleline(&mut self.track_search)
                                             .frame(false)
                                             .desired_width(142.0)
-                                            .hint_text("Search playlist"),
+                                            .hint_text("Search tracks"),
                                     )
                                     .on_hover_text(
-                                        "Search titles, artists, albums and file names (Ctrl+K)",
+                                        "Search fields: artist:beatles album:\"help!\" \
+                                         -album:live OR file:flac. Ctrl+K to focus.",
                                     );
                                 if search.changed() {
+                                    self.lyrics_expanded = false;
                                     let wait = Duration::from_millis(80);
                                     self.search_deadline = Some(Instant::now() + wait);
                                     ctx.request_repaint_after(wait);
                                 }
                                 if focus_search {
+                                    self.lyrics_expanded = false;
                                     search.request_focus();
                                 }
                                 if self.track_search.is_empty() {
@@ -91,10 +94,11 @@ impl Player {
         });
     }
     pub(crate) fn transport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut artist_filter = None;
         let buttons = self.taskbar_buttons();
         let active = self.playing.is_some();
-        let paused = self.playing.as_ref().is_some_and(|p| p.sink.is_paused());
-        let center_width = (ui.available_width() - 324.0).clamp(245.0, 440.0);
+        // Reserve room for the speaker, volume rail and both view toggles at minimum width.
+        let center_width = (ui.available_width() - 400.0).clamp(245.0, 440.0);
         let [mut track_ui, mut transport_ui, mut volume_ui] = desk_sections(ui, 56.0, center_width);
         track_ui.horizontal_centered(|ui| {
             if let Some(cover) = self.playing.as_ref().and_then(Playing::cover) {
@@ -116,10 +120,32 @@ impl Player {
                             egui::Label::new(RichText::new(&playing.media.title).strong())
                                 .truncate(),
                         );
-                        ui.add(
-                            egui::Label::new(RichText::new(&playing.media.artist).weak().small())
-                                .truncate(),
-                        );
+                        let artist = &playing.media.artist;
+                        if artist.is_empty() {
+                            ui.weak("Unknown artist");
+                        } else {
+                            let font = egui::TextStyle::Small.resolve(ui.style());
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), font.size * 1.3),
+                                egui::Sense::hover(),
+                            );
+                            let active =
+                                search::query_has_clause(&self.track_search, "artist", artist);
+                            if artist_filter_link(
+                                ui,
+                                rect,
+                                artist,
+                                artist,
+                                active,
+                                egui::Id::new("transport-artist-filter"),
+                                ArtistLinkStyle {
+                                    font,
+                                    align: egui::Align::Min,
+                                },
+                            ) {
+                                artist_filter = Some(artist.clone());
+                            }
+                        }
                     } else {
                         ui.weak("Nothing playing");
                     }
@@ -135,34 +161,42 @@ impl Player {
                     })
                     .frame(false),
                 )
-                .on_hover_text("Toggle favorite")
+                .on_hover_text("Toggle favorite (F)")
                 .clicked()
             {
                 self.toggle_favorite();
             }
         });
+        if let Some(artist) = artist_filter {
+            self.lyrics_expanded = false;
+            self.track_search = search::toggle_clause(&self.track_search, "artist", &artist);
+        }
         transport_ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
                 // Equal gutters keep the central play/pause control above the timeline.
                 ui.add_space((ui.available_width() - 158.0).max(0.0) * 0.5);
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon(ui, Icon::Stop, "Stop", active, false) {
+                if icon(ui, Icon::Stop, "Stop (S)", active, false) {
                     self.stop();
                 }
                 if icon(
                     ui,
                     Icon::Previous,
-                    "Previous track",
+                    "Previous track (P)",
                     buttons.previous,
                     false,
                 ) {
                     self.previous(ctx);
                 }
-                let show_pause = active && !paused;
+                let show_pause = buttons.playing;
                 if icon(
                     ui,
                     if show_pause { Icon::Pause } else { Icon::Play },
-                    if show_pause { "Pause" } else { "Play" },
+                    if show_pause {
+                        "Pause (Space)"
+                    } else {
+                        "Play (Space)"
+                    },
                     buttons.can_play,
                     false,
                 ) {
@@ -172,10 +206,16 @@ impl Player {
                         self.resume(ctx);
                     }
                 }
-                if icon(ui, Icon::Next, "Next track", buttons.next, false) {
+                if icon(ui, Icon::Next, "Next track (N)", buttons.next, false) {
                     self.step(1, ctx);
                 }
-                if icon(ui, Icon::Shuffle, "Shuffle", true, self.library.shuffle) {
+                if icon(
+                    ui,
+                    Icon::Shuffle,
+                    "Shuffle (Ctrl+S)",
+                    true,
+                    self.library.shuffle,
+                ) {
                     self.toggle_shuffle();
                 }
             });
@@ -194,6 +234,19 @@ impl Player {
             }
         });
         volume_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if icon(
+                ui,
+                Icon::MiniPlayer,
+                "Floating mini player",
+                true,
+                self.mini_player_open,
+            ) {
+                self.mini_player_open = !self.mini_player_open;
+            }
+            if icon(ui, Icon::Lyrics, "Show lyrics", true, self.lyrics_expanded) {
+                self.lyrics_expanded = !self.lyrics_expanded;
+            }
             let volume = ui
                 .add_enabled_ui(self.software_volume_available(), |ui| {
                     desk_volume(ui, &mut self.library.volume, self.library.muted)
@@ -226,6 +279,8 @@ impl Player {
         use HeaderAction::*;
         const ADD: &[(&str, HeaderAction)] = &[("Audio files", Files), ("Folder", Folder)];
         const TOOLS: &[(&str, HeaderAction)] = &[
+            ("Undo playlist edit", Undo),
+            ("Redo playlist edit", Redo),
             ("Theme editor", Theme),
             ("Plugins", Plugins),
             ("Discord", Discord),
@@ -281,6 +336,8 @@ impl Player {
             Some(GitHub) => ui
                 .ctx()
                 .open_url(egui::OpenUrl::new_tab(crate::PROJECT_URL)),
+            Some(Undo) => self.undo_edit(),
+            Some(Redo) => self.redo_edit(),
             None => {}
         }
     }

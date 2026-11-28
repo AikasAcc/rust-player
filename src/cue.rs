@@ -1,10 +1,11 @@
 use std::{
-    fs,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Track {
     pub number: u32,
     pub title: String,
@@ -24,14 +25,22 @@ pub fn is_sheet(path: &Path) -> bool {
 pub fn reference(path: &Path) -> Option<(&Path, u32)> {
     let sheet = path.parent()?;
     let number = path.file_name()?.to_str()?.parse().ok()?;
-    (is_sheet(sheet) && (1..=99).contains(&number)).then_some((sheet, number))
+    if !(1..=99).contains(&number) {
+        return None;
+    }
+    (is_sheet(sheet) || has_embedded(sheet)).then_some((sheet, number))
+}
+
+/// True when the audio file carries a usable embedded CUE sheet.
+pub fn has_embedded(path: &Path) -> bool {
+    embedded(path).is_some()
 }
 
 pub fn resolve(path: &Path) -> Result<Option<Track>, String> {
     let Some((sheet, number)) = reference(path) else {
         return Ok(None);
     };
-    read(sheet)?
+    tracks(sheet)?
         .into_iter()
         .find(|track| track.number == number)
         .map(Some)
@@ -39,12 +48,138 @@ pub fn resolve(path: &Path) -> Result<Option<Track>, String> {
 }
 
 pub fn entries(sheet: &Path) -> Result<Vec<PathBuf>, String> {
-    read(sheet).map(|tracks| {
+    Ok(tracks(sheet)?
+        .into_iter()
+        .map(|track| sheet.join(track.number.to_string()))
+        .collect())
+}
+
+/// Entries of a file that may be either a CUE sheet or an audio file with an
+/// embedded sheet. Parses the embedded block once, unlike `has_embedded` +
+/// `entries`. `None` means the audio file carries no usable sheet.
+pub(crate) fn entries_from_source(source: &Path) -> Result<Option<Vec<PathBuf>>, String> {
+    if is_sheet(source) {
+        return entries(source).map(Some);
+    }
+    Ok(embedded(source).map(|tracks| {
         tracks
             .into_iter()
-            .map(|track| sheet.join(track.number.to_string()))
+            .map(|track| source.join(track.number.to_string()))
             .collect()
-    })
+    }))
+}
+
+fn tracks(source: &Path) -> Result<Vec<Track>, String> {
+    if is_sheet(source) {
+        read(source)
+    } else {
+        embedded(source).ok_or_else(|| format!("No embedded CUE in {}", source.display()))
+    }
+}
+
+/// Reads `CUESHEET` text from a FLAC Vorbis comment metadata block.
+///
+/// lofty maps unknown Vorbis keys into a format-specific companion tag that is
+/// not exposed through the generic `Tag`, so the block is parsed directly.
+fn embedded(audio: &Path) -> Option<Vec<Track>> {
+    let comments = match flac_comments(audio) {
+        Ok(Some(comments)) => comments,
+        Ok(None) => return None,
+        Err(error) => {
+            // A malformed Vorbis block is not the same as "no CUE sheet".
+            // A GUI build has no console, so keep the reason in the log.
+            crate::diagnostics::append_error("cue", &format!("{}: {error}", audio.display()));
+            return None;
+        }
+    };
+    let text = comments
+        .into_iter()
+        .filter(|(key, _)| {
+            key.eq_ignore_ascii_case("CUESHEET") || key.eq_ignore_ascii_case("CUESHEET_TEXT")
+        })
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_inner(audio, Some(audio), &text).ok()
+}
+
+/// `Ok(None)` means "no Vorbis comment block" (a normal FLAC without an
+/// embedded sheet). `Err` means the block exists but is malformed, so callers
+/// can report it instead of silently treating it as an absent CUE.
+fn flac_comments(path: &Path) -> Result<Option<Vec<(String, String)>>, String> {
+    let Ok(mut file) = File::open(path) else {
+        return Ok(None);
+    };
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() || &magic != b"fLaC" {
+        return Ok(None);
+    }
+    loop {
+        let mut header = [0u8; 4];
+        if file.read_exact(&mut header).is_err() {
+            break;
+        }
+        let last = header[0] & 0x80 != 0;
+        let kind = header[0] & 0x7f;
+        let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        if length > 16 * 1024 * 1024 {
+            return Err(format!(
+                "FLAC metadata block of {length} bytes is too large"
+            ));
+        }
+        if kind == 4 {
+            let mut block = vec![0u8; length];
+            file.read_exact(&mut block)
+                .map_err(|error| format!("truncated FLAC Vorbis comment block: {error}"))?;
+            return parse_vorbis_block(&block)
+                .map(Some)
+                .map_err(|error| format!("invalid FLAC Vorbis comment block: {error}"));
+        }
+        file.seek(SeekFrom::Current(length as i64))
+            .map_err(|error| format!("could not skip FLAC metadata block: {error}"))?;
+        if last {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+fn parse_vorbis_block(block: &[u8]) -> Result<Vec<(String, String)>, String> {
+    fn read_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, String> {
+        let raw: [u8; 4] = bytes
+            .get(*offset..)
+            .and_then(|rest| rest.get(..4))
+            .ok_or("truncated comment header")?
+            .try_into()
+            .map_err(|_| "invalid comment header".to_owned())?;
+        *offset = offset.checked_add(4).ok_or("comment offset overflow")?;
+        Ok(u32::from_le_bytes(raw))
+    }
+    fn field<'a>(bytes: &'a [u8], offset: &mut usize) -> Result<&'a [u8], String> {
+        let length = read_u32(bytes, offset)?;
+        let start = *offset;
+        *offset = offset
+            .checked_add(length as usize)
+            .ok_or("comment length overflow")?;
+        bytes
+            .get(start..*offset)
+            .ok_or_else(|| "truncated comment field".into())
+    }
+    let mut offset = 0;
+    field(block, &mut offset)?; // vendor string
+    let count = read_u32(block, &mut offset)?;
+    let mut pairs = Vec::new();
+    for _ in 0..count.min(4096) {
+        let item = field(block, &mut offset)?;
+        let Some(separator) = item.iter().position(|&byte| byte == b'=') else {
+            continue;
+        };
+        pairs.push((
+            String::from_utf8_lossy(&item[..separator]).into_owned(),
+            String::from_utf8_lossy(&item[separator + 1..]).into_owned(),
+        ));
+    }
+    Ok(pairs)
 }
 
 pub fn duration(frames: u64) -> Duration {
@@ -75,9 +210,17 @@ fn read(sheet: &Path) -> Result<Vec<Track>, String> {
 }
 
 fn parse(sheet: &Path, text: &str) -> Result<Vec<Track>, String> {
+    parse_inner(sheet, None, text)
+}
+
+fn parse_inner(
+    sheet: &Path,
+    default_audio: Option<&Path>,
+    text: &str,
+) -> Result<Vec<Track>, String> {
     let mut title = String::new();
     let mut artist = String::new();
-    let mut audio = None;
+    let mut audio = default_audio.map(Path::to_path_buf);
     let mut seen_track = false;
     let mut current = None::<Track>;
     let mut tracks: Vec<Track> = Vec::new();
@@ -227,6 +370,130 @@ mod tests {
             "FILE \"a.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:10:00\nTRACK 02 AUDIO\nINDEX 01 00:05:00"
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_malformed_tracks_and_indexes() {
+        let cases = [
+            (
+                "FILE \"a.wav\" WAVE\nTRACK 00 AUDIO\nINDEX 01 00:00:00",
+                "Invalid CUE track number",
+            ),
+            (
+                "FILE \"a.wav\" WAVE\nTRACK 01 CDG\nINDEX 01 00:00:00",
+                "No indexed audio tracks",
+            ),
+            (
+                "TRACK 01 AUDIO\nINDEX 01 00:00:00",
+                "CUE INDEX precedes FILE",
+            ),
+            (
+                "FILE \"a.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:99:00",
+                "Invalid CUE INDEX 01",
+            ),
+            (
+                "FILE \"a.wav\" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\nFILE \"b.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00",
+                "CUE tracks are out of order",
+            ),
+        ];
+        for (text, expected) in cases {
+            let error = parse(Path::new("disc.cue"), text).unwrap_err();
+            assert!(error.contains(expected), "expected {expected}, got {error}");
+        }
+    }
+
+    #[test]
+    fn reads_bom_and_cp1252_sheets_and_rejects_huge_files() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = dir.path().join("sheet.cue");
+        let bom = "\u{FEFF}FILE \"a.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Song\"\nINDEX 01 00:00:00";
+        std::fs::write(&path, bom).map_err(|error| error.to_string())?;
+        assert_eq!(read(&path)?[0].title, "Song");
+
+        let mut cp1252 = b"FILE \"a.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Caf".to_vec();
+        cp1252.push(0xE9);
+        cp1252.extend_from_slice(b"\"\nINDEX 01 00:00:00");
+        std::fs::write(&path, cp1252).map_err(|error| error.to_string())?;
+        assert_eq!(read(&path)?[0].title, "Café");
+
+        std::fs::write(&path, vec![b' '; 1024 * 1024 + 1]).map_err(|error| error.to_string())?;
+        assert!(read(&path).unwrap_err().contains("1 MiB"));
+        Ok(())
+    }
+
+    fn flac_with_cuesheet(text: &str) -> Vec<u8> {
+        let mut entry = b"CUESHEET=".to_vec();
+        entry.extend_from_slice(text.as_bytes());
+        let mut item = Vec::new();
+        item.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+        item.extend_from_slice(&entry);
+        let mut block = Vec::new();
+        block.extend_from_slice(&4u32.to_le_bytes());
+        block.extend_from_slice(b"test");
+        block.extend_from_slice(&1u32.to_le_bytes());
+        block.extend_from_slice(&item);
+        let mut bytes = b"fLaC".to_vec();
+        bytes.push(0x80 | 4);
+        bytes.extend_from_slice(&(block.len() as u32).to_be_bytes()[1..]);
+        bytes.extend_from_slice(&block);
+        bytes
+    }
+
+    #[test]
+    fn parses_embedded_cue_without_file_entry() -> Result<(), String> {
+        let tracks = parse_inner(
+            Path::new("Album/whole.flac"),
+            Some(Path::new("Album/whole.flac")),
+            "TITLE \"Album\"\nTRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Second\"\nINDEX 01 00:13:37",
+        )?;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].audio, PathBuf::from("Album/whole.flac"));
+        assert_eq!(tracks[0].title, "First");
+        assert_eq!(tracks[1].start, 1012);
+        assert_eq!(tracks[1].title, "Second");
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_virtual_track_from_flac_cuesheet_comment() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let audio = directory.path().join("whole.flac");
+        let text = "TITLE \"Album\"\nTRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Second\"\nINDEX 01 00:13:37";
+        let bytes = flac_with_cuesheet(text);
+        assert_eq!(&bytes[..4], b"fLaC");
+        assert_eq!(bytes[4], 0x84);
+        assert_eq!(
+            u32::from_be_bytes([0, bytes[5], bytes[6], bytes[7]]) as usize,
+            bytes.len() - 8
+        );
+        std::fs::write(&audio, bytes)?;
+        let comments = flac_comments(&audio)?.expect("Vorbis comment block");
+        assert_eq!(comments.len(), 1, "comments: {comments:?}");
+        assert!(embedded(&audio).is_some(), "embedded CUE missing");
+        let virtual_track = audio.join("2");
+        let (source, number) = reference(&virtual_track).ok_or("missing CUE reference")?;
+        assert_eq!(source, audio.as_path());
+        assert_eq!(number, 2);
+        let track = resolve(&virtual_track)?.ok_or("missing CUE track")?;
+        assert_eq!(track.title, "Second");
+        assert_eq!(track.audio, audio);
+        assert_eq!(entries(&audio)?, vec![audio.join("1"), audio.join("2")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_truncated_vorbis_block_is_reported_instead_of_looking_like_no_cue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let audio = directory.path().join("broken.flac");
+        let mut bytes = flac_with_cuesheet("TRACK 01 AUDIO\nINDEX 01 00:00:00");
+        bytes.truncate(bytes.len() - 3);
+        std::fs::write(&audio, bytes)?;
+        let error = flac_comments(&audio).unwrap_err();
+        assert!(error.contains("truncated"), "{error}");
+        assert!(embedded(&audio).is_none());
         Ok(())
     }
 }

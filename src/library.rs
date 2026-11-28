@@ -8,20 +8,23 @@ use std::{
     time::Duration,
 };
 
+/// Normalized key used by every path lookup. Components remove separator
+/// differences; Windows additionally ignores letter case.
+pub(crate) fn path_key(path: &Path) -> String {
+    let mut value = String::new();
+    for component in path.components() {
+        value.push_str(&component.as_os_str().to_string_lossy());
+        value.push('|');
+    }
+    #[cfg(windows)]
+    let value = value.to_lowercase();
+    value
+}
+
 /// Compare paths the way the target filesystem does. On Windows, letter case
 /// and separator style do not distinguish a path; on other platforms they do.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    let key = |path: &Path| {
-        let mut value = String::new();
-        for component in path.components() {
-            value.push_str(&component.as_os_str().to_string_lossy());
-            value.push('|');
-        }
-        #[cfg(windows)]
-        let value = value.to_lowercase();
-        value
-    };
-    key(a) == key(b)
+    path_key(a) == path_key(b)
 }
 
 pub fn timed_lyrics(text: &str) -> Vec<(Duration, String)> {
@@ -57,7 +60,7 @@ pub fn timed_lyrics(text: &str) -> Vec<(Duration, String)> {
 
 pub const AUDIO: &[&str] = &[
     "mp3", "mp1", "mp2", "flac", "wav", "ogg", "m4a", "aac", "alac", "aiff", "aif", "aifc", "caf",
-    "mka", "mkv", "cue",
+    "mka", "mkv", "ape", "dsf", "dff", "wv", "cue",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,6 +80,10 @@ pub struct Playlist {
     pub sort: Sort,
     #[serde(default)]
     pub descending: bool,
+    /// Saved foobar-style query. When set, the playlist is recalculated from
+    /// the rest of the library instead of being edited track by track.
+    #[serde(default)]
+    pub smart_query: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +119,8 @@ pub struct TrackInfo {
     pub artist: String,
     pub album: String,
     pub album_artist: String,
+    pub genre: String,
+    pub year: Option<u16>,
     pub disc: Option<u32>,
     pub number: Option<u32>,
     pub duration: Option<Duration>,
@@ -124,6 +133,8 @@ impl TrackInfo {
             &self.artist,
             &self.album,
             &self.album_artist,
+            &self.genre,
+            &self.year.map_or_else(String::new, |year| year.to_string()),
             &file_title(path),
         ]
         .join("\0")
@@ -152,6 +163,54 @@ impl TrackInfo {
             title: file_title(path),
             ..Self::default()
         };
+        // Lofty cannot probe DSF/DFF; dsd-reader already parses their ID3 tag
+        // and the DSD header carries an exact duration.
+        if path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
+        }) {
+            if let Some(tag) = crate::audio::dsd::metadata(path) {
+                if let Some(title) = tag.title.filter(|title| !title.trim().is_empty()) {
+                    info.title = title;
+                }
+                info.artist = tag.artist;
+                info.album = tag.album;
+                info.album_artist = if tag.album_artist.is_empty() {
+                    info.artist.clone()
+                } else {
+                    tag.album_artist
+                };
+                info.genre = tag.genre;
+                info.year = tag.year;
+                info.disc = tag.disc;
+                info.number = tag.number;
+            }
+            info.duration = crate::audio::container_duration(path);
+            return info;
+        }
+        // libwavpack reads APEv2 tags itself; lofty does not probe `.wv`.
+        if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("wv"))
+        {
+            if let Some(tag) = crate::audio::wavpack::metadata(path) {
+                if let Some(title) = tag.title.filter(|title| !title.trim().is_empty()) {
+                    info.title = title;
+                }
+                info.artist = tag.artist;
+                info.album = tag.album;
+                info.album_artist = if tag.album_artist.is_empty() {
+                    info.artist.clone()
+                } else {
+                    tag.album_artist
+                };
+                info.genre = tag.genre;
+                info.year = tag.year;
+                info.disc = tag.disc;
+                info.number = tag.number;
+            }
+            info.duration = crate::audio::container_duration(path);
+            return info;
+        }
         let options = lofty::config::ParseOptions::new().read_cover_art(false);
         let tagged = lofty::probe::Probe::open(path)
             .and_then(|probe| Ok(probe.guess_file_type()?))
@@ -171,6 +230,12 @@ impl TrackInfo {
                     .unwrap_or(&info.artist)
                     .trim()
                     .to_owned();
+                info.genre = tag
+                    .get_string(ItemKey::Genre)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                info.year = tag.date().map(|date| date.year).filter(|&year| year > 0);
                 info.disc = tag.disk().filter(|&disc| disc > 0);
                 info.number = tag.track().filter(|&number| number > 0);
             }
@@ -290,6 +355,13 @@ impl PlaylistView {
 pub struct Library {
     #[serde(skip)]
     pub locations: HashMap<TrackId, crate::Track>,
+    /// First source entry per normalized path, excluding Favorites. Derived
+    /// from `playlists` by `rebuild_locations()`, never serialized.
+    #[serde(skip)]
+    path_sources: HashMap<String, TrackId>,
+    /// Favorites rows per normalized path. Derived the same way.
+    #[serde(skip)]
+    favorite_paths: HashMap<String, Vec<usize>>,
     pub media_keys: bool,
     pub audio_setup_done: bool,
     pub restore_last_track: bool,
@@ -305,6 +377,8 @@ pub struct Library {
     pub font: Option<PathBuf>,
     pub background: crate::background::Settings,
     pub named_themes: Vec<crate::theme::NamedTheme>,
+    #[serde(default)]
+    pub selected_theme: Option<String>,
     pub plugins: Vec<crate::plugins::PluginConfig>,
     pub favorites: Option<usize>,
     /// Source TrackId for each entry of the Favorites playlist.
@@ -333,6 +407,8 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             locations: Default::default(),
+            path_sources: HashMap::new(),
+            favorite_paths: HashMap::new(),
             media_keys: true,
             audio_setup_done: false,
             restore_last_track: true,
@@ -344,6 +420,7 @@ impl Default for Library {
             audio_dsp: crate::audio::dsp::Settings::default(),
             background: Default::default(),
             named_themes: Vec::new(),
+            selected_theme: None,
             theme: crate::theme::Theme::default(),
             library_desk_theme_seen: true,
             font: None,
@@ -363,6 +440,7 @@ impl Default for Library {
                 sidebar_position: None,
                 sort: Sort::Album,
                 descending: false,
+                smart_query: None,
             }],
             selected: 0,
             shuffle: false,
@@ -379,8 +457,22 @@ impl Default for Library {
 }
 
 impl Library {
+    /// Saved theme to preselect in the editor. Older libraries have no stored
+    /// selection yet; in that case show the most recently saved theme.
+    pub fn saved_theme_index(&self) -> Option<usize> {
+        match &self.selected_theme {
+            Some(name) => self
+                .named_themes
+                .iter()
+                .position(|theme| &theme.name == name),
+            None => self.named_themes.len().checked_sub(1),
+        }
+    }
+
     pub fn rebuild_locations(&mut self) {
         let mut locations = HashMap::new();
+        let mut path_sources = HashMap::new();
+        let mut favorite_paths = HashMap::new();
         let mut all_ids: Vec<Vec<TrackId>> = Vec::with_capacity(self.playlists.len());
         for (list, playlist) in self.playlists.iter().enumerate() {
             let mut ids = Vec::with_capacity(playlist.tracks.len());
@@ -404,12 +496,29 @@ impl Library {
                 locations.insert(id, (list, index));
                 ids.push(id);
             }
+            if Some(list) == self.favorites {
+                for (index, path) in playlist.tracks.iter().enumerate() {
+                    favorite_paths
+                        .entry(path_key(path))
+                        .or_insert_with(Vec::new)
+                        .push(index);
+                }
+            } else {
+                for (index, path) in playlist.tracks.iter().enumerate() {
+                    if let Some(&id) = ids.get(index) {
+                        // source_id() historically returns the first match.
+                        path_sources.entry(path_key(path)).or_insert(id);
+                    }
+                }
+            }
             all_ids.push(ids);
         }
         for (playlist, ids) in self.playlists.iter_mut().zip(all_ids) {
             playlist.ids = ids;
         }
         self.locations = locations;
+        self.path_sources = path_sources;
+        self.favorite_paths = favorite_paths;
     }
 
     /// Stable identity of a playlist entry. Never derived from the path.
@@ -557,37 +666,24 @@ impl Library {
             sidebar_position: None,
             sort: Sort::Album,
             descending: false,
+            smart_query: None,
         });
         self.favorites = Some(index);
         index
     }
 
     fn source_id(&self, path: &Path) -> Option<TrackId> {
-        self.playlists
-            .iter()
-            .enumerate()
-            .filter(|(list, _)| Some(*list) != self.favorites)
-            .find_map(|(_, playlist)| {
-                playlist
-                    .tracks
-                    .iter()
-                    .position(|track| same_path(track, path))
-                    .and_then(|index| playlist.ids.get(index).copied())
-            })
+        self.path_sources.get(&path_key(path)).copied()
     }
 
     pub fn migrate_favorite_ids(&mut self) {
         let Some(index) = self.favorites else {
             return;
         };
-        if self.favorite_ids.len() >= self.playlists[index].tracks.len() {
-            return;
-        }
-        self.favorite_ids = self.playlists[index]
-            .tracks
-            .iter()
-            .map(|path| self.source_id(path))
-            .collect();
+        // Rebuild unconditionally: a saved file can have the right length but
+        // stale IDs, which would mark tracks as favorites without a Favorites row.
+        let tracks = self.playlists[index].tracks.clone();
+        self.favorite_ids = tracks.iter().map(|path| self.source_id(path)).collect();
     }
 
     pub fn favorite_id_entries(&self, id: TrackId) -> Vec<usize> {
@@ -599,7 +695,7 @@ impl Library {
     }
 
     pub fn is_favorite_id(&self, id: TrackId) -> bool {
-        !self.favorite_id_entries(id).is_empty()
+        self.favorite_ids.contains(&Some(id))
             || self
                 .favorites
                 .and_then(|index| self.playlists.get(index))
@@ -624,11 +720,9 @@ impl Library {
             .source_id(path)
             .map(|id| self.favorite_id_entries(id))
             .unwrap_or_default();
-        if let Some(index) = self.favorites
-            && let Some(playlist) = self.playlists.get(index)
-        {
-            for (entry, track) in playlist.tracks.iter().enumerate() {
-                if same_path(track, path) && !entries.contains(&entry) {
+        if let Some(indexed) = self.favorite_paths.get(&path_key(path)) {
+            for &entry in indexed {
+                if !entries.contains(&entry) {
                     entries.push(entry);
                 }
             }
@@ -706,9 +800,11 @@ impl Library {
     }
 
     /// Drop favorites whose source no longer exists and refresh changed paths.
-    pub fn prune_favorites(&mut self) {
+    /// Returns whether the Favorites playlist was actually rewritten, so the
+    /// caller can invalidate cached rows and index jobs for that view.
+    pub fn prune_favorites(&mut self) -> bool {
         let Some(index) = self.favorites else {
-            return;
+            return false;
         };
         let mut kept = Vec::new();
         for (entry, favorite) in self.favorite_ids.iter().enumerate() {
@@ -728,16 +824,13 @@ impl Library {
                 .zip(&self.playlists[index].tracks)
                 .all(|((path, _), old)| same_path(path, old));
         if unchanged {
-            return;
+            return false;
         }
         self.playlists[index].tracks = kept.iter().map(|(path, _)| path.clone()).collect();
         self.playlists[index].ids.clear();
         self.favorite_ids = kept.into_iter().map(|(_, id)| id).collect();
         self.rebuild_locations();
-    }
-
-    pub fn back_up_invalid_file(path: &Path) -> std::io::Result<PathBuf> {
-        Self::back_up_invalid_json(path, "library.invalid-")
+        true
     }
 
     pub fn back_up_invalid_json(path: &Path, prefix: &str) -> std::io::Result<PathBuf> {
@@ -843,13 +936,10 @@ pub fn collect(paths: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
 }
 
 fn add_path(path: PathBuf, tracks: &mut Vec<PathBuf>, skipped: &mut usize) {
-    if crate::cue::is_sheet(&path) {
-        match crate::cue::entries(&path) {
-            Ok(entries) => tracks.extend(entries),
-            Err(_) => *skipped += 1,
-        }
-    } else {
-        tracks.push(path);
+    match crate::cue::entries_from_source(&path) {
+        Ok(Some(entries)) => tracks.extend(entries),
+        Ok(None) => tracks.push(path),
+        Err(_) => *skipped += 1,
     }
 }
 
@@ -1061,6 +1151,7 @@ mod tests {
             theme: library.theme,
             background: library.background.clone(),
         });
+        library.selected_theme = Some("Night show".into());
         library.save(&path)?;
 
         let library = Library::load(&path)?;
@@ -1073,12 +1164,35 @@ mod tests {
         assert!(library.playlists[0].descending);
         assert!(library.background.enabled);
         assert_eq!(library.named_themes[0].name, "Night show");
+        assert_eq!(library.selected_theme.as_deref(), Some("Night show"));
+        assert_eq!(library.saved_theme_index(), Some(0));
         assert_eq!(
             library.named_themes[0].font.as_deref(),
             Some(Path::new("example.ttf"))
         );
         assert!(library.named_themes[0].background.enabled);
         Ok(())
+    }
+
+    #[test]
+    fn saved_theme_index_falls_back_to_the_latest_saved_theme() {
+        let mut library = Library::default();
+        assert_eq!(library.saved_theme_index(), None);
+
+        let theme = library.theme;
+        let background = library.background.clone();
+        for name in ["First", "Second"] {
+            library.named_themes.push(crate::theme::NamedTheme {
+                name: name.into(),
+                theme,
+                font: None,
+                background: background.clone(),
+            });
+        }
+        assert_eq!(library.saved_theme_index(), Some(1));
+
+        library.selected_theme = Some("Missing".into());
+        assert_eq!(library.saved_theme_index(), None);
     }
 
     #[test]
@@ -1101,8 +1215,8 @@ mod tests {
         fs::write(&path, broken_json)?;
         assert!(Library::load(&path).is_err());
 
-        let first = Library::back_up_invalid_file(&path)?;
-        let second = Library::back_up_invalid_file(&path)?;
+        let first = Library::back_up_invalid_json(&path, "library.invalid-")?;
+        let second = Library::back_up_invalid_json(&path, "library.invalid-")?;
         assert_ne!(first, second);
         assert_eq!(fs::read(&path)?, broken_json);
 
@@ -1239,6 +1353,24 @@ mod tests {
     }
 
     #[test]
+    fn favorite_path_lookup_follows_reordered_sources() {
+        let mut library = Library::default();
+        library.playlists[0].tracks = vec![PathBuf::from("a.flac"), PathBuf::from("song.flac")];
+        library.rebuild_locations();
+        library.toggle_favorite_path(Path::new("song.flac"));
+        assert_eq!(library.favorite_entries(Path::new("song.flac")), [0]);
+        #[cfg(windows)]
+        assert_eq!(library.favorite_entries(Path::new("SONG.FLAC")), [0]);
+
+        library.playlists[0].tracks.swap(0, 1);
+        library.playlists[0].ids.swap(0, 1);
+        library.rebuild_locations();
+        assert_eq!(library.favorite_entries(Path::new("song.flac")), [0]);
+        assert_eq!(library.path_sources.len(), 2);
+        assert_eq!(library.favorite_paths.len(), 1);
+    }
+
+    #[test]
     fn favorites_persist_selection_sort_and_playable_ids() -> std::io::Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("library.json");
@@ -1294,6 +1426,7 @@ mod tests {
             sidebar_position: None,
             sort: Sort::Added,
             descending: false,
+            smart_query: None,
         });
 
         assert_eq!(library.unique_playlist_name("Favorites"), "Favorites (2)");

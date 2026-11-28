@@ -40,9 +40,66 @@ impl Player {
                                 sidebar_position: None,
                                 sort: Sort::Album,
                                 descending: false,
+                                smart_query: None,
                             });
                             self.library.selected = self.library.playlists.len() - 1;
                         }
+                        self.save();
+                        open = false;
+                    }
+                    open &= !cancel;
+                }
+                PlaylistDialog::Smart {
+                    target,
+                    name,
+                    query,
+                } => {
+                    let title = if target.is_some() {
+                        "Edit smart playlist"
+                    } else {
+                        "New smart playlist"
+                    };
+                    let mut submit = false;
+                    let mut cancel = false;
+                    egui::Window::new(title)
+                        .open(&mut open)
+                        .collapsible(false)
+                        .show(ctx, |ui| {
+                            ui.label("Playlist name");
+                            ui.text_edit_singleline(name);
+                            ui.label("Query");
+                            ui.text_edit_singleline(query);
+                            ui.small(
+                                "Fields: title, artist, album, albumartist, path, file, missing\n\
+                                 Example: artist:\"Miles Davis\" OR album:\"Kind of Blue\"",
+                            );
+                            ui.horizontal(|ui| {
+                                submit = ui
+                                    .add_enabled(!name.trim().is_empty(), egui::Button::new("Save"))
+                                    .clicked();
+                                cancel = ui.button("Cancel").clicked();
+                            });
+                        });
+                    if submit {
+                        let query = query.trim().to_owned();
+                        if let Some(list) = *target {
+                            let playlist = &mut self.library.playlists[list];
+                            playlist.name = name.trim().to_owned();
+                            playlist.smart_query = Some(query);
+                        } else {
+                            self.library.playlists.push(Playlist {
+                                ids: Vec::new(),
+                                name: name.trim().to_owned(),
+                                tracks: Vec::new(),
+                                pinned: false,
+                                sidebar_position: None,
+                                sort: Sort::Album,
+                                descending: false,
+                                smart_query: Some(query),
+                            });
+                            self.library.selected = self.library.playlists.len() - 1;
+                        }
+                        self.refresh_smart_playlists();
                         self.save();
                         open = false;
                     }
@@ -83,11 +140,76 @@ impl Player {
         if self.dialogs.plugins_open {
             self.plugin_manager(ctx);
         }
+        self.tag_editor_dialog(ctx);
         self.track_properties_dialog(ctx);
         self.cover_viewer_dialog(ctx);
         self.settings_dialog(ctx);
         self.audio_setup_dialog(ctx);
     }
+    pub(crate) fn tag_editor_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut editor) = self.dialogs.tag_editor.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        let mut close = false;
+        let count = editor.paths.len();
+        egui::Window::new(format!("Edit tags · {count} tracks"))
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label("Keep leaves a field untouched. Set writes the value, Clear removes it.");
+                if editor
+                    .paths
+                    .iter()
+                    .any(|path| crate::cue::reference(path).is_some())
+                {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "CUE virtual tracks are skipped; edit the source audio instead.",
+                    );
+                }
+                ui.separator();
+                for (label, field) in [
+                    ("Title", &mut editor.title),
+                    ("Artist", &mut editor.artist),
+                    ("Album", &mut editor.album),
+                    ("Album artist", &mut editor.album_artist),
+                    ("Genre", &mut editor.genre),
+                    ("Year", &mut editor.year),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([90.0, 20.0], egui::Label::new(label));
+                        egui::ComboBox::from_id_salt(label)
+                            .selected_text(field.action.label())
+                            .width(62.0)
+                            .show_ui(ui, |ui| {
+                                for action in TagAction::ALL {
+                                    ui.selectable_value(&mut field.action, action, action.label());
+                                }
+                            });
+                        ui.add_enabled(
+                            field.action == TagAction::Set,
+                            egui::TextEdit::singleline(&mut field.value).desired_width(180.0),
+                        );
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    submit = ui.button("Write tags").clicked();
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        open &= !close;
+        if submit {
+            self.start_tag_job(editor, ctx);
+        } else if open {
+            self.dialogs.tag_editor = Some(editor);
+        }
+    }
+
     pub(crate) fn track_properties_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut properties) = self.dialogs.track_properties.take() else {
             return;
@@ -133,9 +255,15 @@ impl Player {
                 value(ui, "Format", &properties.format);
                 value(ui, "File size", &properties.size);
                 ui.separator();
-                save_tags = ui.button("Save tags").clicked();
+                let cue_track = crate::cue::reference(&properties.path).is_some();
+                save_tags = ui
+                    .add_enabled(!cue_track, egui::Button::new("Save tags"))
+                    .clicked();
                 if ui.button("Scan and write ReplayGain").clicked() {
                     scan_gain = true;
+                }
+                if cue_track {
+                    ui.weak("CUE entries are virtual; edit the source audio file instead.");
                 }
                 if !properties.status.is_empty() {
                     ui.weak(&properties.status);
@@ -201,11 +329,13 @@ impl Player {
         pixels: std::sync::Arc<image::RgbaImage>,
         title: String,
         artist: String,
+        source: Option<PathBuf>,
     ) {
         self.dialogs.cover_viewer = Some(CoverViewer {
             cover: background::Cover::new(ctx, pixels.as_ref().clone()),
             title,
             artist,
+            source,
         });
     }
 
@@ -216,13 +346,25 @@ impl Player {
         let mut keep_open = true;
         let mut close = false;
         let mut save = false;
+        let mut save_sidecar = false;
         egui::Window::new("Album artwork")
             .open(&mut keep_open)
             .resizable(true)
             .default_width(620.0)
             .default_height(680.0)
             .show(ctx, |ui| {
-                ui.heading(&viewer.title);
+                ui.horizontal(|ui| {
+                    ui.heading(&viewer.title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Close artwork")
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
                 if !viewer.artist.is_empty() {
                     ui.weak(&viewer.artist);
                 }
@@ -241,12 +383,21 @@ impl Player {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     save = ui.button("Save cover as…").clicked();
+                    save_sidecar = ui
+                        .add_enabled(
+                            viewer.source.is_some(),
+                            egui::Button::new("Save next to track"),
+                        )
+                        .on_hover_text("Write cover.png beside the audio file without overwriting")
+                        .clicked();
                     if ui.button("Close").clicked() {
                         close = true;
                     }
                 });
             });
-        if close {
+        let viewport_closed = ctx.input(|input| input.viewport().close_requested());
+        let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if close || viewport_closed || escape_pressed {
             keep_open = false;
         }
         if save {
@@ -273,6 +424,12 @@ impl Player {
                     Ok(()) => self.status = format!("Saved cover to {}", path.display()),
                     Err(error) => self.status = format!("Could not save cover: {error}"),
                 }
+            }
+        }
+        if save_sidecar && let Some(source) = viewer.source.as_deref() {
+            match viewer.cover.save_sidecar(source) {
+                Ok(path) => self.status = format!("Saved cover to {}", path.display()),
+                Err(error) => self.status = format!("Could not save cover: {error}"),
             }
         }
         if keep_open {
@@ -321,10 +478,14 @@ impl Player {
                 }
             }
             ui.label("Discord displays public images or uploaded assets. Local cover files stay on this device.");
+            ui.weak("Discord never shows activity buttons to you on your own profile. To check them, join a voice channel and hover over yourself, or open your full profile from a second account.");
             ui.label(self.rpc.status());
             ui.horizontal(|ui| {
                 if ui.button("Save settings").clicked() { save = true; }
                 if ui.button("Refresh presence").clicked() { refresh = true; }
+                if ui.button("GitHub").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::PROJECT_URL));
+                }
             });
         });
         self.dialogs.discord_settings = open;
@@ -445,12 +606,26 @@ impl Player {
             return;
         };
         let previous = draft.theme;
-        let max_height = (ctx.content_rect().height() - 155.0).clamp(100.0, 520.0);
+        // Keep Apply/Cancel above the scroll area: a tall theme editor pushed
+        // them below the visible Settings window on smaller screens.
+        let (apply, cancel) = ui
+            .horizontal(|ui| {
+                ui.strong("Theme editor");
+                (ui.button("Apply").clicked(), ui.button("Cancel").clicked())
+            })
+            .inner;
+        ui.separator();
+        let max_height = (ctx.content_rect().height() - 200.0).clamp(120.0, 460.0);
         egui::ScrollArea::vertical()
             .id_salt("appearance settings")
             .max_height(max_height)
             .show(ui, |ui| {
                 draft.saved_theme_settings(ui);
+                if let Some((themes, selected)) = draft.take_saved_theme_changes() {
+                    self.library.named_themes = themes;
+                    self.library.selected_theme = selected;
+                    self.save();
+                }
                 ui.separator();
                 let name = theme::Theme::PRESETS
                     .iter()
@@ -561,10 +736,6 @@ impl Player {
                     );
                 });
             });
-        ui.separator();
-        let (apply, cancel) = ui
-            .horizontal(|ui| (ui.button("Apply").clicked(), ui.button("Cancel").clicked()))
-            .inner;
         if apply {
             if draft.copy_background
                 && draft.background.uses_file()
@@ -586,10 +757,15 @@ impl Player {
                     }
                 }
             }
+            let selected_theme = draft
+                .selected
+                .and_then(|index| draft.themes.get(index))
+                .map(|theme| theme.name.clone());
             self.library.theme = draft.theme;
             self.library.font = draft.font.clone();
             self.library.background = draft.background.clone();
             self.library.named_themes = std::mem::take(&mut draft.themes);
+            self.library.selected_theme = selected_theme;
             self.save();
         }
         if apply {
