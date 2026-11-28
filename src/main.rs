@@ -123,11 +123,11 @@ fn smart_query_members(
     universe
         .iter()
         .filter(|path| {
-            let info = metadata
-                .get(&library::path_key(path))
-                .cloned()
-                .unwrap_or_else(|| TrackInfo::read(path));
-            query.matches(Some(&info), path)
+            if let Some(info) = metadata.get(&library::path_key(path)) {
+                query.matches(Some(info), path)
+            } else {
+                query.matches(Some(&TrackInfo::read(path)), path)
+            }
         })
         .cloned()
         .collect()
@@ -701,8 +701,11 @@ impl SearchResults {
                 match row {
                     PlaylistRow::Album(label) => album = Some(label),
                     PlaylistRow::Track(index) => {
+                        let Some(path) = playlist.tracks.get(*index) else {
+                            continue;
+                        };
                         let track = &view.tracks[*index];
-                        if query.matches(Some(track), &playlist.tracks[*index]) {
+                        if query.matches(Some(track), path) {
                             if let Some(label) = album.take() {
                                 rows.push(PlaylistRow::Album(label.clone()));
                             }
@@ -746,6 +749,16 @@ mod search_results_tests {
             descending: false,
             smart_query: None,
         }
+    }
+
+    #[test]
+    fn search_skips_rows_removed_while_the_view_is_being_rebuilt() {
+        let mut list = playlist();
+        let view = PlaylistView::build(vec![TrackInfo::default(); 2], Sort::Added, false);
+        list.tracks.pop();
+        let result = SearchResults::new(0, "file:flac", &list, Some(&view));
+        assert_eq!(result.count, 1);
+        assert!(matches!(result.rows.as_slice(), [PlaylistRow::Track(0)]));
     }
 
     #[test]
@@ -902,6 +915,8 @@ struct Player {
     queue_order_edited: bool,
     play_queue: play_queue::PlayQueue,
     inspector_tab: InspectorTab,
+    lyrics_expanded: bool,
+    mini_player_open: bool,
     imports: Vec<(usize, mpsc::Receiver<ImportResult>)>,
     /// Files handed over by Windows on a double-click. Imported and played on
     /// the first frame once the UI is ready.
@@ -1029,6 +1044,8 @@ impl Player {
             queue_order_edited: false,
             play_queue,
             inspector_tab: InspectorTab::Queue,
+            lyrics_expanded: false,
+            mini_player_open: false,
             audio_release: None,
             playing: None,
             library,
@@ -3025,13 +3042,18 @@ impl eframe::App for Player {
                 }
             });
 
-        let requested_sort = self.sidebar(ctx);
-
-        self.inspector(ctx);
-
-        self.playlist_panel(ctx, requested_sort);
+        if self.lyrics_expanded {
+            self.expanded_lyrics(ctx);
+        } else {
+            let requested_sort = self.sidebar(ctx);
+            self.inspector(ctx);
+            self.playlist_panel(ctx, requested_sort);
+        }
 
         self.dialogs(ctx);
+        if self.mini_player_open {
+            self.mini_player(ctx);
+        }
         self.refresh_gapless();
         self.flush_volume(ctx);
         self.refresh_windows_controls();
@@ -3211,26 +3233,98 @@ fn favorite_column_rect(row: egui::Rect) -> egui::Rect {
 pub(crate) struct RowFlags {
     pub active: bool,
     pub selected: bool,
+    pub header: bool,
 }
 
+/// Elide to the column width before clipping the result to the scroll viewport.
+fn playlist_text(
+    ui: &egui::Ui,
+    cell: egui::Rect,
+    text: &str,
+    align: egui::Align,
+    color: egui::Color32,
+) {
+    if text.is_empty() || !cell.is_positive() || !ui.is_rect_visible(cell) {
+        return;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width());
+    let galley = ui.painter().layout_job(job);
+    let bounds =
+        egui::Align2([align, egui::Align::Center]).align_size_within_rect(galley.size(), cell);
+    ui.painter()
+        .with_clip_rect(cell)
+        .galley(bounds.min, galley, color);
+}
+
+struct ArtistLinkStyle {
+    font: egui::FontId,
+    align: egui::Align,
+}
+
+/// Draw a clickable artist filter inside `rect`; returns true when clicked.
+fn artist_filter_link(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    artist: &str,
+    active: bool,
+    id: egui::Id,
+    style: ArtistLinkStyle,
+) -> bool {
+    if !rect.is_positive() || !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let color = if active {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().hyperlink_color
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), style.font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let galley = ui.painter().layout_job(job);
+    let text_size = egui::vec2(galley.size().x.min(rect.width()), rect.height());
+    let bounds =
+        egui::Align2([style.align, egui::Align::Center]).align_size_within_rect(text_size, rect);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.galley(bounds.min, galley, color);
+    let response = ui
+        .interact(bounds, id, egui::Sense::click())
+        .on_hover_text(format!("Filter: artist:{artist}\nClick again to remove"));
+    if active || response.hovered() {
+        painter.line_segment(
+            [
+                egui::pos2(bounds.left(), bounds.bottom() - 2.0),
+                egui::pos2(bounds.right(), bounds.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.0_f32, color),
+        );
+    }
+    response.clicked()
+}
+
+/// `artist` carries the value and whether its filter clause is already active.
+/// The returned bool is true when the artist link was clicked.
 fn playlist_columns(
     ui: &mut egui::Ui,
     height: f32,
     text: [&str; 4],
-    header: bool,
     flags: RowFlags,
     tooltip: &str,
     artwork: Option<Option<egui::TextureId>>,
-) -> egui::Response {
-    use egui::{Align2, FontId, Rect, Sense, pos2, vec2};
-    let sense = if header {
+    artist: Option<(&str, bool)>,
+) -> (egui::Response, bool) {
+    use egui::{Align, Rect, Sense, pos2, vec2};
+    let mut artist_clicked = false;
+    let sense = if flags.header {
         Sense::hover()
     } else {
         Sense::click()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let painter = ui.painter();
-    if flags.active || flags.selected || response.hovered() && !header {
+    if flags.active || flags.selected || response.hovered() && !flags.header {
         let fill = if flags.selected && !flags.active {
             ui.visuals().widgets.inactive.weak_bg_fill
         } else {
@@ -3240,12 +3334,14 @@ fn playlist_columns(
     }
     painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
     let left = rect.left();
+    // Leave room for an hours field and both gutters at the selected font size.
+    let time_width = 14.0 + egui::TextStyle::Body.resolve(ui.style()).size * 4.1;
     let boundaries = [
         left,
         left + 22.0,
         left + 70.0,
         left + 92.0,
-        (rect.right() - 46.0).max(left + 92.0),
+        (rect.right() - time_width).max(left + 92.0),
         rect.right(),
     ];
     for (column, content) in text.into_iter().enumerate() {
@@ -3257,19 +3353,15 @@ fn playlist_columns(
         let clip = Rect::from_min_max(
             pos2(boundaries[start], rect.top()),
             pos2(boundaries[start + 1], rect.bottom()),
-        )
-        .intersect(ui.clip_rect());
-        let (x, align) = if column == 1 || column == 3 {
-            (boundaries[start + 1] - 7.0, Align2::RIGHT_CENTER)
-        } else {
-            (boundaries[start] + 7.0, Align2::LEFT_CENTER)
-        };
+        );
+        let x = boundaries[start] + 7.0;
         let x = if column == 2
             && let Some(texture) = artwork
         {
-            let size = height - 4.0;
-            let cover = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(size, size));
-            if !header {
+            let size = (height - 4.0).min(28.0);
+            let cover =
+                Rect::from_min_size(pos2(x, rect.center().y - size * 0.5), vec2(size, size));
+            if !flags.header {
                 let p = painter.with_clip_rect(clip);
                 if let Some(texture) = texture {
                     p.image(
@@ -3286,26 +3378,65 @@ fn playlist_columns(
         } else {
             x
         };
-        let color = if header {
+        let color = if flags.header {
             ui.visuals().weak_text_color()
         } else if flags.active {
             ui.visuals().selection.stroke.color
         } else {
             ui.visuals().text_color()
         };
-        painter.with_clip_rect(clip).text(
-            pos2(x, rect.center().y),
-            align,
+        let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(clip.right() - 7.0, rect.bottom()));
+        if column == 2
+            && let Some((name, active)) = artist
+        {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let max_link = (cell.width() * 0.45).max(12.0);
+            let link_rect = Rect::from_min_max(
+                pos2(cell.right() - max_link, cell.top()),
+                pos2(cell.right(), cell.bottom()),
+            );
+            let mut title_job =
+                egui::text::LayoutJob::simple_singleline(content.to_owned(), font.clone(), color);
+            title_job.wrap =
+                egui::text::TextWrapping::truncate_at_width((cell.width() - max_link).max(0.0));
+            let title_galley = ui.painter().layout_job(title_job);
+            let title_bounds =
+                egui::Align2::LEFT_CENTER.align_size_within_rect(title_galley.size(), cell);
+            ui.painter()
+                .with_clip_rect(cell)
+                .galley(title_bounds.min, title_galley, color);
+            artist_clicked = artist_filter_link(
+                ui,
+                link_rect,
+                &format!("  /  {name}"),
+                name,
+                active,
+                egui::Id::new(tooltip).with("artist-filter"),
+                ArtistLinkStyle {
+                    font,
+                    align: Align::Max,
+                },
+            );
+            continue;
+        }
+        playlist_text(
+            ui,
+            cell,
             content,
-            FontId::proportional(13.0),
+            if column == 1 || column == 3 {
+                Align::Max
+            } else {
+                Align::Min
+            },
             color,
         );
     }
-    if tooltip.is_empty() {
+    let response = if tooltip.is_empty() {
         response
     } else {
         response.on_hover_text(tooltip)
-    }
+    };
+    (response, artist_clicked)
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -3337,6 +3468,8 @@ fn cover_image(bytes: &[u8]) -> Option<image::RgbaImage> {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Lyrics,
+    MiniPlayer,
     Stop,
     Play,
     Pause,
@@ -3357,6 +3490,7 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         )
         .on_hover_text(label);
     let main = matches!(icon, Icon::Play | Icon::Pause);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let accent = ui.visuals().selection.stroke.color;
     if main && enabled {
         ui.painter()
@@ -3398,6 +3532,20 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
     };
     let line = |a, b| ui.painter().line_segment([center + a, center + b], stroke);
     match icon {
+        Icon::Lyrics => {
+            for (y, width) in [(-4.0, 6.0), (0.0, 3.0), (4.0, 5.0)] {
+                line(vec2(-6.0, y), vec2(width, y));
+            }
+        }
+        Icon::MiniPlayer => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, vec2(16.0, 12.0)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            rect(3.0, 2.0, 6.0, 4.0);
+        }
         Icon::Stop => {
             rect(0.0, 0.0, 10.0, 10.0);
         }

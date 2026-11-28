@@ -11,6 +11,32 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## v0.8.0
+
+These changes are included in the v0.8.0 Windows download. The published v0.7.0 download is not changed.
+
+**Finding and organizing music**
+
+- **Added:** Click an artist name in a track row to filter the playlist by that artist. The artist shown at the bottom left of the player is a link as well. Click the same link again to remove the filter, or remove its chip above the list. Clicking the link does not select or start the row.
+- **Added:** Album headings in the playlist are clickable. They add an `album:` filter; clicking again removes it. The heading still shows the album artist as a prefix, but the filter uses the plain album tag, so albums with special characters now find their tracks instead of showing “0 matching tracks”.
+- **Fixed:** Long titles, album names and artists are shortened with `…` to fit their column. Text is no longer cut in the middle of a letter or drawn past the column, and the time column leaves room for hour-long durations at every font size.
+- **Fixed:** Backgrounds reach the window edges and continue behind the playback bar; there is no unpainted rim.
+- **Fixed:** While scrolling, rows are no longer painted as half lines over the playback bar. Cover art, track number, title and the favorite heart stay inside the scroll area.
+
+**Windows and lyrics**
+
+- **Added:** The new **Floating mini player** button opens a small always-on-top window with cover art, title, artist, favorite heart, previous/play/next, shuffle and a seek bar. Closing that window switches the button off again.
+- **Added:** The new lyrics button, or **Expand** in the Lyrics panel, opens a full-window lyrics view. Timed lines follow the song, are highlighted and can be clicked to jump to that position; **Back to library** returns to the normal view. Each song keeps its own lyrics scroll position.
+- **Fixed:** The cover image dialog closes with its **×** button, with `Escape` and with the window close button. It no longer comes straight back after being closed.
+
+**Playing music and reliability**
+
+- **Fixed:** The play/pause button now follows the same playback state as the Windows taskbar controls and media keys.
+- **Fixed:** Search results no longer drop a row when the playlist changes while the view is being rebuilt.
+- **Unchanged:** The audio path, resampler defaults, ReplayGain handling and volume behaviour are the same as in v0.7.0. These are interface changes; no music file is rewritten for them.
+
+Still **not** included: native DSD/DoP, ASIO, VST plugins, UPnP/DLNA and video backgrounds.
+
 ## v0.7.0
 
 These changes are included in the v0.7.0 Windows download:
@@ -52,13 +78,13 @@ These changes are included in the v0.7.0 Windows download:
 
 - **Fixed:** The Windows download now includes the updater program and the license notices. The updater asset and its checksum are also produced for GitHub releases.
 
-## Latest stable version: v0.7.0
+## Latest stable version: v0.8.0
 
-This release adds Explorer double-click, liquid-glass backgrounds, saved themes, wider font fallback and search fixes, plus codec, DSP, persistence and release-package fixes. The default audio settings are unchanged. Automated build, lint and regression checks passed. Hardware capture and listening checks remain user-side checks and are not claimed here.
+This release adds a floating mini player, a full-window lyrics view and clickable artist and album filters, plus playlist rendering and artwork-dialog fixes. The audio path is unchanged from v0.7.0 and the default sound settings stay the same. Automated build, lint and regression checks passed. Hardware capture and listening checks remain user-side checks and are not claimed here.
 
-## Earlier stable release: v0.6.1
+## Earlier stable release: v0.7.0
 
-This was the previous ready-to-use release for Windows 10/11 x64. It fixed the quick filters from v0.6.0. The published v0.6.0 release is left unchanged. The sound path is unchanged; automated build, lint and regression checks passed.
+This was the previous ready-to-use release for Windows 10/11 x64. It added Explorer double-click, liquid-glass backgrounds, saved themes, wider font fallback and search fixes, plus codec, DSP, persistence and release-package fixes. The published v0.7.0 and v0.6.1 downloads are left unchanged.
 
 ### In one minute
 

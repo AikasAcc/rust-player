@@ -11,7 +11,9 @@ impl Player {
             self.playing.as_ref().and_then(Playing::cover),
             ctx,
         );
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let mut frame = egui::Frame::central_panel(&ctx.style());
+        frame.inner_margin.bottom = 0;
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             self.background.paint(&background, ui);
             let list = self.library.selected;
             if self.selection_list != Some(list) {
@@ -220,19 +222,23 @@ impl Player {
                 .spacing()
                 .interact_size
                 .y
+                .max(ui.text_style_height(&egui::TextStyle::Body) + 4.0)
                 .max(if show_art { 32.0 } else { 0.0 });
             let mut enqueue_many = None;
             let mut favorite_many = None;
             let mut tag_many = None;
             let mut remove_many = None;
-            playlist_columns(
+            let _ = playlist_columns(
                 ui,
                 height,
                 ["", "#", "Title", "Time"],
-                true,
-                RowFlags::default(),
+                RowFlags {
+                    header: true,
+                    ..RowFlags::default()
+                },
                 "",
                 show_art.then_some(None),
+                None,
             );
             egui::ScrollArea::vertical().show_rows(
                 ui,
@@ -255,6 +261,18 @@ impl Player {
                                 PlaylistRow::Track(_) => None,
                             });
                         if let Some(album) = album {
+                            let rows: &[PlaylistRow] = filtered_rows
+                                .map(Vec::as_slice)
+                                .or_else(|| view.map(|view| view.rows.as_slice()))
+                                .unwrap_or(&[]);
+                            let value = album_filter_value(view, rows, row_index, album);
+                            let active =
+                                search::query_has_clause(&self.track_search, "album", &value);
+                            let line_color = if active {
+                                ui.visuals().selection.stroke.color
+                            } else {
+                                album_text
+                            };
                             let (rect, _) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), height),
                                 egui::Sense::hover(),
@@ -266,13 +284,44 @@ impl Player {
                                 rect.bottom(),
                                 ui.visuals().window_stroke,
                             );
-                            painter.text(
-                                rect.left_center() + egui::vec2(9.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                album,
-                                egui::FontId::proportional(13.0),
+                            let cell = rect.shrink2(egui::vec2(9.0, 0.0));
+                            playlist_text(ui, cell, album, egui::Align::Min, album_text);
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let mut job = egui::text::LayoutJob::simple_singleline(
+                                album.clone(),
+                                font,
                                 album_text,
                             );
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width());
+                            let text_width =
+                                ui.painter().layout_job(job).size().x.min(cell.width());
+                            let text_rect = egui::Rect::from_min_max(
+                                cell.min,
+                                egui::pos2(cell.left() + text_width, cell.bottom()),
+                            );
+                            let album_response = ui.interact(
+                                text_rect,
+                                egui::Id::new(list).with(("album-filter", value.as_str())),
+                                egui::Sense::click(),
+                            );
+                            if active || album_response.hovered() {
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(text_rect.left(), text_rect.bottom() - 2.0),
+                                        egui::pos2(text_rect.right(), text_rect.bottom() - 2.0),
+                                    ],
+                                    egui::Stroke::new(1.0_f32, line_color),
+                                );
+                            }
+                            if album_response
+                                .on_hover_text(format!(
+                                    "Filter: album:{value}\nClick again to remove"
+                                ))
+                                .clicked()
+                            {
+                                self.track_search =
+                                    search::toggle_clause(&self.track_search, "album", &value);
+                            }
                             continue;
                         }
                         // A cached view can still describe rows of a shorter
@@ -292,20 +341,21 @@ impl Player {
                         let title = metadata
                             .map(|track| track.title.clone())
                             .unwrap_or_else(|| file_title(path));
-                        let title = match metadata {
-                            Some(track)
-                                if !track.artist.is_empty()
-                                    && track.artist != track.album_artist =>
-                            {
-                                format!("{title}  /  {}", track.artist)
-                            }
-                            _ => title,
-                        };
+                        let artist = metadata.and_then(|track| {
+                            (!track.artist.is_empty() && track.artist != track.album_artist)
+                                .then(|| track.artist.clone())
+                        });
                         let title = if metadata.is_some_and(|t| t.missing) {
                             format!("Missing · {title}")
                         } else {
                             title
                         };
+                        let artist_filter = artist.as_deref().map(|value| {
+                            (
+                                value,
+                                search::query_has_clause(&self.track_search, "artist", value),
+                            )
+                        });
                         let number = metadata.map(TrackInfo::track_number).unwrap_or_default();
                         let duration = metadata
                             .and_then(|track| track.duration)
@@ -313,15 +363,23 @@ impl Player {
                             .unwrap_or_default();
                         let marker = if active { "▶" } else { "" };
                         let selected = self.track_selection.contains(&index);
-                        let response = playlist_columns(
+                        let (response, artist_clicked) = playlist_columns(
                             ui,
                             height,
                             [marker, &number, &title, &duration],
-                            false,
-                            RowFlags { active, selected },
+                            RowFlags {
+                                active,
+                                selected,
+                                header: false,
+                            },
                             &path.display().to_string(),
                             show_art.then(|| self.thumbs.get(ctx, path)),
+                            artist_filter,
                         );
+                        if artist_clicked && let Some(value) = artist.as_deref() {
+                            self.track_search =
+                                search::toggle_clause(&self.track_search, "artist", value);
+                        }
                         if can_reorder {
                             response.dnd_set_drag_payload(index);
                             if let Some(source) = response.dnd_hover_payload::<usize>()
@@ -342,22 +400,23 @@ impl Player {
                             }
                         }
                         let mut heart_hit = false;
-                        if let Some(id) = self.library.track_id((list, index)) {
+                        let heart_rect = favorite_column_rect(response.rect);
+                        if ui.is_rect_visible(heart_rect)
+                            && let Some(id) = self.library.track_id((list, index))
+                        {
                             let heart = if self.library.is_favorite_id(id) {
                                 RichText::new("♥").color(egui::Color32::from_rgb(255, 96, 128))
                             } else {
                                 RichText::new("♡").weak()
                             };
-                            let heart_response = ui.put(
-                                favorite_column_rect(response.rect),
-                                egui::Button::new(heart).frame(false),
-                            );
+                            let heart_response =
+                                ui.place(heart_rect, egui::Button::new(heart).frame(false));
                             heart_hit = heart_response.hovered();
                             if heart_response.on_hover_text("Toggle favorite").clicked() {
                                 favorite_many = Some(vec![index]);
                             }
                         }
-                        if response.clicked() && !heart_hit {
+                        if response.clicked() && !heart_hit && !artist_clicked {
                             let modifiers = ui.ctx().input(|state| state.modifiers);
                             if modifiers.shift
                                 && let Some(anchor) = self.track_anchor
@@ -377,7 +436,7 @@ impl Player {
                                 self.track_anchor = Some(index);
                             }
                         }
-                        if response.double_clicked() && !heart_hit {
+                        if response.double_clicked() && !heart_hit && !artist_clicked {
                             play = Some(index);
                         }
                         let mut targets: Vec<_> = if selected {
@@ -515,6 +574,25 @@ fn facet_chip(ui: &mut egui::Ui, facet: &search::Facet, query: &str) -> bool {
         .clicked()
 }
 
+/// Album headers display `album artist · album`, but the search clause needs
+/// the plain album name from the first track of that group.
+fn album_filter_value(
+    view: Option<&PlaylistView>,
+    rows: &[PlaylistRow],
+    row: usize,
+    label: &str,
+) -> String {
+    rows.iter()
+        .skip(row + 1)
+        .find_map(|entry| match entry {
+            PlaylistRow::Album(_) => None,
+            PlaylistRow::Track(index) => view
+                .and_then(|view| view.tracks.get(*index))
+                .map(|track| track.album.clone()),
+        })
+        .unwrap_or_else(|| label.to_owned())
+}
+
 /// Resolve a visible row to a playlist index. `None` means an album header or
 /// a stale row left by a cached view that no longer matches the playlist.
 fn track_row_index(
@@ -551,6 +629,24 @@ mod tests {
             album: album.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn album_filter_value_uses_the_plain_album_name() {
+        let track = TrackInfo {
+            album: "$outh $ide $uicide".into(),
+            album_artist: "$uicideboy$".into(),
+            ..Default::default()
+        };
+        let view = PlaylistView::build(vec![track], Sort::Album, false);
+        let PlaylistRow::Album(label) = &view.rows[0] else {
+            panic!("expected an album header");
+        };
+        assert_eq!(label, "$uicideboy$ · $outh $ide $uicide");
+        assert_eq!(
+            album_filter_value(Some(&view), &view.rows, 0, label),
+            "$outh $ide $uicide"
+        );
     }
 
     #[test]

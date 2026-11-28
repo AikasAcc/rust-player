@@ -99,7 +99,12 @@ impl Player {
                 let mut save = false;
                 if self.playing.is_some() {
                     ui.separator();
-                    ui.heading("Lyrics");
+                    ui.horizontal(|ui| {
+                        ui.heading("Lyrics");
+                        if ui.small_button("Expand").clicked() {
+                            self.lyrics_expanded = true;
+                        }
+                    });
                     self.online_lyrics_setting(ui);
                 }
                 if let Some(playing) = &self.playing {
@@ -119,56 +124,9 @@ impl Player {
                         ui.weak(&playing.lyrics_status);
                     }
                     egui::ScrollArea::vertical()
-                        .id_salt("lyrics")
+                        .id_salt(("lyrics", playing.id))
                         .show(ui, |ui| {
-                            if !playing.timed_lyrics.is_empty() {
-                                let position = playing.sink.get_pos();
-                                let current = playing
-                                    .timed_lyrics
-                                    .partition_point(|(timestamp, _)| *timestamp <= position)
-                                    .checked_sub(1);
-                                let id = ui.id().with(("lyric-line", playing.id));
-                                let last = ctx.data_mut(|data| {
-                                    let last = data.get_temp::<usize>(id);
-                                    if let Some(current) = current {
-                                        data.insert_temp(id, current);
-                                    }
-                                    last
-                                });
-                                for (index, (timestamp, line)) in
-                                    playing.timed_lyrics.iter().enumerate()
-                                {
-                                    if current == Some(index) {
-                                        let row = ui
-                                            .add(
-                                                egui::Label::new(RichText::new(line).strong())
-                                                    .sense(egui::Sense::click()),
-                                            )
-                                            .on_hover_text(format!("Jump to {}", time(*timestamp)));
-                                        if last != current {
-                                            row.scroll_to_me(Some(egui::Align::Center));
-                                        }
-                                        if row.clicked() {
-                                            lyric_seek = Some(*timestamp);
-                                        }
-                                    } else {
-                                        let row = ui
-                                            .add(egui::Label::new(line).sense(egui::Sense::click()))
-                                            .on_hover_text(format!("Jump to {}", time(*timestamp)));
-                                        if row.clicked() {
-                                            lyric_seek = Some(*timestamp);
-                                        }
-                                    }
-                                }
-                            } else if playing.media.lyrics.is_empty() {
-                                if playing.lyrics_status.is_empty() {
-                                    ui.weak(
-                                        "No local lyrics found. Use Search LRCLIB to look online.",
-                                    );
-                                }
-                            } else {
-                                ui.label(&playing.media.lyrics);
-                            }
+                            lyric_seek = super::lyrics_view::lines(ui, playing, false);
                             if (0..self.library.plugins.len())
                                 .any(|index| !self.plugins.output(index).is_empty())
                             {

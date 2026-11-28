@@ -506,7 +506,9 @@ impl Preview {
         else {
             return;
         };
-        let rect = ui.max_rect();
+        // The central panel clips to its outer edges. Its layout rect excludes
+        // the padding reserved for controls and would leave an unpainted rim.
+        let rect = ui.clip_rect();
         if !rect.is_positive() {
             return;
         }

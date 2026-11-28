@@ -156,7 +156,8 @@ fn library_search_scale() {
         record(&mut rows, "build", n, start.elapsed().as_micros());
         for _ in 0..7 {
             let start = Instant::now();
-            let result = SearchResults::new(0, black_box("not present"), &list, Some(&view));
+            // Quote the literal phrase so the query parser doesn't interpret NOT as an operator.
+            let result = SearchResults::new(0, black_box(r#""not present""#), &list, Some(&view));
             assert_eq!(result.count, 0);
             record(&mut rows, "search", n, start.elapsed().as_micros());
         }

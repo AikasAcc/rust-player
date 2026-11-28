@@ -353,7 +353,18 @@ impl Player {
             .default_width(620.0)
             .default_height(680.0)
             .show(ctx, |ui| {
-                ui.heading(&viewer.title);
+                ui.horizontal(|ui| {
+                    ui.heading(&viewer.title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Close artwork")
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
                 if !viewer.artist.is_empty() {
                     ui.weak(&viewer.artist);
                 }
@@ -384,7 +395,9 @@ impl Player {
                     }
                 });
             });
-        if close {
+        let viewport_closed = ctx.input(|input| input.viewport().close_requested());
+        let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if close || viewport_closed || escape_pressed {
             keep_open = false;
         }
         if save {

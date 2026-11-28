@@ -1,8 +1,8 @@
-# Rust Player v0.7.0 – What's New
+# Rust Player v0.8.0 – What's New
 
 A plain-language description of the current Windows release. Your music files stay where they are, and the default audio settings are unchanged.
 
-v0.7.0 adds opening audio files from Explorer, liquid-glass backgrounds, saved themes and wider font fallback. It also fixes playback, search, favorites, queue, history, lyrics, updater and release-package issues. The published v0.6.1 download is not changed.
+v0.8.0 adds a floating mini player, a full-window lyrics view and clickable artist and album filters. It also fixes playlist rendering, the artwork dialog and a search-result edge case. The sound path is the same as in v0.7.0; the published v0.7.0 download is not changed.
 
 **Hardware checks:** digital capture at the DAC input and listening tests are still user-side checks. They are not claimed as completed here.
 
@@ -33,10 +33,28 @@ v0.7.0 adds opening audio files from Explorer, liquid-glass backgrounds, saved t
 - **Phrase search** – quoted text searches the phrase, and an unfinished `missing:` query no longer hides every song.
 - **Playback fixes** – Monkey's Audio volume and channels, ReplayGain for APE/WavPack/DSD, longer FIR filters, gapless seeking and errors, and audio-device loss.
 - **The download is complete** – the Windows ZIP includes the updater and license notices; an updater asset and checksum are published for GitHub releases.
+- **Mini player** – a small always-on-top window keeps the cover, title, artist, playback controls and seek bar in view while you work elsewhere.
+- **Lyrics in full window** – a toolbar button and **Expand** open a large, auto-following lyrics view; click a line to jump to it.
+- **Click an artist** – in a track row or at the bottom left of the player; click again to clear the filter.
+- **Click an album heading** – it filters by the real album tag, even when the heading shows `album artist · album`.
+- **Cleaner playlists** – long names get `…` instead of being cut mid-letter, and scrolling no longer paints half rows over the playback bar.
+- **Artwork dialog closes properly** – with **×**, `Escape` or the window close button.
 
 ---
 
 ## What you will notice
+
+### New in v0.8.0
+
+**Floating mini player.** Use the new button at the right of the playback bar to open a small always-on-top window. It shows the cover, the current title and artist, a favorite heart, previous/play/next, shuffle and a seek bar. Closing the mini player switches the toolbar button off again.
+
+**Lyrics in a full window.** The new lyrics button beside it, or **Expand** in the Lyrics panel, replaces the library view with a large lyrics page. Timed lines follow the song, highlight the current line and jump to that position when clicked. **Back to library** returns to your playlists. Each song keeps its own scroll position.
+
+**Artist and album filters.** Click an artist in a track row or the artist under the song title at the bottom left to add `artist:"…"`. Click album headings to add `album:"…"`; the filter uses the plain album tag, so a heading like `$uicideboy$ · $outh $ide $uicide` filters for `$outh $ide $uicide` and finds its tracks. Click the same link again, or remove the chip above the list, to clear it. Clicking an artist link does not select or start the row.
+
+**Playlist appearance.** Backgrounds now reach the window edges and continue behind the playback bar. Long titles, albums and artists are shortened with `…` to fit the column, the time column has room for hour-long durations, and rows are clipped to the scroll area instead of drawing over the playback bar. The play/pause icon follows the same state as the Windows taskbar controls.
+
+**No sound changes.** The audio path, resampler defaults, ReplayGain handling and volume behaviour are identical to v0.7.0. Your music files are not touched by these updates.
 
 ### 1. Finding songs is easier
 
@@ -136,4 +154,4 @@ Download the Windows x64 ZIP, extract it and start `Rust-Player.exe`. There is n
 
 ## Older notes
 
-[v0.5.0](RELEASE-NOTES-0.5.0.md) · [v0.4.0](RELEASE-NOTES-0.4.0.md) · [early draft](RELEASE-NOTES-DRAFT.md)
+The v0.7.0 notes are in [CHANGELOG.md](CHANGELOG.md). [v0.5.0](RELEASE-NOTES-0.5.0.md) · [v0.4.0](RELEASE-NOTES-0.4.0.md) · [early draft](RELEASE-NOTES-DRAFT.md)

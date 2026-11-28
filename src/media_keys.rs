@@ -204,7 +204,7 @@ impl Player {
         }
     }
 
-    fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
+    pub(crate) fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
         let state = self.taskbar_buttons();
         match command {
             Command::Previous if state.previous => self.previous(ctx),
