@@ -114,10 +114,11 @@ Write-Host "Building and checking $Version (Windows x64, PC only)"
 Invoke-Cargo @('fmt', '--check')
 Invoke-Cargo @('clippy', '--release', '--locked', '--all-targets', '--', '-D', 'warnings')
 Invoke-Cargo @('test', '--release', '--locked')
-Invoke-Cargo @('build', '--release', '--locked')
+$packageBuild = Join-Path $target 'package-build'
+Invoke-Cargo @('build', '--release', '--locked', '--target-dir', 'target/package-build')
 
-$playerExe = Join-Path $root 'target/release/rust-player.exe'
-$updaterExe = Join-Path $root 'target/release/rust_player_updater.exe'
+$playerExe = Join-Path $packageBuild 'release/rust-player.exe'
+$updaterExe = Join-Path $packageBuild 'release/rust_player_updater.exe'
 foreach ($exe in @($playerExe, $updaterExe)) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         throw "Expected build output is missing: $exe"
