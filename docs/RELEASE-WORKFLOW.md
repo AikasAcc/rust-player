@@ -22,12 +22,13 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 
 ## Current release state
 
-- Stable: **v0.8.0**, `prerelease = false`, tag `v0.8.0` from the committed worktree on branch `ai/rust-player-improvements`.
+- Stable: **v0.8.1**, Windows x64 startup performance patch.
+- Previous stable: **v0.8.0**, tag `v0.8.0`.
 - Previous stable: **v0.7.0**, `prerelease = false`, tag `v0.7.0` at commit `d4617392db892be4dfd6e18c80c60120b2891e63`. It remains unchanged.
 - Previous stable: **v0.6.1**, `prerelease = false`, tag `v0.6.1` at commit `6913d05a17684059570c1b81f404ee8fa8be76ac`. It remains unchanged.
 - Previous stable: **v0.6.0**, `prerelease = false`, tag `v0.6.0` at commit `d9b7ffd5f79815f6fa3f099f7e0bc6ae8000cdc6`. It remains unchanged.
 - Superseded preview: **v0.6.0-rc1**, `prerelease = true`, tag `v0.6.0-rc1` at commit `f0e05adca0b405af7e9012956fa34be155b56633`. It remains unchanged.
-- Stable ZIP SHA-256: `47d413b4a2e373bd2e4d901df4d7c007f15ec99173fbe875976fa901fe7810eb`.
+- The ZIP and updater SHA-256 checksums are attached to each release.
 - The work after `f0e05ad` is included in `v0.6.0`: identity cleanup, backup fix, benchmark tooling, parity features, MP1/MP2, ADPCM, MKA/MKV, Monkey's Audio, DSD-to-PCM, ReplayGain, tag editor, bit-perfect preset, WavPack and the hardware verification guide. The facet filter fixes are included in `v0.6.1`. Explorer double-click, liquid glass, saved themes, font fallbacks, search, codec, DSP, persistence and package fixes are included in `v0.7.0`. The mini player, full-window lyrics, clickable artist/album filters and playlist rendering fixes are included in `v0.8.0`.
 
 ## Prepare a release
@@ -47,7 +48,7 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 ## Build the package locally
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version v0.8.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version v0.8.1
 ```
 
 The script runs, in order:
@@ -107,8 +108,8 @@ artifact still requires the approval gates above.
 - Confirm the SHA-256 of the downloaded archive and of the updater asset:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.0-Windows-x64.zip
-Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.0-Windows-x64.exe
+Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.1-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.1-Windows-x64.exe
 ```
 
 - Work through the manual checklist in `docs/TESTING.md`. For audio changes, follow `docs/AUDIO-TESTING.md` and record the device, driver, source format, negotiated output format and underruns. Do not describe user-side hardware captures or listening checks as performed by the maintainer unless dated evidence exists.

@@ -123,7 +123,7 @@ impl Player {
             ctx.request_repaint();
         });
     }
-    pub fn finish_relink(&mut self) {
+    pub fn finish_relink(&mut self, ctx: &eframe::egui::Context) {
         let Some(rx) = &self.relink else { return };
         let result = match rx.try_recv() {
             Ok(r) => r,
@@ -152,7 +152,7 @@ impl Player {
         }
         self.status = format!("Relinked {count} files · {} unresolved", result.unresolved);
         if count > 0 {
-            self.refresh_smart_playlists();
+            self.refresh_smart_playlists(ctx);
             self.save();
         }
     }

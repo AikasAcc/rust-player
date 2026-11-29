@@ -263,31 +263,6 @@ enum Job {
     Paths(Vec<PathBuf>),
 }
 
-/// Read-only snapshot of cached metadata, used to evaluate saved smart-query
-/// playlists without re-reading tags on the UI thread. The indexer remains the
-/// sole owner of the cache file; this never rewrites or backs it up.
-pub fn cached_infos(file: &Path, paths: &[PathBuf]) -> HashMap<PathBuf, TrackInfo> {
-    let Ok(bytes) = fs::read(file) else {
-        return HashMap::new();
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return HashMap::new();
-    };
-    let entries_value = value.get("entries").unwrap_or(&value);
-    let Ok(entries) = serde_json::from_value::<HashMap<PathBuf, Entry>>(entries_value.clone())
-    else {
-        return HashMap::new();
-    };
-    paths
-        .iter()
-        .filter_map(|path| {
-            let mut info = entries.get(path)?.info.clone();
-            info.prepare_search(path);
-            Some((path.clone(), info))
-        })
-        .collect()
-}
-
 pub struct Indexer(mpsc::Sender<Job>);
 impl Indexer {
     pub fn new(file: PathBuf) -> Self {

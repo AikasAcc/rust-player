@@ -11,6 +11,11 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## v0.8.1
+
+- The window opens sooner for libraries without smart playlists because startup skips a full scan of their source files.
+- Smart playlists keep their saved results while the background indexer reads metadata. Refreshing a smart playlist reuses indexed source tracks.
+
 ## v0.8.0
 
 These changes are included in the v0.8.0 Windows download. The published v0.7.0 download is not changed.
@@ -78,7 +83,7 @@ These changes are included in the v0.7.0 Windows download:
 
 - **Fixed:** The Windows download now includes the updater program and the license notices. The updater asset and its checksum are also produced for GitHub releases.
 
-## Latest stable version: v0.8.0
+## Earlier stable release: v0.8.0
 
 This release adds a floating mini player, a full-window lyrics view and clickable artist and album filters, plus playlist rendering and artwork-dialog fixes. The audio path is unchanged from v0.7.0 and the default sound settings stay the same. Automated build, lint and regression checks passed. Hardware capture and listening checks remain user-side checks and are not claimed here.
 

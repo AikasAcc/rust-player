@@ -99,7 +99,7 @@ impl Player {
                             });
                             self.library.selected = self.library.playlists.len() - 1;
                         }
-                        self.refresh_smart_playlists();
+                        self.refresh_smart_playlists(ctx);
                         self.save();
                         open = false;
                     }
