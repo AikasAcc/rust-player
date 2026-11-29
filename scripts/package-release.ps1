@@ -43,7 +43,9 @@ function Invoke-Cargo {
     $err = Join-Path $target 'package-cargo.err.log'
     $process = Start-Process -FilePath 'cargo' -ArgumentList $Arguments `
         -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err `
-        -Wait -PassThru
+        -WindowStyle Hidden -PassThru
+    # Cargo waits for its build steps. Descendant Visual Studio services can outlive it.
+    $process.WaitForExit()
     $stdout = if (Test-Path -LiteralPath $out) { [string] (Get-Content -Raw -LiteralPath $out) } else { '' }
     $stderr = if (Test-Path -LiteralPath $err) { [string] (Get-Content -Raw -LiteralPath $err) } else { '' }
     if (-not $PassOutput) {
