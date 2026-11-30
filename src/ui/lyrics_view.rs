@@ -39,7 +39,7 @@ impl Player {
                                 search = ui
                                     .add_enabled(
                                         playing.lyrics_lookup.is_none(),
-                                        egui::Button::new("Search LRCLIB"),
+                                        egui::Button::new("Search online"),
                                     )
                                     .clicked();
                             }
@@ -80,7 +80,7 @@ pub(super) fn lines(ui: &mut egui::Ui, playing: &Playing, expanded: bool) -> Opt
                     .line_height(Some(font_size * 1.45)),
             );
         } else if playing.lyrics_status.is_empty() {
-            ui.weak("No local lyrics found. Use Search LRCLIB to look online.");
+            ui.weak("No local lyrics found. Use Search to look online.");
         }
         return None;
     }

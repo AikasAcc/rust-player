@@ -163,6 +163,16 @@ impl Player {
                     }
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);
+                        changed |= ui
+                            .checkbox(
+                                &mut self.library.auto_save_lyrics,
+                                "Save lyrics found online next to the track",
+                            )
+                            .on_hover_text(
+                                "Writes a .lrc (synced) or .txt file beside the audio file. \
+                                 An existing lyrics file is never replaced.",
+                            )
+                            .changed();
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Discord").clicked() {
                                 self.dialogs.discord_settings = true;
@@ -225,7 +235,10 @@ impl Player {
                 &mut self.library.online_lyrics,
                 "Find missing lyrics online",
             )
-            .on_hover_text("Send track metadata to LRCLIB when local lyrics are missing.")
+            .on_hover_text(format!(
+                "Send the title and artist to {} when local lyrics are missing.",
+                crate::lyrics::SERVICES
+            ))
             .changed();
         if changed {
             self.save();

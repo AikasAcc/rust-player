@@ -72,7 +72,7 @@ struct Playing {
     lookup: Option<mpsc::Receiver<Result<Option<artwork::Artwork>, &'static str>>>,
     artwork_status: &'static str,
     timed_lyrics: Vec<(Duration, String)>,
-    lyrics_lookup: Option<mpsc::Receiver<Result<Option<String>, String>>>,
+    lyrics_lookup: Option<mpsc::Receiver<Result<Option<lyrics::Found>, String>>>,
     lyrics_status: String,
     lyrics_online: bool,
 }
@@ -185,6 +185,7 @@ enum HeaderAction {
     GitHub,
     Undo,
     Redo,
+    Lyrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2307,7 +2308,7 @@ impl Player {
         let duration = playing.duration;
         let (tx, rx) = mpsc::channel();
         playing.lyrics_lookup = Some(rx);
-        playing.lyrics_status = "Searching LRCLIB…".into();
+        playing.lyrics_status = "Searching lyrics online…".into();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(lyrics::lookup(&title, &artist, &album, duration));
@@ -2329,13 +2330,36 @@ impl Player {
         };
         playing.lyrics_lookup = None;
         playing.lyrics_status = match result {
-            Ok(Some(text)) => {
-                playing.timed_lyrics = library::timed_lyrics(&text);
-                playing.media.lyrics = text;
+            Ok(Some(found)) => {
+                playing.timed_lyrics = library::timed_lyrics(&found.text);
+                playing.media.lyrics = found.text;
                 playing.lyrics_online = true;
-                "Source: LRCLIB".into()
+                let source = format!("Source: {}", found.source);
+                match self
+                    .library
+                    .auto_save_lyrics
+                    .then(|| self.library.track_path(playing.id))
+                    .flatten()
+                {
+                    Some(track) => {
+                        let synced = !playing.timed_lyrics.is_empty();
+                        let path = lyrics::sidecar(track, synced);
+                        let kind = if synced { "lrc" } else { "txt" };
+                        match lyrics::save_new(&path, &playing.media.lyrics) {
+                            Ok(()) => {
+                                playing.lyrics_online = false;
+                                format!("{source} · Saved .{kind} next to the track.")
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                format!("{source} · Kept the existing .{kind} file.")
+                            }
+                            Err(error) => format!("{source} · Could not save lyrics: {error}"),
+                        }
+                    }
+                    None => source,
+                }
             }
-            Ok(None) => "No matching lyrics found.".into(),
+            Ok(None) => format!("No matching lyrics found on {}.", lyrics::SERVICES),
             Err(error) => error,
         };
     }
@@ -2344,20 +2368,13 @@ impl Player {
         let Some(playing) = &mut self.playing else {
             return;
         };
-        let Some(track) = self
-            .library
-            .track_path(playing.id)
-            .map(|path| path.to_path_buf())
-        else {
+        let Some(track) = self.library.track_path(playing.id) else {
             return;
         };
-        let extension = if playing.timed_lyrics.is_empty() {
-            "txt"
-        } else {
-            "lrc"
-        };
+        let synced = !playing.timed_lyrics.is_empty();
+        let extension = if synced { "lrc" } else { "txt" };
         playing.lyrics_status =
-            match lyrics::overwrite(&track.with_extension(extension), &playing.media.lyrics) {
+            match lyrics::overwrite(&lyrics::sidecar(track, synced), &playing.media.lyrics) {
                 Ok(()) => {
                     playing.lyrics_online = false;
                     format!("Saved .{extension} next to the track.")

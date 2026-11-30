@@ -80,25 +80,6 @@ impl Player {
                             if !playing.media.album.is_empty() {
                                 ui.weak(&playing.media.album);
                             }
-                            let connected = self.lastfm.connected() && self.library.lastfm_enabled;
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(connected, egui::Button::new("♥ Last.fm"))
-                                    .on_hover_text("Love the current track on Last.fm")
-                                    .clicked()
-                                {
-                                    self.lastfm.love(&playing.media, playing.duration, true);
-                                }
-                                if ui
-                                    .add_enabled(connected, egui::Button::new("♡ Last.fm"))
-                                    .on_hover_text(
-                                        "Remove the current track from Last.fm loved tracks",
-                                    )
-                                    .clicked()
-                                {
-                                    self.lastfm.love(&playing.media, playing.duration, false);
-                                }
-                            });
                         });
                 }
                 let mut search = false;
@@ -108,15 +89,15 @@ impl Player {
                     // One row of controls; the space goes to the lyrics.
                     ui.horizontal_wrapped(|ui| {
                         ui.heading("Lyrics");
-                        if ui.small_button("Expand").clicked() {
-                            self.lyrics_expanded = true;
-                        }
                         search = ui
                             .add_enabled(
                                 playing.lyrics_lookup.is_none(),
                                 egui::Button::new("Search").small(),
                             )
-                            .on_hover_text("Send this track’s title and artist to LRCLIB.")
+                            .on_hover_text(format!(
+                                "Send this track’s title and artist to {}.",
+                                lyrics::SERVICES
+                            ))
                             .clicked();
                         if playing.lyrics_online {
                             save = ui

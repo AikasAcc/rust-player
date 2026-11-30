@@ -1,9 +1,121 @@
+//! Online lyrics search.
+//!
+//! Several services are asked in a fixed order. The first one with
+//! time-synced lyrics wins; plain text is only used when no service has
+//! synced lyrics. Each service receives only the title and artist; album and
+//! duration are used locally to rank the results.
+
 use serde::Deserialize;
 use std::{
     io::{self, Write},
     path::Path,
     time::Duration,
 };
+
+const USER_AGENT: &str = concat!("RustPlayer/", env!("CARGO_PKG_VERSION"));
+
+/// Names of the services, in the order they are asked.
+pub const SERVICES: &str = "LRCLIB, NetEase and lyrics.ovh";
+
+/// Lyrics found online and the service that supplied them.
+pub struct Found {
+    pub text: String,
+    pub source: &'static str,
+}
+
+struct Query<'a> {
+    title: &'a str,
+    artist: &'a str,
+    album: &'a str,
+    duration: Option<Duration>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Hit {
+    text: String,
+    synced: bool,
+}
+
+impl Hit {
+    fn new(text: String) -> Option<Self> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let synced = !crate::library::timed_lyrics(&text).is_empty();
+        Some(Self { text, synced })
+    }
+}
+
+type Attempt = Result<Option<Hit>, String>;
+type Service = fn(&ureq::Agent, &Query) -> Attempt;
+
+pub fn lookup(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration: Option<Duration>,
+) -> Result<Option<Found>, String> {
+    if title.trim().is_empty() || artist.trim().is_empty() {
+        return Err("Online search needs a title and artist tag.".into());
+    }
+    let query = Query {
+        title,
+        artist,
+        album,
+        duration,
+    };
+    let services: [(&'static str, Service); 3] = [
+        ("LRCLIB", lrclib),
+        ("NetEase", netease),
+        ("lyrics.ovh", lyrics_ovh),
+    ];
+    let agent = crate::artwork::https_agent();
+    // `map` is lazy: a later service is only asked when no earlier one had
+    // synced lyrics.
+    choose(
+        services
+            .iter()
+            .map(|(name, fetch)| (*name, fetch(&agent, &query))),
+    )
+}
+
+/// First synced result wins, otherwise the first plain one. An error is only
+/// reported when no service answered at all.
+fn choose(
+    attempts: impl Iterator<Item = (&'static str, Attempt)>,
+) -> Result<Option<Found>, String> {
+    let mut plain = None;
+    let mut answered = false;
+    let mut first_error = None;
+    for (source, attempt) in attempts {
+        match attempt {
+            Ok(Some(hit)) if hit.synced => {
+                return Ok(Some(Found {
+                    text: hit.text,
+                    source,
+                }));
+            }
+            Ok(Some(hit)) => {
+                answered = true;
+                plain.get_or_insert(Found {
+                    text: hit.text,
+                    source,
+                });
+            }
+            Ok(None) => answered = true,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match (plain, first_error) {
+        (Some(found), _) => Ok(Some(found)),
+        (None, Some(error)) if !answered => Err(error),
+        _ => Ok(None),
+    }
+}
+
+// ---------------------------------------------------------------- LRCLIB
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,74 +129,27 @@ struct Entry {
     plain_lyrics: Option<String>,
 }
 
-pub fn lookup(
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration: Option<Duration>,
-) -> Result<Option<String>, String> {
-    if title.trim().is_empty() || artist.trim().is_empty() {
-        return Err("Online search needs a title and artist tag.".into());
-    }
-    let entries: Vec<Entry> = crate::artwork::https_agent()
+fn lrclib(agent: &ureq::Agent, query: &Query) -> Attempt {
+    let entries: Vec<Entry> = agent
         .get("https://lrclib.net/api/search")
-        .header(
-            "User-Agent",
-            concat!("RustPlayer/", env!("CARGO_PKG_VERSION")),
-        )
-        .query("track_name", title)
-        .query("artist_name", artist)
+        .header("User-Agent", USER_AGENT)
+        .query("track_name", query.title)
+        .query("artist_name", query.artist)
         .call()
-        .map_err(|error| search_error(&error))?
+        .map_err(|error| search_error("LRCLIB", "lrclib.net", &error))?
         .body_mut()
         .with_config()
         .limit(2 * 1024 * 1024)
         .read_json()
         .map_err(|error| format!("Could not read LRCLIB results: {error}"))?;
-
-    Ok(best_match(entries, title, artist, album, duration))
-}
-
-/// Turns network failures into a line a listener can act on. The raw
-/// resolver text ("os error 11001") does not say what is wrong.
-fn search_error(error: &ureq::Error) -> String {
-    // Windows Sockets: host not found, no data record, try again.
-    const DNS_ERRORS: [i32; 3] = [11001, 11002, 11004];
-    let unreachable = "LRCLIB is not reachable right now. Local lyrics still work.";
-    match error {
-        ureq::Error::HostNotFound => {
-            "LRCLIB could not be found (lrclib.net did not resolve). Check the internet \
-             connection; local lyrics still work."
-                .into()
-        }
-        ureq::Error::Io(io)
-            if io
-                .raw_os_error()
-                .is_some_and(|code| DNS_ERRORS.contains(&code)) =>
-        {
-            "LRCLIB could not be found (lrclib.net did not resolve). Check the internet \
-             connection; local lyrics still work."
-                .into()
-        }
-        ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => unreachable.into(),
-        ureq::Error::Io(io)
-            if matches!(
-                io.kind(),
-                std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::ConnectionAborted
-                    | std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::NetworkUnreachable
-                    | std::io::ErrorKind::HostUnreachable
-            ) =>
-        {
-            unreachable.into()
-        }
-        ureq::Error::StatusCode(code) => {
-            format!("LRCLIB answered with HTTP {code}. Try again later.")
-        }
-        other => format!("LRCLIB search failed: {other}"),
-    }
+    Ok(best_match(
+        entries,
+        query.title,
+        query.artist,
+        query.album,
+        query.duration,
+    )
+    .and_then(Hit::new))
 }
 
 fn best_match(
@@ -125,10 +190,296 @@ fn best_match(
         .map(|(_, text)| text)
 }
 
+// --------------------------------------------------------------- NetEase
+
+#[derive(Deserialize)]
+struct NeteaseSearch {
+    result: Option<NeteaseResult>,
+}
+
+#[derive(Deserialize)]
+struct NeteaseResult {
+    #[serde(default)]
+    songs: Vec<NeteaseSong>,
+}
+
+#[derive(Deserialize)]
+struct NeteaseSong {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    artists: Vec<NeteaseArtist>,
+    /// Milliseconds.
+    duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct NeteaseArtist {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct NeteaseLyrics {
+    lrc: Option<NeteaseText>,
+}
+
+#[derive(Deserialize)]
+struct NeteaseText {
+    #[serde(default)]
+    lyric: String,
+}
+
+/// NetEase Cloud Music has a large catalog of synced lyrics, including many
+/// tracks LRCLIB lacks. Its web API is public but unofficial.
+fn netease(agent: &ureq::Agent, query: &Query) -> Attempt {
+    let search: NeteaseSearch = agent
+        .get("https://music.163.com/api/search/get")
+        .header("User-Agent", USER_AGENT)
+        .query("s", format!("{} {}", query.title, query.artist))
+        .query("type", "1")
+        .query("limit", "10")
+        .call()
+        .map_err(|error| search_error("NetEase", "music.163.com", &error))?
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_json()
+        .map_err(|error| format!("Could not read NetEase results: {error}"))?;
+    let songs = search.result.map(|result| result.songs).unwrap_or_default();
+    // Only the two best matches are fetched; a third rarely helps.
+    for id in netease_matches(&songs, query).into_iter().take(2) {
+        let lyrics: NeteaseLyrics = agent
+            .get("https://music.163.com/api/song/lyric")
+            .header("User-Agent", USER_AGENT)
+            .query("id", id.to_string())
+            .query("lv", "1")
+            .call()
+            .map_err(|error| search_error("NetEase", "music.163.com", &error))?
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_json()
+            .map_err(|error| format!("Could not read NetEase lyrics: {error}"))?;
+        if let Some(hit) = lyrics
+            .lrc
+            .and_then(|lrc| clean_netease(&lrc.lyric))
+            .and_then(Hit::new)
+        {
+            return Ok(Some(hit));
+        }
+    }
+    Ok(None)
+}
+
+/// Song IDs whose title and artist match, best first.
+fn netease_matches(songs: &[NeteaseSong], query: &Query) -> Vec<u64> {
+    let title = simplify(query.title);
+    let artists = artist_names(query.artist);
+    let mut ranked: Vec<_> = songs
+        .iter()
+        .filter(|song| simplify(&song.name) == title)
+        .filter(|song| {
+            song.artists
+                .iter()
+                .any(|artist| artists.contains(&simplify(&artist.name)))
+        })
+        .map(|song| {
+            let same_duration = query
+                .duration
+                .zip(song.duration)
+                .is_some_and(|(known, found)| {
+                    (known.as_secs_f64() - found as f64 / 1000.0).abs() <= 3.0
+                });
+            let exact_title = song.name.trim().eq_ignore_ascii_case(query.title.trim());
+            ((same_duration, exact_title), song.id)
+        })
+        .collect();
+    // Stable sort keeps NetEase's own relevance order among equals.
+    ranked.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    ranked.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Drops the credit lines NetEase puts before the lyrics ("[00:00.000] 作词 : …")
+/// and its "pure music" note for instrumentals.
+fn clean_netease(text: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut content = line.trim();
+        while let Some(rest) = content
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            .map(|(_, rest)| rest)
+        {
+            content = rest.trim_start();
+        }
+        if content.contains("纯音乐") {
+            return None;
+        }
+        // Credits, and the empty lines that separate them from the lyrics.
+        if is_credit(content) || (lines.is_empty() && content.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    let text = lines.join("\n");
+    crate::library::timed_lyrics(&text)
+        .iter()
+        .any(|(_, line)| !line.trim().is_empty())
+        .then_some(text)
+}
+
+/// "作词 : Name", "编曲：Name" — a short label without Latin letters, then a colon.
+fn is_credit(content: &str) -> bool {
+    let Some((label, _)) = content.split_once([':', '：']) else {
+        return false;
+    };
+    let label = label.trim();
+    !label.is_empty()
+        && label.chars().count() <= 8
+        && !label.is_ascii()
+        && !label
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
+}
+
+// ------------------------------------------------------------ lyrics.ovh
+
+#[derive(Deserialize)]
+struct Ovh {
+    #[serde(default)]
+    lyrics: String,
+}
+
+/// lyrics.ovh only has plain text, so it is the last fallback.
+fn lyrics_ovh(agent: &ureq::Agent, query: &Query) -> Attempt {
+    let mut url =
+        url::Url::parse("https://api.lyrics.ovh/v1/").map_err(|error| error.to_string())?;
+    url.path_segments_mut()
+        .map_err(|()| "Invalid lyrics.ovh address".to_string())?
+        .pop_if_empty()
+        .push(query.artist.trim())
+        .push(query.title.trim());
+    let response = agent
+        .get(url.as_str())
+        .header("User-Agent", USER_AGENT)
+        .call();
+    let found: Ovh = match response {
+        Ok(mut response) => response
+            .body_mut()
+            .with_config()
+            .limit(512 * 1024)
+            .read_json()
+            .map_err(|error| format!("Could not read lyrics.ovh results: {error}"))?,
+        // lyrics.ovh answers a miss with 404.
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(error) => return Err(search_error("lyrics.ovh", "api.lyrics.ovh", &error)),
+    };
+    Ok(Hit::new(clean_ovh(&found.lyrics)))
+}
+
+/// Normalizes line ends and drops the French heading lyrics.ovh sometimes adds.
+fn clean_ovh(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let body = match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("Paroles de la chanson") => rest,
+        _ => text.as_str(),
+    };
+    body.trim().to_string()
+}
+
+// ---------------------------------------------------------------- shared
+
+/// Lowercase, without bracketed parts like "(Remastered 2011)" or "[Live]".
+fn simplify(value: &str) -> String {
+    let mut result = String::new();
+    let mut depth = 0usize;
+    for character in value.chars() {
+        match character {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => result.extend(character.to_lowercase()),
+            _ => {}
+        }
+    }
+    result.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The tag's artist and each artist in a "A / B", "A, B", "A & B" or
+/// "A feat. B" credit.
+fn artist_names(tag: &str) -> Vec<String> {
+    let lower = tag.to_lowercase();
+    let mut names = vec![simplify(&lower)];
+    let mut parts = vec![lower.clone()];
+    for separator in [" feat. ", " feat ", " ft. ", " & ", "/", ",", ";", " x "] {
+        parts = parts
+            .iter()
+            .flat_map(|part| {
+                part.split(separator)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    names.extend(parts.iter().map(|part| simplify(part)));
+    names.retain(|name| !name.is_empty());
+    names.dedup();
+    names
+}
+
+/// Turns network failures into a line a listener can act on. The raw
+/// resolver text ("os error 11001") does not say what is wrong.
+fn search_error(service: &str, host: &str, error: &ureq::Error) -> String {
+    // Windows Sockets: host not found, no data record, try again.
+    const DNS_ERRORS: [i32; 3] = [11001, 11002, 11004];
+    let not_found = format!(
+        "{service} could not be found ({host} did not resolve). Check the internet \
+         connection; local lyrics still work."
+    );
+    let unreachable = format!("{service} is not reachable right now. Local lyrics still work.");
+    match error {
+        ureq::Error::HostNotFound => not_found,
+        ureq::Error::Io(io)
+            if io
+                .raw_os_error()
+                .is_some_and(|code| DNS_ERRORS.contains(&code)) =>
+        {
+            not_found
+        }
+        ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => unreachable,
+        ureq::Error::Io(io)
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::HostUnreachable
+            ) =>
+        {
+            unreachable
+        }
+        ureq::Error::StatusCode(code) => {
+            format!("{service} answered with HTTP {code}. Try again later.")
+        }
+        other => format!("{service} search failed: {other}"),
+    }
+}
+
 /// Explicit overwrite for the "Save lyrics" action. A second save with edited
 /// text must replace the sidecar instead of reporting "already exists".
 pub fn overwrite(path: &Path, text: &str) -> io::Result<()> {
     write(path, text, true)
+}
+
+/// Automatic save: never replaces a lyrics file that is already there.
+pub fn save_new(path: &Path, text: &str) -> io::Result<()> {
+    write(path, text, false)
+}
+
+/// `.lrc` beside the track for synced lyrics, `.txt` for plain text.
+pub fn sidecar(track: &Path, synced: bool) -> std::path::PathBuf {
+    track.with_extension(if synced { "lrc" } else { "txt" })
 }
 
 fn write(path: &Path, text: &str, replace: bool) -> io::Result<()> {
@@ -151,24 +502,186 @@ fn write(path: &Path, text: &str, replace: bool) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn error(error: &ureq::Error) -> String {
+        search_error("LRCLIB", "lrclib.net", error)
+    }
+
+    fn hit(text: &str) -> Attempt {
+        Ok(Hit::new(text.to_string()))
+    }
+
     #[test]
     fn an_unknown_host_reads_as_unreachable_not_as_an_os_error() {
         let dns = ureq::Error::Io(io::Error::from_raw_os_error(11001));
-        let message = search_error(&dns);
-        assert!(message.contains("did not resolve"), "{message}");
+        let message = error(&dns);
+        assert!(message.contains("lrclib.net did not resolve"), "{message}");
         assert!(!message.contains("11001"), "{message}");
-        assert!(search_error(&ureq::Error::HostNotFound).contains("did not resolve"));
+        assert!(error(&ureq::Error::HostNotFound).contains("did not resolve"));
     }
 
     #[test]
     fn connection_and_http_failures_get_their_own_messages() {
         let refused = ureq::Error::Io(io::Error::from(io::ErrorKind::ConnectionRefused));
-        assert!(search_error(&refused).contains("not reachable"));
-        assert!(search_error(&ureq::Error::ConnectionFailed).contains("not reachable"));
+        assert!(error(&refused).contains("not reachable"));
+        assert!(error(&ureq::Error::ConnectionFailed).contains("not reachable"));
         assert_eq!(
-            search_error(&ureq::Error::StatusCode(503)),
-            "LRCLIB answered with HTTP 503. Try again later."
+            search_error("NetEase", "music.163.com", &ureq::Error::StatusCode(503)),
+            "NetEase answered with HTTP 503. Try again later."
         );
+    }
+
+    #[test]
+    fn synced_lyrics_win_and_later_services_are_not_asked() {
+        let asked = std::cell::Cell::new(0);
+        let attempts = [
+            (
+                "LRCLIB",
+                Box::new(|| hit("plain words")) as Box<dyn Fn() -> Attempt>,
+            ),
+            ("NetEase", Box::new(|| hit("[00:01.00]synced words"))),
+            ("lyrics.ovh", Box::new(|| panic!("must not be asked"))),
+        ];
+        let found = choose(attempts.iter().map(|(name, fetch)| {
+            asked.set(asked.get() + 1);
+            (*name, fetch())
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(found.source, "NetEase");
+        assert_eq!(found.text, "[00:01.00]synced words");
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn plain_text_is_used_only_when_nothing_is_synced() {
+        let found = choose(
+            [
+                (
+                    "LRCLIB",
+                    Err("LRCLIB is not reachable right now.".to_string()),
+                ),
+                ("NetEase", Ok(None)),
+                ("lyrics.ovh", hit("plain words")),
+            ]
+            .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(found.source, "lyrics.ovh");
+    }
+
+    #[test]
+    fn an_error_is_reported_only_when_no_service_answered() {
+        let none = choose([("LRCLIB", Err("down".to_string())), ("NetEase", Ok(None))].into_iter());
+        assert!(matches!(none, Ok(None)));
+        let failed = choose(
+            [
+                ("LRCLIB", Err("first".to_string())),
+                ("NetEase", Err("second".to_string())),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(failed.err().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn netease_credits_and_instrumental_notes_are_removed() {
+        let raw = "[00:00.000] 作词 : Freddie Mercury\n[00:00.050] 编曲：Queen\n[00:00.100]\n\
+                   [00:00.136]Is this the real life\n[00:03.872]Note: still a lyric";
+        assert_eq!(
+            clean_netease(raw).as_deref(),
+            Some("[00:00.136]Is this the real life\n[00:03.872]Note: still a lyric")
+        );
+        assert_eq!(clean_netease("[00:00.00]纯音乐，请欣赏"), None);
+        assert_eq!(clean_netease("[00:00.000] 作词 : Someone"), None);
+    }
+
+    #[test]
+    fn netease_matches_ignore_suffixes_and_prefer_the_right_length() {
+        let song = |id, name: &str, artist: &str, ms| NeteaseSong {
+            id,
+            name: name.into(),
+            artists: vec![NeteaseArtist {
+                name: artist.into(),
+            }],
+            duration: Some(ms),
+        };
+        let songs = [
+            song(1, "Bohemian Rhapsody (Live)", "Queen", 328_933),
+            song(2, "Bohemian Rhapsody", "Queen", 355_195),
+            song(3, "Bohemian Rhapsody", "Someone Else", 355_000),
+            song(4, "Another One Bites the Dust", "Queen", 215_000),
+        ];
+        let query = Query {
+            title: "Bohemian Rhapsody",
+            artist: "Queen & David Bowie",
+            album: "",
+            duration: Some(Duration::from_secs(355)),
+        };
+        assert_eq!(netease_matches(&songs, &query), vec![2, 1]);
+    }
+
+    /// Asks the real services. Run with
+    /// `cargo test --release --locked live_services -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "Needs network access to the lyrics services"]
+    fn live_services_find_a_well_known_song() {
+        let agent = crate::artwork::https_agent();
+        let query = Query {
+            title: "Bohemian Rhapsody",
+            artist: "Queen",
+            album: "A Night at the Opera",
+            duration: Some(Duration::from_secs(355)),
+        };
+        for (name, fetch) in [
+            ("LRCLIB", lrclib as Service),
+            ("NetEase", netease),
+            ("lyrics.ovh", lyrics_ovh),
+        ] {
+            let hit = fetch(&agent, &query)
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+                .unwrap_or_else(|| panic!("{name}: no lyrics"));
+            println!(
+                "{name}: synced={} first line={:?}",
+                hit.synced,
+                hit.text.lines().next()
+            );
+            assert!(hit.text.to_lowercase().contains("real life"), "{name}");
+        }
+    }
+
+    #[test]
+    fn lyrics_ovh_text_loses_its_french_heading() {
+        assert_eq!(
+            clean_ovh("Paroles de la chanson X par Y\r\nLine one\r\nLine two\r\n"),
+            "Line one\nLine two"
+        );
+        assert_eq!(clean_ovh("Line one\nLine two"), "Line one\nLine two");
+    }
+
+    #[test]
+    fn automatic_save_keeps_an_existing_file_and_picks_the_extension() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let track = dir.path().join("song.flac");
+        assert_eq!(sidecar(&track, true), dir.path().join("song.lrc"));
+        assert_eq!(sidecar(&track, false), dir.path().join("song.txt"));
+        let lrc = sidecar(&track, true);
+        save_new(&lrc, "[00:01.00]found online")?;
+        assert_eq!(std::fs::read_to_string(&lrc)?, "[00:01.00]found online");
+        let second = save_new(&lrc, "[00:01.00]another result");
+        assert_eq!(
+            second.err().map(|error| error.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(std::fs::read_to_string(&lrc)?, "[00:01.00]found online");
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_saving_is_off_by_default_and_for_old_settings() {
+        assert!(!crate::library::Library::default().auto_save_lyrics);
+        let old: crate::library::Library = serde_json::from_str("{}").unwrap();
+        assert!(!old.auto_save_lyrics);
     }
 
     #[test]

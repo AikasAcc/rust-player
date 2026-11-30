@@ -399,6 +399,9 @@ pub struct Library {
     pub discord_id: String,
     pub online_artwork: bool,
     pub online_lyrics: bool,
+    /// Write lyrics found online next to the track without asking. Off by
+    /// default; an existing sidecar is never replaced.
+    pub auto_save_lyrics: bool,
     pub fallback_asset: String,
     pub artwork_urls: HashMap<PathBuf, String>,
 }
@@ -450,6 +453,7 @@ impl Default for Library {
             discord_id: String::new(),
             online_artwork: false,
             online_lyrics: false,
+            auto_save_lyrics: false,
             fallback_asset: String::new(),
             artwork_urls: HashMap::new(),
         }
