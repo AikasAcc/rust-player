@@ -22,15 +22,15 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 
 ## Current release state
 
-- Prepared, not published: **v0.9.0**, background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons.
-- Stable: **v0.8.1**, Windows x64 startup performance patch.
+- Stable: **v0.9.0**, `prerelease = false`, tag `v0.9.0` at commit `b6ae3a7`: background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons. All six asset digests were checked against the local package after upload.
+- Previous stable: **v0.8.1**, Windows x64 startup performance patch.
 - Previous stable: **v0.8.0**, tag `v0.8.0`.
 - Previous stable: **v0.7.0**, `prerelease = false`, tag `v0.7.0` at commit `d4617392db892be4dfd6e18c80c60120b2891e63`. It remains unchanged.
 - Previous stable: **v0.6.1**, `prerelease = false`, tag `v0.6.1` at commit `6913d05a17684059570c1b81f404ee8fa8be76ac`. It remains unchanged.
 - Previous stable: **v0.6.0**, `prerelease = false`, tag `v0.6.0` at commit `d9b7ffd5f79815f6fa3f099f7e0bc6ae8000cdc6`. It remains unchanged.
 - Superseded preview: **v0.6.0-rc1**, `prerelease = true`, tag `v0.6.0-rc1` at commit `f0e05adca0b405af7e9012956fa34be155b56633`. It remains unchanged.
 - The ZIP and updater SHA-256 checksums are attached to each release.
-- The work after `f0e05ad` is included in `v0.6.0`: identity cleanup, backup fix, benchmark tooling, parity features, MP1/MP2, ADPCM, MKA/MKV, Monkey's Audio, DSD-to-PCM, ReplayGain, tag editor, bit-perfect preset, WavPack and the hardware verification guide. The facet filter fixes are included in `v0.6.1`. Explorer double-click, liquid glass, saved themes, font fallbacks, search, codec, DSP, persistence and package fixes are included in `v0.7.0`. The mini player, full-window lyrics, clickable artist/album filters and playlist rendering fixes are included in `v0.8.0`.
+- The work after `f0e05ad` is included in `v0.6.0`: identity cleanup, backup fix, benchmark tooling, parity features, MP1/MP2, ADPCM, MKA/MKV, Monkey's Audio, DSD-to-PCM, ReplayGain, tag editor, bit-perfect preset, WavPack and the hardware verification guide. The facet filter fixes are included in `v0.6.1`. Explorer double-click, liquid glass, saved themes, font fallbacks, search, codec, DSP, persistence and package fixes are included in `v0.7.0`. The mini player, full-window lyrics, clickable artist/album filters and playlist rendering fixes are included in `v0.8.0`. The smart-playlist startup fix is included in `v0.8.1`.
 
 ## Prepare a release
 
