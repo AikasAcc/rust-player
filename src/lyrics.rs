@@ -35,7 +35,7 @@ pub fn lookup(
         .query("track_name", title)
         .query("artist_name", artist)
         .call()
-        .map_err(|error| format!("LRCLIB search failed: {error}"))?
+        .map_err(|error| search_error(&error))?
         .body_mut()
         .with_config()
         .limit(2 * 1024 * 1024)
@@ -43,6 +43,48 @@ pub fn lookup(
         .map_err(|error| format!("Could not read LRCLIB results: {error}"))?;
 
     Ok(best_match(entries, title, artist, album, duration))
+}
+
+/// Turns network failures into a line a listener can act on. The raw
+/// resolver text ("os error 11001") does not say what is wrong.
+fn search_error(error: &ureq::Error) -> String {
+    // Windows Sockets: host not found, no data record, try again.
+    const DNS_ERRORS: [i32; 3] = [11001, 11002, 11004];
+    let unreachable = "LRCLIB is not reachable right now. Local lyrics still work.";
+    match error {
+        ureq::Error::HostNotFound => {
+            "LRCLIB could not be found (lrclib.net did not resolve). Check the internet \
+             connection; local lyrics still work."
+                .into()
+        }
+        ureq::Error::Io(io)
+            if io
+                .raw_os_error()
+                .is_some_and(|code| DNS_ERRORS.contains(&code)) =>
+        {
+            "LRCLIB could not be found (lrclib.net did not resolve). Check the internet \
+             connection; local lyrics still work."
+                .into()
+        }
+        ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => unreachable.into(),
+        ureq::Error::Io(io)
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::HostUnreachable
+            ) =>
+        {
+            unreachable.into()
+        }
+        ureq::Error::StatusCode(code) => {
+            format!("LRCLIB answered with HTTP {code}. Try again later.")
+        }
+        other => format!("LRCLIB search failed: {other}"),
+    }
 }
 
 fn best_match(
@@ -108,6 +150,26 @@ fn write(path: &Path, text: &str, replace: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_host_reads_as_unreachable_not_as_an_os_error() {
+        let dns = ureq::Error::Io(io::Error::from_raw_os_error(11001));
+        let message = search_error(&dns);
+        assert!(message.contains("did not resolve"), "{message}");
+        assert!(!message.contains("11001"), "{message}");
+        assert!(search_error(&ureq::Error::HostNotFound).contains("did not resolve"));
+    }
+
+    #[test]
+    fn connection_and_http_failures_get_their_own_messages() {
+        let refused = ureq::Error::Io(io::Error::from(io::ErrorKind::ConnectionRefused));
+        assert!(search_error(&refused).contains("not reachable"));
+        assert!(search_error(&ureq::Error::ConnectionFailed).contains("not reachable"));
+        assert_eq!(
+            search_error(&ureq::Error::StatusCode(503)),
+            "LRCLIB answered with HTTP 503. Try again later."
+        );
+    }
 
     #[test]
     fn save_does_not_clobber_and_overwrite_replaces() -> io::Result<()> {

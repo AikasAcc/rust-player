@@ -27,10 +27,16 @@ impl Player {
                     self.queue_panel(ui);
                     return;
                 }
+                let has_lyrics = self.playing.as_ref().is_some_and(|playing| {
+                    !playing.timed_lyrics.is_empty() || !playing.media.lyrics.trim().is_empty()
+                });
                 if let Some(playing) = &self.playing {
+                    // With lyrics, the cover gives up height so more than a
+                    // couple of lines stay readable below it.
+                    let share = if has_lyrics { 0.26 } else { 0.48 };
                     let cover_edge = ui
                         .available_width()
-                        .min(ui.available_height() * 0.48)
+                        .min(ui.available_height() * share)
                         .clamp(1.0, 300.0);
                     egui::Frame::new()
                         .fill(ui.visuals().faint_bg_color)
@@ -97,29 +103,34 @@ impl Player {
                 }
                 let mut search = false;
                 let mut save = false;
-                if self.playing.is_some() {
+                if let Some(playing) = &self.playing {
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    // One row of controls; the space goes to the lyrics.
+                    ui.horizontal_wrapped(|ui| {
                         ui.heading("Lyrics");
                         if ui.small_button("Expand").clicked() {
                             self.lyrics_expanded = true;
                         }
-                    });
-                    self.online_lyrics_setting(ui);
-                }
-                if let Some(playing) = &self.playing {
-                    ui.horizontal_wrapped(|ui| {
                         search = ui
                             .add_enabled(
                                 playing.lyrics_lookup.is_none(),
-                                egui::Button::new("Search LRCLIB"),
+                                egui::Button::new("Search").small(),
                             )
                             .on_hover_text("Send this track’s title and artist to LRCLIB.")
                             .clicked();
                         if playing.lyrics_online {
-                            save = ui.button("Save lyrics").clicked();
+                            save = ui
+                                .add(egui::Button::new("Save").small())
+                                .on_hover_text("Save these lyrics next to the audio file")
+                                .clicked();
                         }
                     });
+                }
+                if !has_lyrics && self.playing.is_some() {
+                    // Also in Settings; only shown here while it can help.
+                    self.online_lyrics_setting(ui);
+                }
+                if let Some(playing) = &self.playing {
                     if !playing.lyrics_status.is_empty() {
                         ui.weak(&playing.lyrics_status);
                     }

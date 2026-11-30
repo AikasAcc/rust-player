@@ -236,6 +236,17 @@ pub struct AudioTrack {
     transition: Option<Transition>,
 }
 
+/// A probed track that has not started yet. Opening resolves CUE sheets,
+/// reads the container and decodes a first packet, so it is file I/O and
+/// belongs on a worker thread. Starting the prepared source is cheap.
+pub struct PreparedSource(Source);
+
+impl PreparedSource {
+    pub fn open(path: &Path, options: OutputOptions) -> Result<Self, String> {
+        Source::open_with_options(path, options).map(Self)
+    }
+}
+
 impl AudioTrack {
     pub fn open(
         path: &Path,
@@ -245,8 +256,19 @@ impl AudioTrack {
         paused: bool,
         ctx: &egui::Context,
     ) -> Result<Self, String> {
-        // Probing follows the existing synchronous track selection. Packets are decoded by the worker.
-        let source = Source::open_with_options(path, request.options)?;
+        let source = PreparedSource::open(path, request.options)?;
+        Self::start(source, request, position, volume, paused, ctx)
+    }
+
+    /// Starts the decoder worker for a source prepared by `PreparedSource::open`.
+    pub fn start(
+        PreparedSource(source): PreparedSource,
+        request: OutputRequest,
+        position: Duration,
+        volume: f32,
+        paused: bool,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
         let duration = source.duration;
         let position = bounded_position(position, duration);
         let source_format = source.info.clone();

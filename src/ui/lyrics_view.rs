@@ -64,14 +64,21 @@ fn active_line(timed: &[(Duration, String)], position: Duration) -> Option<usize
 }
 
 pub(super) fn lines(ui: &mut egui::Ui, playing: &Playing, expanded: bool) -> Option<Duration> {
-    let font_size = (ui.available_width() * 0.055).clamp(26.0, 44.0);
-    if expanded {
-        ui.spacing_mut().item_spacing.y = 17.0;
-    }
+    // The side panel preview grows with the panel but stays a reading size,
+    // not the small list font.
+    let (font_size, spacing) = if expanded {
+        ((ui.available_width() * 0.055).clamp(26.0, 44.0), 17.0)
+    } else {
+        ((ui.available_width() * 0.06).clamp(16.0, 20.0), 9.0)
+    };
+    ui.spacing_mut().item_spacing.y = spacing;
     if playing.timed_lyrics.is_empty() {
         if !playing.media.lyrics.is_empty() {
-            let text = RichText::new(&playing.media.lyrics);
-            ui.label(if expanded { text.size(font_size) } else { text });
+            ui.label(
+                RichText::new(&playing.media.lyrics)
+                    .size(font_size)
+                    .line_height(Some(font_size * 1.45)),
+            );
         } else if playing.lyrics_status.is_empty() {
             ui.weak("No local lyrics found. Use Search LRCLIB to look online.");
         }
@@ -94,12 +101,9 @@ pub(super) fn lines(ui: &mut egui::Ui, playing: &Playing, expanded: bool) -> Opt
     let mut seek = None;
     for (index, (stamp, line)) in playing.timed_lyrics.iter().enumerate() {
         let active = Some(index) == current;
-        let mut text = RichText::new(line);
-        if expanded {
-            text = text.size(font_size);
-            if !active {
-                text = text.color(ui.visuals().weak_text_color());
-            }
+        let mut text = RichText::new(line).size(font_size);
+        if !active {
+            text = text.color(ui.visuals().weak_text_color());
         }
         if active {
             text = text.strong().color(ui.visuals().strong_text_color());

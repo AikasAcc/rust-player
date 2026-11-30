@@ -240,7 +240,11 @@ pub(super) fn buttons(ui: &mut Ui) {
         }
     });
 }
-pub fn drag_zones(header: Rect, controls: [Rect; 2]) -> Vec<Rect> {
+/// Parts of the header that drag the window. `controls` are cut out: header
+/// widgets, and floating dialogs that overlap the header. Windows treats the
+/// zones as its own title bar and takes every click there before egui sees
+/// it, so a dialog's close button inside a zone could never be clicked.
+pub fn drag_zones(header: Rect, controls: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
     let mut zones = vec![header];
     for control in controls {
         zones = zones
@@ -278,5 +282,22 @@ mod tests {
         let hit = |x, y| zones.iter().any(|r| r.contains(pos2(x, y)));
         assert!(hit(720., 24.) && hit(450., 4.) && hit(50., 24.));
         assert!(!hit(460., 20.) && !hit(950., 20.));
+    }
+
+    #[test]
+    fn a_dialog_over_the_header_is_not_a_drag_zone() {
+        let rect = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        // An artwork window whose title bar and close button reach into the header.
+        let dialog = rect(20., 10., 600., 700.);
+        let zones = drag_zones(
+            rect(0., 0., 1000., 48.),
+            [rect(800., 8., 199., 32.), dialog],
+        );
+        let hit = |x, y| zones.iter().any(|r| r.contains(pos2(x, y)));
+        assert!(
+            !hit(600., 30.),
+            "the dialog's close button must stay clickable"
+        );
+        assert!(hit(700., 24.) && hit(10., 24.) && hit(300., 4.));
     }
 }

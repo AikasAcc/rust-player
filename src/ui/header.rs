@@ -83,7 +83,22 @@ impl Player {
                     ui.min_rect()
                 })
                 .inner;
-            let zones = window_chrome::drag_zones(header, [search_box, action_box]);
+            // Dialogs (artwork, properties, …) drawn over the header last frame.
+            let dialogs: Vec<egui::Rect> = ctx.memory(|memory| {
+                memory
+                    .areas()
+                    .visible_layer_ids()
+                    .into_iter()
+                    .filter(|layer| {
+                        matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
+                    })
+                    .filter_map(|layer| memory.area_rect(layer.id))
+                    .collect()
+            });
+            let zones = window_chrome::drag_zones(
+                header,
+                [search_box, action_box].into_iter().chain(dialogs),
+            );
             if let Some(chrome) = &self.window_chrome {
                 chrome.set_captions(zones, ctx.pixels_per_point());
             } else {

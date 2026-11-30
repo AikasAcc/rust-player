@@ -1,11 +1,10 @@
-use crate::{Player, Track, TrackId};
+use crate::{Player, Track, TrackId, track_open};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     io::ErrorKind,
     path::Path,
-    time::Duration,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -176,30 +175,21 @@ impl Player {
         (target < self.order.len()).then_some(target)
     }
 
-    pub(super) fn play_next_queued(&mut self, ctx: &egui::Context) -> Result<(), Option<String>> {
-        let mut warning = None;
-        let mut changed = false;
-        while let Some(entry) = self.play_queue.entries.pop_front() {
-            changed = true;
+    /// Explicit queue entries, front first. Entries whose track left the
+    /// library are dropped with the result instead of being tried.
+    pub(super) fn queue_candidates(&self, request: &mut track_open::Request) {
+        for entry in &self.play_queue.entries {
             if self.library.locate(entry.track).is_none() {
-                continue;
-            }
-            match self.open(entry.track, ctx, None) {
-                Ok(()) => {
-                    self.status = warning.unwrap_or_default();
-                    self.save_playback(Duration::ZERO);
-                    self.save_queue();
-                    self.sync_presence();
-                    self.refresh_gapless();
-                    return Ok(());
-                }
-                Err(error) => warning = Some(format!("Skipped queued track: {error}")),
+                request.drop_stale_queue_entry(entry.id);
+            } else {
+                self.add_candidate(
+                    request,
+                    entry.track,
+                    track_open::Then::Queued(entry.id),
+                    "Skipped queued track",
+                );
             }
         }
-        if changed {
-            self.save_queue();
-        }
-        Err(warning)
     }
 
     pub(super) fn queue_count(&self) -> usize {

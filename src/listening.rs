@@ -11,6 +11,11 @@ pub struct Listening {
     pub history: Vec<Play>,
     pub songs: HashMap<PathBuf, Song>,
     pub artists: HashMap<String, Artist>,
+    /// `path_key` → the spelling stored in `songs`. Finding a song by
+    /// comparing every saved path made loading quadratic: about 0.75 s for
+    /// 1,500 songs, before the window could appear.
+    #[serde(skip)]
+    song_keys: HashMap<String, PathBuf>,
 }
 
 pub struct Rankings {
@@ -76,14 +81,18 @@ impl Listening {
         }
     }
 
+    /// Merges spellings of one file saved by older versions and builds the
+    /// lookup index. Sorting first keeps the surviving spelling deterministic.
     fn merge_duplicate_songs(&mut self) {
         let mut entries: Vec<_> = std::mem::take(&mut self.songs).into_iter().collect();
         entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-        let mut merged: Vec<(PathBuf, Song)> = Vec::new();
+        self.song_keys.clear();
         for (path, song) in entries {
-            if let Some((_, existing)) = merged
-                .iter_mut()
-                .find(|(saved, _)| crate::library::same_path(saved, &path))
+            let key = crate::library::path_key(&path);
+            if let Some(existing) = self
+                .song_keys
+                .get(&key)
+                .and_then(|saved| self.songs.get_mut(saved))
             {
                 existing.plays = existing.plays.saturating_add(song.plays);
                 if existing.title.trim().is_empty() {
@@ -93,18 +102,18 @@ impl Listening {
                     existing.artist = song.artist;
                 }
             } else {
-                merged.push((path, song));
+                self.song_keys.insert(key, path.clone());
+                self.songs.insert(path, song);
             }
         }
-        self.songs = merged.into_iter().collect();
     }
 
-    fn song_key(&self, path: &Path) -> PathBuf {
-        self.songs
-            .keys()
-            .find(|saved| crate::library::same_path(saved, path))
-            .cloned()
-            .unwrap_or_else(|| path.to_path_buf())
+    /// The saved spelling of `path`, or `path` itself for a new song.
+    fn song_key(&mut self, path: &Path) -> PathBuf {
+        self.song_keys
+            .entry(crate::library::path_key(path))
+            .or_insert_with(|| path.to_path_buf())
+            .clone()
     }
 
     /// Kept for persistence tests; production writes go through `save_worker`.
@@ -245,6 +254,37 @@ mod tests {
         let loaded = Listening::load(&path)?;
         assert_eq!(loaded.songs.len(), 1);
         assert_eq!(loaded.songs.values().next().unwrap().plays, 5);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_play_after_loading_counts_on_the_saved_spelling() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("listening.json");
+        fs::write(
+            &path,
+            br#"{"songs":{"C:\\Music\\Song.flac":{"title":"Song","plays":2}}}"#,
+        )?;
+        let mut loaded = Listening::load(&path)?;
+        loaded.record(PathBuf::from("c:/music/SONG.flac"), "Song", "Artist");
+        assert_eq!(loaded.songs.len(), 1);
+        assert_eq!(loaded.songs[&PathBuf::from(r"C:\Music\Song.flac")].plays, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn many_distinct_songs_load_without_merging() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("listening.json");
+        let mut data = Listening::default();
+        for index in 0..5_000 {
+            data.record(PathBuf::from(format!("track-{index}.flac")), "T", "A");
+        }
+        data.save(&path)?;
+        let loaded = Listening::load(&path)?;
+        assert_eq!(loaded.songs.len(), 5_000);
+        assert_eq!(loaded.song_keys.len(), 5_000);
         Ok(())
     }
 

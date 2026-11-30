@@ -344,27 +344,21 @@ impl Player {
             return;
         };
         let mut keep_open = true;
-        let mut close = false;
         let mut save = false;
         let mut save_sidecar = false;
+        // The title bar holds the only close button, so the window must never
+        // grow past the screen edge and hide it.
+        let screen = ctx.content_rect().shrink(16.0);
         egui::Window::new("Album artwork")
             .open(&mut keep_open)
             .resizable(true)
-            .default_width(620.0)
-            .default_height(680.0)
+            .constrain(true)
+            .default_width(620.0_f32.min(screen.width()))
+            .default_height(680.0_f32.min(screen.height()))
+            .max_width(screen.width())
+            .max_height(screen.height())
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(&viewer.title);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Close artwork")
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-                });
+                ui.heading(&viewer.title);
                 if !viewer.artist.is_empty() {
                     ui.weak(&viewer.artist);
                 }
@@ -390,14 +384,11 @@ impl Player {
                         )
                         .on_hover_text("Write cover.png beside the audio file without overwriting")
                         .clicked();
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
                 });
             });
         let viewport_closed = ctx.input(|input| input.viewport().close_requested());
         let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        if close || viewport_closed || escape_pressed {
+        if viewport_closed || escape_pressed {
             keep_open = false;
         }
         if save {

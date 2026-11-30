@@ -1,6 +1,7 @@
 use crate::{
     Player, SavedTrack,
     audio::{Next, NextTarget},
+    track_open,
 };
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -150,49 +151,41 @@ impl Player {
     }
 
     pub(super) fn advance_automatic(&mut self, ctx: &egui::Context) {
+        // The ended track stays current until the worker has opened the next
+        // one; without this guard every frame would start another open.
+        if self.opening() {
+            return;
+        }
         let Some(current) = self.playing.as_ref().map(|playing| playing.id) else {
             return;
         };
-        let mut warning = match self.play_next_queued(ctx) {
-            Ok(()) => return,
-            Err(warning) => warning,
-        };
+        let mut request = track_open::Request::new(track_open::Exhausted::StopIfEnded).stepping(1);
+        self.queue_candidates(&mut request);
         if self.library.repeat == Repeat::One {
-            match self.open(current, ctx, None) {
-                Ok(()) => {
-                    self.status = warning.unwrap_or_default();
-                    self.save_playback(Duration::ZERO);
-                    self.sync_presence();
-                    self.refresh_gapless();
-                    return;
-                }
-                Err(error) => warning = Some(format!("Could not repeat track: {error}")),
-            }
+            self.add_candidate(
+                &mut request,
+                current,
+                track_open::Then::Repeat,
+                "Could not repeat track",
+            );
         }
         if self.order_list.is_some()
             && self.library.repeat == Repeat::All
             && self.adjacent_cursor(1).is_none()
         {
-            for candidate in 0..self.order.len() {
-                let Some(id) = self.order.get(candidate).copied() else {
-                    continue;
-                };
-                match self.open(id, ctx, None) {
-                    Ok(()) => {
-                        self.cursor = candidate;
-                        self.status = warning.unwrap_or_default();
-                        self.save_playback(Duration::ZERO);
-                        self.sync_presence();
-                        self.refresh_gapless();
-                        return;
-                    }
-                    Err(error) => {
-                        warning = Some(format!("Skipped unreadable track: {error}"));
-                    }
+            for cursor in 0..self.order.len() {
+                if let Some(id) = self.order.get(cursor).copied() {
+                    self.add_candidate(
+                        &mut request,
+                        id,
+                        track_open::Then::Cursor(cursor),
+                        "Skipped unreadable track",
+                    );
                 }
             }
         }
-        self.step_playlist(1, ctx, warning);
+        self.playlist_candidates(&mut request, 1);
+        self.request_open(request, ctx);
     }
 
     pub(super) fn gapless_settings(&mut self, ui: &mut egui::Ui) -> bool {

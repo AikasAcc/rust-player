@@ -34,6 +34,7 @@ mod theme;
 mod thumbnails;
 #[cfg(test)]
 mod track_id_tests;
+mod track_open;
 mod ui;
 mod update;
 mod window_chrome;
@@ -864,6 +865,8 @@ struct Player {
     audio_retry_after: Option<Instant>,
     gapless_generation: u64,
     audio_release: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Track change whose file is still being opened on a worker thread.
+    open_job: Option<track_open::Job>,
     playing: Option<Playing>,
     library: Library,
     library_path: PathBuf,
@@ -1034,6 +1037,7 @@ impl Player {
             lyrics_expanded: false,
             mini_player_open: false,
             audio_release: None,
+            open_job: None,
             playing: None,
             library,
             library_path,
@@ -1276,16 +1280,18 @@ impl Player {
         let Some(id) = saved.id else {
             return;
         };
-        let Some(track) = self.library.locate(id) else {
+        if self.library.locate(id).is_none() {
             return;
-        };
-        match self.open(id, ctx, Some(saved.position)) {
-            Ok(()) => {
-                self.library.selected = track.0;
-                self.plan(id);
-            }
-            Err(error) => self.status = format!("Could not restore last track: {error}"),
         }
+        let mut request =
+            track_open::Request::new(track_open::Exhausted::Report).restoring(saved.position);
+        self.add_candidate(
+            &mut request,
+            id,
+            track_open::Then::Restore,
+            "Could not restore last track",
+        );
+        self.request_open(request, ctx);
     }
 
     fn back_up_invalid_playback(&mut self, path: &std::path::Path) {
@@ -2235,52 +2241,6 @@ impl Player {
         }
     }
 
-    /// Playback entry point. Locations are derived and may move, the ID is not.
-    fn open(
-        &mut self,
-        id: TrackId,
-        ctx: &egui::Context,
-        restore: Option<Duration>,
-    ) -> Result<(), String> {
-        let track = self
-            .library
-            .locate(id)
-            .ok_or_else(|| "Track is no longer in the library".to_string())?;
-        self.setup.stop_tone();
-        let path = &self.library.playlists[track.0].tracks[track.1];
-        if !relink::exists(path) {
-            if let Some(info) = self
-                .views
-                .get_mut(&track.0)
-                .and_then(|v| v.tracks.get_mut(track.1))
-            {
-                info.missing = true;
-            }
-            return Err(format!("Missing file: {}", path.display()));
-        }
-        let sink = audio::AudioTrack::open(
-            path,
-            self.output_request(),
-            restore.unwrap_or_default(),
-            self.effective_volume(),
-            true,
-            ctx,
-        )?;
-        self.audio_release = Some(sink.release_gate());
-        self.audio_retry_after = None;
-        if let Some(previous) = &self.playing {
-            previous.sink.pause();
-        }
-        self.observe_lastfm();
-        self.show_track(id, sink, ctx);
-        if restore.is_none()
-            && let Some(playing) = &self.playing
-        {
-            playing.sink.play();
-        }
-        Ok(())
-    }
-
     fn show_track(&mut self, id: TrackId, sink: audio::AudioTrack, ctx: &egui::Context) {
         let Some(track) = self.library.locate(id) else {
             return;
@@ -2660,53 +2620,54 @@ impl Player {
         }
     }
 
+    /// Playback entry point. Locations are derived and may move, the ID is not.
     fn start(&mut self, id: TrackId, ctx: &egui::Context) {
-        match self.open(id, ctx, None) {
-            Ok(()) => {
-                self.plan(id);
-                self.refresh_gapless();
-                self.status.clear();
-                self.save_playback(Duration::ZERO);
-                self.sync_presence();
-            }
-            Err(error) => self.status = format!("Could not play track: {error}"),
-        }
+        let mut request = track_open::Request::new(track_open::Exhausted::Report);
+        self.add_candidate(
+            &mut request,
+            id,
+            track_open::Then::Start,
+            "Could not play track",
+        );
+        self.request_open(request, ctx);
     }
 
     /// Start a whole playlist: a random entry when shuffle is on, otherwise
     /// the first entry in the current sort order.
     fn start_playlist(&mut self, list: usize, ctx: &egui::Context) {
+        let mut request = track_open::Request::new(track_open::Exhausted::Report);
+        self.playlist_start_candidate(&mut request, list);
+        self.request_open(request, ctx);
+    }
+
+    fn playlist_start_candidate(&self, request: &mut track_open::Request, list: usize) {
         let len = self.library.playlists[list].tracks.len();
         let order = self.views.get(&list).map(|view| view.order.as_slice());
         if let Some(index) = playlist_entry(len, self.library.shuffle, order)
             && let Some(id) = self.library.track_id((list, index))
         {
-            self.start(id, ctx);
+            self.add_candidate(request, id, track_open::Then::Start, "Could not play track");
         }
     }
 
     fn step(&mut self, offset: isize, ctx: &egui::Context) {
-        let failed = if offset > 0 {
-            match self.play_next_queued(ctx) {
-                Ok(()) => return,
-                Err(warning) => warning,
-            }
-        } else {
-            None
-        };
-        self.step_playlist(offset, ctx, failed);
+        if self.step_pending(offset, ctx) {
+            return;
+        }
+        let mut request =
+            track_open::Request::new(track_open::Exhausted::StopIfEnded).stepping(offset);
+        if offset > 0 {
+            self.queue_candidates(&mut request);
+        }
+        self.playlist_candidates(&mut request, offset);
+        self.request_open(request, ctx);
     }
 
-    fn step_playlist(&mut self, offset: isize, ctx: &egui::Context, mut failed: Option<String>) {
-        let Some(_) = self.order_list else {
-            if let Some(warning) = failed {
-                self.status = warning;
-            }
-            if self.playing.as_ref().is_some_and(|p| p.sink.empty()) {
-                self.stop();
-            }
+    /// Rows after (or before) the order cursor, in the order they are tried.
+    fn playlist_candidates(&self, request: &mut track_open::Request, offset: isize) {
+        if self.order_list.is_none() {
             return;
-        };
+        }
         // Manual Next (button, taskbar, media key) must honour Repeat::All just
         // like the automatic transition does.
         let mut candidate = gapless_ui::step_cursor(
@@ -2719,29 +2680,13 @@ impl Player {
             && let Some(&id) = self.order.get(cursor)
             && self.library.locate(id).is_some()
         {
-            match self.open(id, ctx, None) {
-                Ok(()) => {
-                    self.cursor = cursor;
-                    self.refresh_gapless();
-                    self.status = failed.unwrap_or_default();
-                    self.save_playback(Duration::ZERO);
-                    self.sync_presence();
-                    return;
-                }
-                Err(error) => {
-                    self.status = format!("Skipped unreadable track: {error}");
-                    failed = Some(self.status.clone());
-                }
-            }
+            self.add_candidate(
+                request,
+                id,
+                track_open::Then::Cursor(cursor),
+                "Skipped unreadable track",
+            );
             candidate = cursor.checked_add_signed(offset);
-        }
-        if self.playing.as_ref().is_some_and(|p| p.sink.empty()) {
-            if let Some(warning) = failed {
-                self.status = warning;
-            }
-            self.stop();
-        } else if let Some(warning) = failed {
-            self.status = warning;
         }
     }
 
@@ -2760,15 +2705,14 @@ impl Player {
         if let Some(anchor) = self.order_id()
             && self.playing.as_ref().is_some_and(|p| p.id != anchor)
         {
-            match self.open(anchor, ctx, None) {
-                Ok(()) => {
-                    self.status.clear();
-                    self.save_playback(Duration::ZERO);
-                    self.sync_presence();
-                    self.refresh_gapless();
-                }
-                Err(error) => self.status = format!("Could not play previous track: {error}"),
-            }
+            let mut request = track_open::Request::new(track_open::Exhausted::Report);
+            self.add_candidate(
+                &mut request,
+                anchor,
+                track_open::Then::Previous,
+                "Could not play previous track",
+            );
+            self.request_open(request, ctx);
         } else {
             self.step(-1, ctx);
         }
@@ -2801,19 +2745,19 @@ impl Player {
             playing.sink.play();
             self.record_play();
             self.sync_presence();
+        } else if self.opening() {
+            self.play_when_opened();
         } else {
-            let warning = match self.play_next_queued(ctx) {
-                Ok(()) => return,
-                Err(warning) => warning,
-            };
-            self.start_playlist(self.library.selected, ctx);
-            if let Some(warning) = warning {
-                self.status = warning;
-            }
+            let mut request = track_open::Request::new(track_open::Exhausted::Report);
+            self.queue_candidates(&mut request);
+            self.playlist_start_candidate(&mut request, self.library.selected);
+            self.request_open(request, ctx);
         }
     }
 
     fn stop(&mut self) {
+        self.clear_open_notice();
+        self.open_job = None;
         self.observe_lastfm();
         self.lastfm.track_changed();
         self.save_playback(Duration::ZERO);
@@ -2999,6 +2943,8 @@ impl eframe::App for Player {
         self.finish_playlist_io();
         self.finish_property_jobs();
         self.finish_tag_jobs(ctx);
+        self.finish_open_job(ctx);
+        self.announce_open(ctx);
         self.finish_media_job(ctx);
         self.finish_artwork(ctx);
         self.finish_lyrics();
