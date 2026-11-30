@@ -1,6 +1,6 @@
 # Rust Player
 
-<img width="1252" height="721" alt="ws6dzoqw" src="https://github.com/user-attachments/assets/6eec1fad-797c-4bd6-a325-2f3584797e84" />
+<img width="1120" height="680" alt="623c43vw" src="https://github.com/user-attachments/assets/43f957b6-8e99-4618-a87c-33db18a953e6" />
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
