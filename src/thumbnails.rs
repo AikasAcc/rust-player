@@ -89,10 +89,48 @@ pub(crate) fn thumbnail(path: &Path) -> Option<ColorImage> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
-        .decode()
-        .ok()?
-        .resize_to_fill(48, 48, image::imageops::FilterType::Triangle)
-        .to_rgba8();
+    let image = square_thumbnail(reader.decode().ok()?, 48);
     Some(ColorImage::from_rgba_unmultiplied([48, 48], image.as_raw()))
+}
+
+/// Shrinks the centered square of the cover with `imageops::thumbnail`, which
+/// averages pixel blocks. It reads the square through a view instead of
+/// copying it, and keeps the decoded RGB buffer (JPEG covers decode to RGB).
+/// For a 48 px row icon this looks the same as the former triangle-filter
+/// resize and is much cheaper on large covers (docs/BENCHMARK-REPORT.md).
+fn square_thumbnail(image: image::DynamicImage, edge: u32) -> image::RgbaImage {
+    use image::GenericImageView;
+    let side = image.width().min(image.height());
+    let x = (image.width() - side) / 2;
+    let y = (image.height() - side) / 2;
+    if image.color().has_alpha() {
+        let rgba = image.into_rgba8();
+        image::imageops::thumbnail(&*rgba.view(x, y, side, side), edge, edge)
+    } else {
+        let rgb = image.into_rgb8();
+        let small = image::imageops::thumbnail(&*rgb.view(x, y, side, side), edge, edge);
+        image::DynamicImage::ImageRgb8(small).into_rgba8()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_are_center_cropped_to_a_square_thumbnail() {
+        // Left third red, middle green, right third blue: a wide cover must
+        // keep the middle, as the previous resize-to-fill did.
+        let wide = image::RgbaImage::from_fn(300, 100, |x, _| match x / 100 {
+            0 => image::Rgba([255, 0, 0, 255]),
+            1 => image::Rgba([0, 255, 0, 255]),
+            _ => image::Rgba([0, 0, 255, 255]),
+        });
+        let thumb = square_thumbnail(image::DynamicImage::ImageRgba8(wide), 48);
+        assert_eq!(thumb.dimensions(), (48, 48));
+        assert_eq!(thumb.get_pixel(24, 24).0, [0, 255, 0, 255]);
+        let tall = image::RgbaImage::from_pixel(10, 400, image::Rgba([9, 9, 9, 255]));
+        let thumb = square_thumbnail(image::DynamicImage::ImageRgba8(tall), 48);
+        assert_eq!(thumb.dimensions(), (48, 48));
+    }
 }

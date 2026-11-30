@@ -200,11 +200,26 @@ Per cover, in milliseconds (200 rounds each, `2026-11-30`):
 | 3000 × 3000 | 0.15 | 55.8 | 25.0 |
 
 Interpretation: reading the bytes is cheap and independent of size. The 48 px
-thumbnail costs about twice a full decode, because it decodes the whole image and
-then resamples it with a triangle filter. With large embedded covers a scrolling
-playlist therefore fills its thumbnails slowly (one worker, about 18 covers per
-second at 3000 px). The UI thread is not blocked. A cheaper resize is the obvious
-next step and is measured separately once implemented.
+thumbnail cost about twice a full decode, because it decoded the whole image and
+then resampled it with a triangle filter. With large covers a scrolling playlist
+therefore filled its thumbnails slowly (one worker, about 18 covers per second at
+3000 px). The UI thread was not blocked.
+
+**After the change** the thumbnail is taken from a view of the centered square with
+`imageops::thumbnail` (block averaging, no copy of the cropped image). Same machine,
+`artwork_scale` run directly after the change, per cover in milliseconds:
+
+| Cover | `thumbnail` before | `thumbnail` after | Speed-up | `full_decode` (same run) |
+|---:|---:|---:|---:|---:|
+| 600 × 600 | 2.2 | 1.3 | ~1.7× | 1.1 |
+| 1500 × 1500 | 10.6 | 6.0 | ~1.8× | 6.2 |
+| 3000 × 3000 | 55.8 | 23.4 | ~2.4× | 24.1 |
+
+A thumbnail now costs about as much as decoding the JPEG, so decoding is the
+remaining limit (about 43 covers per second at 3000 px). The crop is unchanged: wide
+or tall covers still show their middle square, covered by a unit test. The "after"
+rows are from a single `artwork_scale` run and are not in the published raw data of
+`2026-11-30_145450`.
 
 ## UI frame time (opt-in)
 
