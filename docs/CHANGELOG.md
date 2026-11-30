@@ -11,6 +11,36 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## v0.9.0
+
+**Starting and switching tracks**
+
+- **Fixed:** Rust Player starts much faster when you have a long listening history. Loading the listening statistics compared every song with every other song; with 1,371 songs that alone took about 0.75 s before the window could appear. In a local test the first frame now appears after about 0.23 s instead of about 1.07 s.
+- **Changed:** Opening a track happens in the background. The window no longer freezes while a file is opened, which matters most on slow drives and network shares. The previous track keeps playing until the next one is ready, and **Opening …** appears in the status line if that takes longer than a moment.
+- **Changed:** Pressing **Next** again while a track is still opening moves one track further instead of landing on the same track. Pressing **Play** while the last track is still being restored at startup starts it as soon as it is ready.
+- **Changed:** Skipping unreadable or missing files keeps the same order and messages as before.
+
+**Lyrics**
+
+- **Added:** Online lyrics search now asks **LRCLIB**, **NetEase Cloud Music** and **lyrics.ovh**, in that order. Time-synced lyrics are preferred; plain text is only used when no service has synced lyrics. The status line shows which service supplied them. Each service receives only the title and artist.
+- **Added:** **Settings → Integrations → Save lyrics found online next to the track** writes a `.lrc` (synced) or `.txt` file beside the audio file. It is **off by default** and never replaces an existing lyrics file.
+- **Changed:** The lyrics preview in the side panel uses a larger font, more line spacing and more of the panel height. The current timed line stands out from the others.
+- **Changed:** The **Expand** button is gone from the lyrics panel. Open the large lyrics view from **Tools → Large lyrics view**.
+- **Fixed:** When a lyrics service cannot be reached, the message says so in plain words instead of showing an operating-system error number. An error only appears when no service answered.
+
+**Windows and dialogs**
+
+- **Fixed:** Close buttons of dialogs that overlap the toolbar can be clicked. Before, Windows treated that area as the title bar and moved the whole player instead.
+- **Changed:** The album artwork window has a single close button in its title bar and never grows past the screen, so the button stays reachable. `Escape` still closes it.
+
+**Removed**
+
+- **Changed:** The two Last.fm love buttons are removed. They could not show whether a track was already loved. Scrobbling and Now Playing notifications are unchanged.
+
+**Still not included**
+
+- Digital captures at the DAC input and listening tests are user-side checks and have not been performed for this release.
+
 ## v0.8.1
 
 - The window opens sooner for libraries without smart playlists because startup skips a full scan of their source files.

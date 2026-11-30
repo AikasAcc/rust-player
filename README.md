@@ -91,7 +91,9 @@ Press the heart in the playback controls to add or remove the current track from
 
 ## Lyrics search
 
-Use **Search LRCLIB** for the current track, or enable **Find missing lyrics online** to search automatically when local lyrics are unavailable. Online search sends the track title and artist to [LRCLIB](https://lrclib.net/docs). A matching timed result scrolls during playback. **Save lyrics** writes a same-name `.lrc` or `.txt` file beside the track without overwriting an existing file.
+Use **Search** in the lyrics panel for the current track, or enable **Find missing lyrics online** to search automatically when local lyrics are unavailable. Online search sends only the track title and artist to [LRCLIB](https://lrclib.net/docs), then [NetEase Cloud Music](https://music.163.com/) and [lyrics.ovh](https://lyrics.ovh/), in that order. The first time-synced result wins; plain text is used only when no service has synced lyrics. The status line names the service. The NetEase interface is public but unofficial and can change without notice. A matching timed result scrolls during playback.
+
+**Save** writes a same-name `.lrc` (synced) or `.txt` file beside the track and replaces an earlier one. To save every online result automatically, enable **Settings → Integrations → Save lyrics found online next to the track**; it is off by default and never replaces an existing lyrics file. **Tools → Large lyrics view** shows the lyrics across the whole window.
 
 The local-first lyrics workflow takes inspiration from [OpenLyrics](https://github.com/jacquesh/foo_openlyrics).
 
@@ -142,7 +144,7 @@ Click or drag the progress bar to seek. Scroll over the **Volume** control to ad
 Rust Player stores playlists, playback position, explicit **Play next** entries in
 `queue.json`, listening activity, themes, fonts, plugin paths, and integration
 settings under `%LOCALAPPDATA%\Rust Player`. Audio files stay at their original
-paths. Apple Music artwork lookup, LRCLIB search, Discord sharing, and Last.fm
+paths. Apple Music artwork lookup, online lyrics search, Discord sharing, and Last.fm
 scrobbling are separate features you can enable in the interface.
 
 Rust Player keeps a metadata cache beside those settings. It stores tags and CUE track metadata, rebuilds itself if the cache becomes unreadable, and drops entries for tracks that are no longer in the library. Audio files are never moved or deleted by this process.

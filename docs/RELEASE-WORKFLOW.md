@@ -1,4 +1,4 @@
-﻿# Release workflow (Windows PC only)
+# Release workflow (Windows PC only)
 
 Scope: **Windows 10/11 x64 desktop builds only**. Android is not part of this
 workflow. The `android/` directory in this worktree stays untracked and is neither
@@ -22,6 +22,7 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 
 ## Current release state
 
+- Prepared, not published: **v0.9.0**, background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons.
 - Stable: **v0.8.1**, Windows x64 startup performance patch.
 - Previous stable: **v0.8.0**, tag `v0.8.0`.
 - Previous stable: **v0.7.0**, `prerelease = false`, tag `v0.7.0` at commit `d4617392db892be4dfd6e18c80c60120b2891e63`. It remains unchanged.
@@ -48,7 +49,7 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 ## Build the package locally
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version v0.8.1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version v0.9.0
 ```
 
 The script runs, in order:
@@ -108,8 +109,8 @@ artifact still requires the approval gates above.
 - Confirm the SHA-256 of the downloaded archive and of the updater asset:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.1-Windows-x64.zip
-Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.8.1-Windows-x64.exe
+Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.9.0-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.9.0-Windows-x64.exe
 ```
 
 - Work through the manual checklist in `docs/TESTING.md`. For audio changes, follow `docs/AUDIO-TESTING.md` and record the device, driver, source format, negotiated output format and underruns. Do not describe user-side hardware captures or listening checks as performed by the maintainer unless dated evidence exists.

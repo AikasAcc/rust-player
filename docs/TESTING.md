@@ -10,7 +10,7 @@ Run the [Windows build and playback regression checks](AUDIO-TESTING.md) on Wind
 - [ ] Try matching and mixed-format transitions with Gapless and verify that the new track's metadata appears at the expected time.
 - [ ] Use keyboard media keys, Windows media controls and the thumbnail buttons with Rust Player focused and minimized. Switch to another player and confirm that the active Windows media session gets the keys.
 - [ ] Apply and cancel theme edits. Drag in still and animated images, vary blur, opacity and fit, and restart. Check a missing image and verify that blur leaves the playlist text and controls sharp.
-- [ ] With separate test accounts or fixtures, check Discord artwork, Last.fm authentication and offline recovery, and LRCLIB lookup.
+- [ ] With separate test accounts or fixtures, check Discord artwork, Last.fm authentication and offline recovery, and online lyrics lookup. For lyrics, check that the status names the service and that automatic saving (off by default) keeps an existing `.lrc`; `cargo test --release --locked live_services -- --ignored --nocapture` queries the three services directly.
 - [ ] Trigger a short status message (for example by changing the audio device while paused) and confirm it fades out after a few seconds. Start an import and confirm its progress text stays visible until the import finishes.
 
 ## Exclusive playback
