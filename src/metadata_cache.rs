@@ -328,6 +328,17 @@ impl Indexer {
         let _ = self.0.send(Job::Paths(paths));
     }
 }
+/// One load–scan–save round as the indexer does it, for tests elsewhere.
+#[cfg(test)]
+pub fn scan_for_test(paths: &[PathBuf], file: &Path) -> Vec<TrackInfo> {
+    let (mut cache, _) = Cache::load(file).unwrap_or_default();
+    let (tracks, changed) = cache.scan(paths);
+    if changed {
+        assert!(save_json(&cache, file).is_ok());
+    }
+    tracks
+}
+
 #[cfg(test)]
 pub fn measure(paths: &[PathBuf], file: &Path) -> Vec<u128> {
     let mut results = Vec::new();

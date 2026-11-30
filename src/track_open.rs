@@ -504,6 +504,8 @@ impl Player {
             previous.sink.pause();
         }
         self.observe_lastfm();
+        // The file opened, so a "Missing" mark from an earlier scan is stale.
+        self.clear_missing(id);
         self.show_track(id, sink, ctx);
         if play && let Some(playing) = &self.playing {
             playing.sink.play();

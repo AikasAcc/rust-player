@@ -844,10 +844,16 @@ struct Dialogs {
     settings_page: Option<settings::Page>,
     activity_tab: ActivityTab,
     discord_settings: bool,
+    /// Missing tracks waiting for the listener to pick their file.
+    relink_choices: std::collections::VecDeque<relink::Ambiguous>,
 }
 
 struct Player {
     relink: Option<mpsc::Receiver<relink::ResultSet>>,
+    /// Background check whether files marked missing have come back.
+    missing_check: Option<mpsc::Receiver<Vec<TrackId>>>,
+    /// Window focus in the previous frame, to notice the user coming back.
+    window_focused: bool,
     gain_jobs: HashMap<PathBuf, mpsc::Receiver<Result<gain::Report, String>>>,
     media_job: Option<(u64, mpsc::Receiver<Media>)>,
     media_generation: u64,
@@ -1011,6 +1017,8 @@ impl Player {
         }
         let mut player = Self {
             relink: None,
+            missing_check: None,
+            window_focused: true,
             gain_jobs: HashMap::new(),
             media_job: None,
             media_generation: 0,
@@ -2966,6 +2974,8 @@ impl eframe::App for Player {
         self.finish_artwork(ctx);
         self.finish_lyrics();
         self.finish_relink(ctx);
+        self.recheck_missing_on_focus(ctx);
+        self.finish_missing_check();
         self.finish_indexes(ctx);
         self.finish_gain_jobs(ctx);
         self.finish_saves();

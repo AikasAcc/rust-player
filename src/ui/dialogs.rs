@@ -143,6 +143,7 @@ impl Player {
         self.tag_editor_dialog(ctx);
         self.track_properties_dialog(ctx);
         self.cover_viewer_dialog(ctx);
+        self.relink_choice_dialog(ctx);
         self.settings_dialog(ctx);
         self.audio_setup_dialog(ctx);
     }

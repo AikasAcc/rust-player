@@ -87,6 +87,8 @@ Right-click a playlist for **Pin**, **Rename**, **Copy**, **Delete**, and **Expo
 
 Right-click a track to remove it from the playlist. In **Date added** order, the same menu lets you move tracks up or down. These actions edit playlist entries and leave audio files on disk. The player restores your saved volume on startup.
 
+Moved files are marked as missing. Use **Find missing files…** above the track list and pick a folder to search; each missing track is matched by file name. When several files share that name, the old title, artist and album tags decide. If the tags still fit more than one file, a dialog shows the candidates with their tags and lets you choose one, skip the track, or skip all remaining ones. Nothing is guessed, and only playlist entries change; audio files stay where they are.
+
 Press the heart in the playback controls to add or remove the current track from **Favorites**. Every track row also has its own heart between the number and the title, so you can toggle favorites directly in any playlist. Use **Listening activity** to see your latest 1,000 play starts, most played songs, and most played artists. Play counts and history are stored locally. Pausing and resuming the same loaded track in the same session keeps its existing play count.
 
 ## Lyrics search
