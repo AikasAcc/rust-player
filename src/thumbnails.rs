@@ -79,7 +79,7 @@ impl Cache {
     }
 }
 
-fn thumbnail(path: &Path) -> Option<ColorImage> {
+pub(crate) fn thumbnail(path: &Path) -> Option<ColorImage> {
     let bytes = crate::library::Media::read(path).cover?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()

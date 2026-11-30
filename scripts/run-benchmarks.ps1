@@ -10,7 +10,8 @@ $benchmarks = @(
     'benchmarks::library_search_scale',
     'benchmarks::tag_scan',
     'benchmarks::library_save_scale',
-    'benchmarks::media_read_scale'
+    'benchmarks::media_read_scale',
+    'benchmarks::artwork_scale'
 )
 
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1

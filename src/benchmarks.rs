@@ -220,31 +220,124 @@ fn library_save_scale() {
     run.finish(&rows);
 }
 
+/// NTFS allows at most 1,023 hard links per file, so every block of this many
+/// test files links to its own copy of the seed WAV.
+const LINKS_PER_SEED: usize = 1000;
+
+/// `n` small PCM WAV files in a fresh directory, created as hard links so a
+/// 100,000-file library needs only about 100 real files on disk.
+fn wav_library(n: usize) -> (tempfile::TempDir, Vec<PathBuf>) {
+    let dir = tempfile::tempdir().unwrap();
+    let template = dir.path().join("template.wav");
+    crate::audio::setup::tone(&template, 48000).unwrap();
+    let mut seed = PathBuf::new();
+    let paths = (0..n)
+        .map(|i| {
+            if i % LINKS_PER_SEED == 0 {
+                seed = dir.path().join(format!("seed-{}.wav", i / LINKS_PER_SEED));
+                std::fs::copy(&template, &seed).unwrap();
+            }
+            let folder = dir.path().join(format!("album-{}", i / 12));
+            if i % 12 == 0 {
+                std::fs::create_dir_all(&folder).unwrap();
+            }
+            let path = folder.join(format!("{i}.wav"));
+            std::fs::hard_link(&seed, &path).unwrap();
+            path
+        })
+        .collect();
+    (dir, paths)
+}
+
+/// Metadata scan of 1k–100k files: one cold pass (empty cache) and three
+/// incremental passes that reuse the cache because size and time match.
 #[test]
-#[ignore = "Creates 1000 temporary PCM WAV files"]
+#[ignore = "Creates up to 100,000 temporary PCM WAV links"]
 fn tag_scan() {
     let run = BenchRun::new("tag_scan");
-    let dir = tempfile::tempdir().unwrap();
-    let seed = dir.path().join("seed.wav");
-    crate::audio::setup::tone(&seed, 48000).unwrap();
-    let paths: Vec<_> = (0..1000)
-        .map(|i| {
-            let p = dir.path().join(format!("{i}.wav"));
-            std::fs::hard_link(&seed, &p).unwrap();
-            p
-        })
-        .collect();
-    let micros = crate::metadata_cache::measure(&paths, &dir.path().join("cache.json"));
-    let rows: Vec<_> = micros
-        .into_iter()
-        .map(|micros| Row {
-            scenario: "tag_scan",
-            size: 1000,
-            micros,
-        })
-        .collect();
-    for row in &rows {
-        println!("{},{},{}", row.scenario, row.size, row.micros);
+    let mut rows = Vec::new();
+    for n in [1000, 10000, 50000, 100000] {
+        let (dir, paths) = wav_library(n);
+        let passes = crate::metadata_cache::measure(&paths, &dir.path().join("cache.json"));
+        for (pass, micros) in passes.into_iter().enumerate() {
+            let scenario = if pass == 0 {
+                "tag_scan_cold"
+            } else {
+                "tag_scan_incremental"
+            };
+            record(&mut rows, scenario, n, micros);
+        }
+    }
+    run.finish(&rows);
+}
+
+/// A gradient cover as JPEG bytes, `edge` pixels square.
+fn cover_jpeg(edge: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(edge, edge, |x, y| {
+        image::Rgb([(x * 255 / edge) as u8, (y * 255 / edge) as u8, 128])
+    });
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    bytes
+}
+
+/// Artwork cost per track for typical cover sizes: reading the cover bytes
+/// (tags plus a `cover.jpg` sidecar), the 48 px playlist thumbnail (read,
+/// decode, resize) and a full decode as used for the Now Playing panel.
+#[test]
+#[ignore = "Run individually with --ignored --nocapture --test-threads=1"]
+fn artwork_scale() {
+    const ROUNDS: usize = 200;
+    let run = BenchRun::new("artwork");
+    let mut rows = Vec::new();
+    for (edge, read, thumb, decode) in [
+        (
+            600,
+            "cover_read_600px",
+            "thumbnail_600px",
+            "full_decode_600px",
+        ),
+        (
+            1500,
+            "cover_read_1500px",
+            "thumbnail_1500px",
+            "full_decode_1500px",
+        ),
+        (
+            3000,
+            "cover_read_3000px",
+            "thumbnail_3000px",
+            "full_decode_3000px",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("track.wav");
+        crate::audio::setup::tone(&track, 48000).unwrap();
+        let jpeg = cover_jpeg(edge);
+        std::fs::write(dir.path().join("cover.jpg"), &jpeg).unwrap();
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            assert!(black_box(Media::read(&track)).cover.is_some());
+        }
+        record(&mut rows, read, ROUNDS, started.elapsed().as_micros());
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            assert!(black_box(thumbnails::thumbnail(&track)).is_some());
+        }
+        record(&mut rows, thumb, ROUNDS, started.elapsed().as_micros());
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            black_box(image::load_from_memory(&jpeg).unwrap().to_rgba8());
+        }
+        record(&mut rows, decode, ROUNDS, started.elapsed().as_micros());
     }
     run.finish(&rows);
 }
