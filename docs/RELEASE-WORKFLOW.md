@@ -22,7 +22,7 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 
 ## Current release state
 
-- Stable: **v0.9.0**, `prerelease = false`, tag `v0.9.0` at commit `b6ae3a7`: background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons. All six asset digests were checked against the local package after upload.
+- Stable: **v0.9.0**, `prerelease = false`, tag `v0.9.0` at commit `b6ae3a7`: background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons. Its four assets (ZIP, EXE and their `.sha256` files) were checked against the local package after upload; the separately attached `CHANGELOG.md` and `RELEASE-NOTES-NEXT.md` were removed afterwards because both are inside the ZIP.
 - Previous stable: **v0.8.1**, Windows x64 startup performance patch.
 - Previous stable: **v0.8.0**, tag `v0.8.0`.
 - Previous stable: **v0.7.0**, `prerelease = false`, tag `v0.7.0` at commit `d4617392db892be4dfd6e18c80c60120b2891e63`. It remains unchanged.
@@ -114,7 +114,7 @@ Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.9.0-Windows-x64.exe
 ```
 
 - Work through the manual checklist in `docs/TESTING.md`. For audio changes, follow `docs/AUDIO-TESTING.md` and record the device, driver, source format, negotiated output format and underruns. Do not describe user-side hardware captures or listening checks as performed by the maintainer unless dated evidence exists.
-- Check that the release body matches `docs/CHANGELOG.md` and that the notes asset matches `docs/RELEASE-NOTES-NEXT.md`.
+- Check that the release body matches `docs/CHANGELOG.md`.
 
 ## Publish (only after approval)
 
@@ -123,10 +123,12 @@ Get-FileHash -Algorithm SHA256 -Path Rust-Player-v0.9.0-Windows-x64.exe
 3. Create the GitHub release at
    `https://github.com/AikasAcc/rust-player/releases/new` with the new tag, the
    changelog text as body, and `prerelease = true` for `rc` versions.
-4. Upload six assets: the ZIP, its `.sha256` file, the versioned updater EXE,
-   its `.sha256` file, `CHANGELOG.md` and `RELEASE-NOTES-NEXT.md`. The EXE asset
-   name must match `Rust-Player-v<version>-Windows-x64.exe` exactly, otherwise
-   in-app updates will not find it.
+4. Upload four assets: the ZIP, its `.sha256` file, the versioned updater EXE
+   and its `.sha256` file. The EXE asset name must match
+   `Rust-Player-v<version>-Windows-x64.exe` exactly, otherwise in-app updates
+   will not find it. `CHANGELOG.md` and `RELEASE-NOTES-NEXT.md` are not
+   uploaded separately: both are inside the ZIP and the changelog is the
+   release body.
 5. Verify the published asset digests against `Get-FileHash` on the local files.
    In particular, check GitHub's `sha256:` digest for the EXE asset; that is the
    value `src/update.rs` requires.
