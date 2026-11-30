@@ -44,6 +44,9 @@ function Invoke-Cargo {
     $process = Start-Process -FilePath 'cargo' -ArgumentList $Arguments `
         -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err `
         -WindowStyle Hidden -PassThru
+    # Windows PowerShell 5.1 reports no ExitCode unless the handle was opened
+    # while the process was running. Without this every step looks failed.
+    $null = $process.Handle
     # Cargo waits for its build steps. Descendant Visual Studio services can outlive it.
     $process.WaitForExit()
     $stdout = if (Test-Path -LiteralPath $out) { [string] (Get-Content -Raw -LiteralPath $out) } else { '' }
