@@ -3,13 +3,16 @@ use eframe::egui;
 
 /// Ready-made group-header formats in Settings → Columns.
 const GROUP_PRESETS: &[(&str, &str)] = &[
-    ("Album artist · album", "%album artist%[ · %album%]"),
+    (
+        "Album artist · album",
+        "$if2(%album artist%,'Unknown artist')[ · %album%]",
+    ),
     (
         "Album artist · year · album",
-        "%album artist%[ · %date%][ · %album%]",
+        "$if2(%album artist%,'Unknown artist')[ · %date%][ · %album%]",
     ),
-    ("Genre", "%genre%"),
-    ("Year", "%date%"),
+    ("Genre", "$if2(%genre%,'No genre')"),
+    ("Year", "$if2(%date%,'No year')"),
     ("Folder", "%directory%"),
 ];
 
@@ -316,7 +319,9 @@ impl Player {
         ui.add_space(6.0);
         ui.strong("Extra columns");
         ui.weak(
-            "Shown between title and time, left to right. In a narrow window the              leftmost ones hide first. Click a column header to sort by it; drag              its left edge to resize it.",
+            "Shown between title and time, left to right. In a narrow window the leftmost \
+             ones hide first. Click a column header to sort by it; drag its left edge \
+             to resize it.",
         );
         let mut action = None;
         let count = self.library.columns.len();

@@ -646,9 +646,24 @@ fn column_header(
                 String::new(),
                 true,
                 "disc and track number",
+                "#".to_owned(),
             ),
-            (layout.title, Sort::Title, String::new(), false, "title"),
-            (layout.time, Sort::Duration, String::new(), true, "duration"),
+            (
+                layout.title,
+                Sort::Title,
+                String::new(),
+                false,
+                "title",
+                String::new(),
+            ),
+            (
+                layout.time,
+                Sort::Duration,
+                String::new(),
+                true,
+                "duration",
+                "Time".to_owned(),
+            ),
         ];
         for &(index, start, end) in &layout.extras {
             let column = &columns[index];
@@ -658,11 +673,12 @@ fn column_header(
                 column.format.clone(),
                 column.align_right,
                 "this column",
+                column.name.clone(),
             ));
         }
         let id = egui::Id::new("playlist-header").with(list);
         let arrow_color = ui.visuals().weak_text_color();
-        for (range, sort, format, right, what) in cells {
+        for (range, sort, format, right, what, label) in cells {
             let cell = egui::Rect::from_x_y_ranges(range.0..=range.1, rect.y_range());
             if !cell.is_positive() {
                 continue;
@@ -679,8 +695,19 @@ fn column_header(
                 .on_hover_text(format!("Sort by {what}; click again to reverse"));
             if sorted {
                 let arrow = if playlist.descending { "▼" } else { "▲" };
+                // Right-aligned labels get the arrow just before their text,
+                // so it never reads as part of the column to the left.
                 let (x, align) = if right {
-                    (cell.left() + 4.0, egui::Align2::LEFT_CENTER)
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(label, font, arrow_color)
+                        .size()
+                        .x;
+                    (
+                        (cell.right() - 7.0 - width - 4.0).max(cell.left() + 2.0),
+                        egui::Align2::RIGHT_CENTER,
+                    )
                 } else {
                     (cell.right() - 4.0, egui::Align2::RIGHT_CENTER)
                 };
