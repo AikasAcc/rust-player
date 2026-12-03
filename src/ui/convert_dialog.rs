@@ -67,6 +67,8 @@ struct Progress {
     destination: Option<PathBuf>,
     started: Instant,
     done: bool,
+    /// Time the whole run took, fixed when it ends.
+    took: Option<std::time::Duration>,
 }
 
 struct Row {
@@ -182,6 +184,7 @@ impl Player {
                     }
                     Event::Done => {
                         progress.done = true;
+                        progress.took = Some(progress.started.elapsed());
                         let converted = progress
                             .rows
                             .iter()
@@ -499,6 +502,7 @@ impl Player {
             destination: dialog.destination.clone(),
             started: Instant::now(),
             done: false,
+            took: None,
         });
         self.save();
     }
@@ -597,14 +601,32 @@ fn progress_view(
         })
         .sum();
     let fraction = partial / total as f32;
-    let seconds = progress.started.elapsed().as_secs();
+    let seconds = progress
+        .took
+        .unwrap_or_else(|| progress.started.elapsed())
+        .as_secs();
     let text = if progress.done {
-        format!(
-            "{finished} of {} · {}:{:02}",
-            progress.rows.len(),
-            seconds / 60,
-            seconds % 60
-        )
+        let count = |wanted: fn(&RowState) -> bool| {
+            progress
+                .rows
+                .iter()
+                .filter(|row| wanted(&row.state))
+                .count()
+        };
+        let converted = count(|state| matches!(state, RowState::Done));
+        let cancelled = count(|state| {
+            matches!(state, RowState::Waiting)
+                || matches!(state, RowState::Failed(error) if error == convert::CANCELLED)
+        });
+        let failed = progress.rows.len() - converted - cancelled;
+        let mut text = format!("{converted} of {} converted", progress.rows.len());
+        if failed > 0 {
+            text.push_str(&format!(" · {failed} failed"));
+        }
+        if cancelled > 0 {
+            text.push_str(&format!(" · {cancelled} cancelled"));
+        }
+        format!("{text} · {}:{:02}", seconds / 60, seconds % 60)
     } else {
         format!(
             "{finished} of {} · {} · {}:{:02}",

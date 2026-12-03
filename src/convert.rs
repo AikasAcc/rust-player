@@ -1017,6 +1017,46 @@ mod tests {
     }
 
     #[test]
+    fn converts_several_files_in_parallel() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut jobs = Vec::new();
+        for index in 0..5 {
+            let source = directory.path().join(format!("tone{index}.wav"));
+            crate::audio::setup::tone(&source, 44_100).unwrap();
+            let target = directory
+                .path()
+                .join("out")
+                .join(format!("copy{index}.wav"));
+            jobs.push((index, source, None, target));
+        }
+        let targets: Vec<PathBuf> = jobs.iter().map(|job| job.3.clone()).collect();
+        let run = start(
+            Batch {
+                jobs,
+                encoder: Encoder::Builtin,
+                preset: preset("wav"),
+                replay_gain: ReplayGain::Keep,
+                workers: 3,
+            },
+            || {},
+        );
+        let mut finished = Vec::new();
+        for event in run.events.iter() {
+            match event {
+                Event::Finished(index, result) => {
+                    assert_eq!(result, Ok(()));
+                    finished.push(index);
+                }
+                Event::Done => break,
+                _ => {}
+            }
+        }
+        finished.sort_unstable();
+        assert_eq!(finished, [0, 1, 2, 3, 4]);
+        assert!(targets.iter().all(|target| Source::open(target).is_ok()));
+    }
+
+    #[test]
     fn cancelling_removes_the_unfinished_file() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("tone.wav");
