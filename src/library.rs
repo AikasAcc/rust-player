@@ -589,6 +589,11 @@ pub struct Library {
     pub spectrum: bool,
     /// Draw the track's waveform in the seekbar. Off by default.
     pub waveform_seekbar: bool,
+    /// Seconds two tracks overlap on an automatic change; 0 is off. Tracks
+    /// of the same album always follow each other gaplessly.
+    pub crossfade_seconds: u8,
+    /// Where the sidebar, the queue panel and the controls sit.
+    pub layout: crate::layout::Layout,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -643,6 +648,8 @@ impl Default for Library {
             converter: Default::default(),
             spectrum: false,
             waveform_seekbar: false,
+            crossfade_seconds: 0,
+            layout: Default::default(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

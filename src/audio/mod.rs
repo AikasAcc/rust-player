@@ -782,10 +782,25 @@ fn pump<B: Backend>(
                 }
             }
         }
+        // Samples at the end of this track held back to mix into the next
+        // one. Only for converted (float) output; bit-perfect output stays
+        // untouched.
+        let fade = match (&prepared, &handoff, &converter) {
+            (Some((next, _)), None, Some(_)) => next.crossfade.map_or(0, |fade| {
+                (fade.as_secs_f64() * f64::from(output.rate)) as usize * channels
+            }),
+            _ => 0,
+        };
         let slots = producer.slots() / channels * channels;
-        if cursor == pending.len() && slots != 0 && !finished_decode {
-            pending.clear();
-            cursor = 0;
+        if pending.len() - cursor <= fade && slots != 0 && !finished_decode {
+            if cursor == pending.len() {
+                pending.clear();
+                cursor = 0;
+            } else if cursor >= 1 << 16 {
+                // Keep the held-back tail; drop what was already written.
+                pending.drain(..cursor);
+                cursor = 0;
+            }
             if let Some(SampleKind::Integer(bits)) = output.direct {
                 if let Some(samples) =
                     gapless::next_packet::<i32>(&mut source, &mut integer_samples, report)
@@ -814,18 +829,19 @@ fn pump<B: Backend>(
                 }
             } else {
                 if let Some(converter) = &mut converter
-                    && (prepared.is_none() || handoff.is_some())
+                    && (prepared.is_none() || handoff.is_some() || fade != 0)
                 {
                     converted.clear();
                     converter.finish(&mut converted)?;
                     effects.process(&mut converted);
                     pending.extend(converted.iter().map(|sample| sample.to_bits()));
-                    flushed_resampler = source.info.rate != output.rate;
+                    // A crossfade starts the next track on its own converter.
+                    flushed_resampler = fade == 0 && source.info.rate != output.rate;
                 }
                 finished_decode = true;
             }
         }
-        let count = slots.min(pending.len() - cursor);
+        let count = slots.min((pending.len() - cursor).saturating_sub(fade));
         if count != 0
             && let Ok(chunk) = producer.write_chunk_uninit(count)
         {
@@ -843,6 +859,59 @@ fn pump<B: Backend>(
             }
             cursor += count;
             submitted += (count / channels) as u64;
+        }
+        if finished_decode
+            && fade != 0
+            && !state.drained.load(Acquire)
+            && let Some((next, mut ready)) = prepared.take()
+        {
+            // Decode as much of the next track as the held-back tail lasts,
+            // through its own converter, and mix the two.
+            let tail: Vec<f32> = pending[cursor..]
+                .iter()
+                .map(|&bits| f32::from_bits(bits))
+                .collect();
+            let mut incoming = new_converter(&ready.info)?;
+            let mut head = Vec::with_capacity(tail.len());
+            let mut head_ended = false;
+            while head.len() < tail.len() {
+                converted.clear();
+                let Some(converter) = &mut incoming else {
+                    break;
+                };
+                match gapless::next_packet::<f32>(&mut ready, &mut float_samples, report) {
+                    Some(samples) => {
+                        converter.set_gain(ready.info.gain.unwrap_or(1.0));
+                        converter.push(&samples, &mut converted)?;
+                    }
+                    None => {
+                        converter.finish(&mut converted)?;
+                        head_ended = true;
+                    }
+                }
+                effects.process(&mut converted);
+                head.extend_from_slice(&converted);
+                if head_ended {
+                    break;
+                }
+            }
+            pending = gapless::crossfade(&tail, &head, channels)
+                .into_iter()
+                .map(f32::to_bits)
+                .collect();
+            cursor = 0;
+            converter = incoming;
+            let previous = std::mem::replace(&mut source, ready);
+            // The next track starts where the fade starts.
+            handoff = Some(gapless::Handoff {
+                next,
+                previous,
+                boundary: submitted,
+            });
+            finished_decode = head_ended;
+            flushed_resampler = false;
+            state.eof.store(false, Release);
+            continue;
         }
         if finished_decode && cursor == pending.len() {
             if handoff.is_none()
@@ -980,6 +1049,7 @@ mod queue_tests {
             path: path.into(),
             target: NextTarget::Playlist(generation as usize),
             generation,
+            crossfade: None,
         }
     }
 

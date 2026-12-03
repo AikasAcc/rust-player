@@ -3,7 +3,7 @@ impl Player {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) -> Option<Sort> {
         let mut requested_sort = None;
         let mut play = None;
-        egui::SidePanel::left("playlists")
+        egui::SidePanel::new(self.library.layout.sidebar.egui(), "playlists")
             .default_width(147.0)
             .min_width(125.0)
             .frame(desk_surface(&ctx.style().visuals))

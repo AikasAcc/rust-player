@@ -1,9 +1,12 @@
 use crate::*;
 impl Player {
     pub(crate) fn inspector(&mut self, ctx: &egui::Context) {
+        let Some(side) = self.library.layout.inspector.side() else {
+            return;
+        };
         let mut cover_open = None;
         let mut lyric_seek = None;
-        egui::SidePanel::right("now_playing")
+        egui::SidePanel::new(side.egui(), "now_playing")
             .default_width(235.0)
             .min_width(185.0)
             .frame(desk_surface(&ctx.style().visuals))

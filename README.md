@@ -87,7 +87,9 @@ To convert, select tracks and right-click → **Convert…**: choose FLAC, MP3, 
 
 To fix tags, right-click → **Edit tags…** (separate several artists or genres with `;`) or **Tags from MusicBrainz…**, which finds the album online, shows the new tags for every file and only writes after you confirm. **Cover → Embed image…** and **Cover → Save embedded cover to folder** add or export front covers.
 
-**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time.
+**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus.
+
+**Settings → Playback → Crossfade** overlaps tracks by up to 10 seconds when one ends and the next starts on its own. Tracks of the same album are never faded into each other.
 
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
@@ -167,7 +169,9 @@ Click or drag the progress bar to seek. Scroll over the **Volume** control to ad
 Rust Player stores playlists, playback position, explicit **Play next** entries in
 `queue.json`, listening activity, themes, fonts, plugin paths, and integration
 settings under `%LOCALAPPDATA%\Rust Player`. Audio files stay at their original
-paths. Apple Music artwork lookup, online lyrics search, Discord sharing, and Last.fm
+paths. To keep everything next to the program instead, for example on a USB
+stick, put an empty `portable.txt` beside `rust-player.exe`; the data then goes
+into a `data` folder there. Apple Music artwork lookup, online lyrics search, Discord sharing, and Last.fm
 scrobbling are separate features you can enable in the interface.
 
 Rust Player keeps a metadata cache beside those settings. It stores tags and CUE track metadata, rebuilds itself if the cache becomes unreadable, and drops entries for tracks that are no longer in the library. Audio files are never moved or deleted by this process.

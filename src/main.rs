@@ -19,12 +19,14 @@ mod gain;
 mod gapless_ui;
 mod hotkeys;
 mod lastfm;
+mod layout;
 mod library;
 mod listening;
 mod lyrics;
 mod media_keys;
 mod metadata_cache;
 mod musicbrainz;
+mod paths;
 mod play_queue;
 mod playlist_io;
 mod plugins;
@@ -988,13 +990,10 @@ fn invalidate_favorites_cache(
 
 impl Player {
     fn new(ctx: &egui::Context) -> Self {
-        let library_path = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Rust Player")
-            .join("library.json");
+        let data = paths::data_dir();
+        let library_path = data.folder.join("library.json");
         let (library, library_needs_backup, mut status) = match Library::load(&library_path) {
-            Ok(library) => (library, false, String::new()),
+            Ok(library) => (library, false, data.problem.clone().unwrap_or_default()),
             Err(error) => (
                 Library::default(),
                 true,
@@ -3144,7 +3143,11 @@ impl eframe::App for Player {
 
         self.header(ctx);
 
-        egui::TopBottomPanel::bottom("transport")
+        let controls = match self.library.layout.controls {
+            layout::Edge::Top => egui::TopBottomPanel::top("transport"),
+            layout::Edge::Bottom => egui::TopBottomPanel::bottom("transport"),
+        };
+        controls
             .frame(desk_surface(&ctx.style().visuals))
             .show(ctx, |ui| {
                 self.transport(ui, ctx);

@@ -230,6 +230,7 @@ fn check_continuous_output(output_rate: u32) -> Result<(), Box<dyn std::error::E
         path: temp.path().join("second.wav"),
         target: super::NextTarget::Playlist(1),
         generation: 0,
+        crossfade: None,
     };
     let state = Arc::new(RenderState::new(Duration::ZERO, 1.0, false));
     *state.next.lock().map_err(|_| "Could not set test queue")? = Some(next.clone());
@@ -520,4 +521,109 @@ fn spectrum_tap_returns_the_frames_just_before_the_play_position() {
     tap.write(0, &integer, 2, Some(decoder::SampleKind::Integer(24)), 64);
     tap.window(1, &mut window);
     assert_eq!(window, [0.0, 0.0, 0.0, 0.5]);
+}
+
+#[test]
+fn crossfade_overlaps_the_end_of_one_track_with_the_next() -> Result<(), Box<dyn std::error::Error>>
+{
+    use pcm::Encoding;
+    let temp = tempfile::tempdir()?;
+    let rate = 48_000_u32;
+    // Two constant "tracks" make every mixed sample predictable.
+    for (name, value) in [("first.wav", 16_384_i16), ("second.wav", -8_192)] {
+        let data: Vec<u8> = (0..24_000).flat_map(|_| value.to_le_bytes()).collect();
+        let mut file = fs::File::create(temp.path().join(name))?;
+        let length = data.len() as u32;
+        file.write_all(b"RIFF")?;
+        file.write_all(&(length + 36).to_le_bytes())?;
+        file.write_all(b"WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00")?;
+        file.write_all(&rate.to_le_bytes())?;
+        file.write_all(&(rate * 2).to_le_bytes())?;
+        file.write_all(b"\x02\x00\x10\x00data")?;
+        file.write_all(&length.to_le_bytes())?;
+        file.write_all(&data)?;
+    }
+    let fade_frames = 4_800_usize;
+    let next = Next {
+        path: temp.path().join("second.wav"),
+        target: super::NextTarget::Playlist(1),
+        generation: 0,
+        crossfade: Some(Duration::from_millis(100)),
+    };
+    let state = Arc::new(RenderState::new(Duration::ZERO, 1.0, false));
+    *state.next.lock().map_err(|_| "Could not set test queue")? = Some(next.clone());
+    state.next_epoch.store(1, Release);
+    let path = temp.path().join("mixed.pcm");
+    let backend = FileBackend {
+        encoding: Encoding::Float32,
+        path: path.clone(),
+        format: OutputFormat {
+            id: "file".into(),
+            device: "File".into(),
+            rate,
+            channels: 1,
+            sample: Encoding::Float32.label().into(),
+            buffer_frames: None,
+            dither: false,
+            mode: OutputMode::Shared,
+            direct: None,
+            software_gain: false,
+            transition_fades: false,
+            effects: Default::default(),
+        },
+    };
+    let transitions = std::cell::Cell::new(0);
+    pump(
+        backend,
+        Source::open(&temp.path().join("first.wav"))?,
+        Duration::ZERO,
+        &state,
+        &|event| {
+            if let Event::Transition(event) = event {
+                assert_eq!(event.next, next);
+                transitions.set(transitions.get() + 1);
+            }
+        },
+        || state.closed.store(true, Release),
+    )?;
+    assert_eq!(transitions.get(), 1);
+    // The next track starts where the fade starts.
+    let boundary = 24_000 - fade_frames;
+    assert_eq!(state.track_start.load(Relaxed), boundary as u64);
+    let samples: Vec<f32> = fs::read(path)?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect();
+    assert_eq!(samples.len(), 48_000 - fade_frames);
+    let near = |index: usize, expected: f32| {
+        assert!(
+            (samples[index] - expected).abs() < 2e-3,
+            "sample {index}: {} instead of {expected}",
+            samples[index]
+        );
+    };
+    near(0, 0.5);
+    near(boundary - 1, 0.5);
+    // Halfway through, both tracks play at cos(45°) = sin(45°).
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    near(boundary + fade_frames / 2, 0.5 * half - 0.25 * half);
+    near(boundary + fade_frames + 10, -0.25);
+    near(samples.len() - 1, -0.25);
+    Ok(())
+}
+
+#[test]
+fn crossfade_mix_keeps_channels_apart_and_appends_the_rest() {
+    // Stereo: left fades 1 → 0, right stays silent; the head is 2 frames longer.
+    let tail = [1.0, 0.0, 1.0, 0.0];
+    let head = [0.0, 1.0, 0.0, 1.0, 0.25, 0.5, 0.75, 1.0];
+    let mixed = gapless::crossfade(&tail, &head, 2);
+    assert_eq!(mixed.len(), head.len());
+    assert!(mixed[0] > mixed[2], "left channel fades out");
+    assert!(mixed[1] < mixed[3], "right channel fades in");
+    assert_eq!(&mixed[4..], &head[4..]);
+    // A head shorter than the tail fades into silence.
+    assert_eq!(gapless::crossfade(&tail, &[], 2).len(), tail.len());
 }

@@ -71,6 +71,12 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 - **Fixed:** Checking an unchanged library for changes (on start and after edits) takes about 0.9 s instead of about 4.8 s for 100,000 files.
 
 
+**Portable mode, crossfade and layout**
+
+- **Added:** Portable mode. Put an empty file named `portable.txt` next to `rust-player.exe` and playlists, settings, caches and logs are kept in a `data` folder beside it instead of `%LOCALAPPDATA%\Rust Player`. If that folder cannot be written (for example under Program Files), the player says so and keeps using the usual place. **Settings → About** shows when portable mode is on and opens the settings folder.
+- **Added:** **Settings → Playback → Crossfade** overlaps the end of a track with the start of the next one for up to 10 seconds when the track changes on its own. Tracks of the same album still follow each other gaplessly, so live albums and mixes are not faded. Off by default; bit-perfect (Exclusive, unconverted) output is never faded.
+- **Added:** **Settings → Appearance → Layout** places the playlists on the left or right, the queue and track panel on the left, right or hidden, and the playback controls at the top or bottom, with the presets Classic, Mirrored and Focus. The default stays as before.
+
 **Starting and switching tracks**
 
 - **Fixed:** Rust Player starts much faster when you have a long listening history. Loading the listening statistics compared every song with every other song; with 1,371 songs that alone took about 0.75 s before the window could appear. In a local test the first frame now appears after about 0.23 s instead of about 1.07 s.

@@ -8,11 +8,7 @@ use std::{
 };
 
 fn logs() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Rust Player")
-        .join("logs")
+    crate::paths::data_dir().folder.join("logs")
 }
 
 pub fn install() {
@@ -78,7 +74,24 @@ fn append_to(folder: &std::path::Path, tag: &str, message: &str) {
 
 impl Player {
     pub(super) fn diagnostic_settings(&mut self, ui: &mut egui::Ui) {
+        let data = crate::paths::data_dir();
+        ui.weak(if data.portable {
+            "Portable mode: playlists and settings are kept in the data folder next to Rust Player."
+        } else {
+            "Add an empty portable.txt next to Rust Player to keep playlists and settings beside it."
+        });
         ui.horizontal_wrapped(|ui| {
+            if ui.button("Open settings folder").clicked() {
+                let result = fs::create_dir_all(&data.folder).and_then(|()| {
+                    std::process::Command::new("explorer.exe")
+                        .arg(&data.folder)
+                        .spawn()
+                        .map(|_| ())
+                });
+                if let Err(error) = result {
+                    self.status = format!("Could not open the settings folder: {error}");
+                }
+            }
             if ui.button("Open log folder").clicked() {
                 let folder = logs();
                 let result = fs::create_dir_all(&folder).and_then(|()| {

@@ -1,5 +1,5 @@
 use crate::{
-    Player, SavedTrack,
+    Player, SavedTrack, TrackId,
     audio::{Next, NextTarget},
     track_open,
 };
@@ -52,7 +52,8 @@ impl Player {
             return;
         };
         let next = (|| {
-            if !self.library.gapless {
+            let crossfade = self.library.crossfade_seconds;
+            if !self.library.gapless && crossfade == 0 {
                 return None;
             }
             let (target, id) = if let Some((entry, queued)) = self.play_queue.next() {
@@ -70,13 +71,38 @@ impl Player {
                 (NextTarget::Playlist(cursor), *self.order.get(cursor)?)
             };
             let path = self.library.track_path(id)?.to_path_buf();
+            let same_album = self.continues_album(playing.id, id);
+            let crossfade =
+                (crossfade > 0 && !same_album).then(|| Duration::from_secs(u64::from(crossfade)));
+            if !self.library.gapless && crossfade.is_none() {
+                // Without gapless playback the next track starts on its own.
+                return None;
+            }
             Some(Next {
                 path,
                 target,
                 generation: self.gapless_generation,
+                crossfade,
             })
         })();
         playing.sink.queue_next(next);
+    }
+
+    /// True when `next` is from the same album as `current`, or when either
+    /// is not indexed yet. Such changes are never crossfaded, so live albums
+    /// and DJ mixes keep playing without a gap or overlap.
+    fn continues_album(&self, current: TrackId, next: TrackId) -> bool {
+        let info = |id| {
+            let (list, index) = self.library.locate(id)?;
+            self.views.get(&list)?.tracks.get(index)
+        };
+        let (Some(current), Some(next)) = (info(current), info(next)) else {
+            return true;
+        };
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        !current.album.trim().is_empty()
+            && same(&current.album, &next.album)
+            && same(&current.album_artist, &next.album_artist)
     }
 
     pub(super) fn apply_gapless_transition(&mut self, ctx: &egui::Context) {
@@ -204,7 +230,23 @@ impl Player {
                 ui.selectable_value(&mut self.library.repeat, Repeat::One, "One track");
                 ui.selectable_value(&mut self.library.repeat, Repeat::All, "Playlist");
             });
-        changed || old_repeat != self.library.repeat
+        let fade = ui
+            .add(
+                egui::Slider::new(&mut self.library.crossfade_seconds, 0..=10)
+                    .text("Crossfade")
+                    .custom_formatter(|seconds, _| {
+                        if seconds == 0.0 {
+                            "Off".into()
+                        } else {
+                            format!("{seconds} s")
+                        }
+                    }),
+            )
+            .on_hover_text(
+                "Overlaps the end of a track with the next one when it changes on its own.                  Tracks of the same album still follow each other without a gap.",
+            )
+            .changed();
+        changed || fade || old_repeat != self.library.repeat
     }
 }
 

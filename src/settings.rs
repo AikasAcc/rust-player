@@ -178,6 +178,7 @@ impl Player {
                             .changed();
                     }
                     Page::Appearance => {
+                        changed |= self.layout_settings(ui);
                         changed |= ui.checkbox(&mut self.library.track_artwork, "Show album covers beside track titles").changed();
                         changed |= ui
                             .checkbox(&mut self.library.spectrum, "Show a spectrum beside the volume")
@@ -249,6 +250,39 @@ impl Player {
         if changed {
             self.save();
         }
+    }
+
+    fn layout_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::layout::{Edge, PRESETS, Panel, Side};
+        let before = self.library.layout;
+        let layout = &mut self.library.layout;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Layout");
+            for (name, preset) in PRESETS {
+                if ui.selectable_label(*layout == preset, name).clicked() {
+                    *layout = preset;
+                }
+            }
+        });
+        egui::Grid::new("layout areas")
+            .num_columns(4)
+            .show(ui, |ui| {
+                ui.label("Playlists");
+                ui.radio_value(&mut layout.sidebar, Side::Left, "Left");
+                ui.radio_value(&mut layout.sidebar, Side::Right, "Right");
+                ui.end_row();
+                ui.label("Queue and track");
+                ui.radio_value(&mut layout.inspector, Panel::Left, "Left");
+                ui.radio_value(&mut layout.inspector, Panel::Right, "Right");
+                ui.radio_value(&mut layout.inspector, Panel::Hidden, "Hidden");
+                ui.end_row();
+                ui.label("Controls");
+                ui.radio_value(&mut layout.controls, Edge::Top, "Top");
+                ui.radio_value(&mut layout.controls, Edge::Bottom, "Bottom");
+                ui.end_row();
+            });
+        ui.separator();
+        before != self.library.layout
     }
 
     /// Title format for the title column and the custom playlist columns,
