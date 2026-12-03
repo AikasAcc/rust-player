@@ -9,7 +9,8 @@ use std::{
     time::SystemTime,
 };
 
-const CACHE_VERSION: u32 = 3;
+// 4: several artists and genres are read and joined with "; ".
+const CACHE_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CueStamp {

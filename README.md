@@ -85,6 +85,8 @@ To tidy files on disk, select tracks and right-click → **Rename / move files�
 
 To convert, select tracks and right-click → **Convert…**: choose FLAC, MP3, Opus, AAC or WAV, a destination and a file name pattern, then start. Tags and covers are copied; ReplayGain can be kept, left out or measured again. Rust Player uses `flac`, `lame`, `opusenc` or `ffmpeg` if they are installed (on PATH or set under **Settings → Converter**) and never downloads an encoder; WAV works without one. Several files convert in parallel and can be cancelled.
 
+To fix tags, right-click → **Edit tags…** (separate several artists or genres with `;`) or **Tags from MusicBrainz…**, which finds the album online, shows the new tags for every file and only writes after you confirm. **Cover → Embed image…** and **Cover → Save embedded cover to folder** add or export front covers.
+
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
 **Settings → Columns** adds your own columns between title and time, for example

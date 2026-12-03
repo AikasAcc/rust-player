@@ -51,6 +51,13 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 - **Added:** Tags and embedded covers are copied into the new files. ReplayGain tags can be copied, left out, or measured again on the converted file.
 - **Added:** Several files convert at once (**Settings → Converter → Files at once**), with a progress bar per file and **Cancel**. A cancelled or failed file leaves nothing half-written behind. Your source files are only read.
 
+**Tagging**
+
+- **Added:** Several artists or genres per track. Type them separated by `;` in **Edit tags** (for example `Daft Punk; Romanthony`); each one is written as its own tag value, the way foobar2000 and MusicBrainz Picard do it. Files that already carry several values show them joined with `;`, and the **Artist** and **Genre** filter chips list every name on its own.
+- **Added:** Right-click tracks → **Tags from MusicBrainz…** looks up the album on MusicBrainz, lists matching releases (year, country, format, track count) and shows a preview of title, artist and track number for each file before anything is written. It fills title, artists, album, album artist, track and disc numbers, date, MusicBrainz IDs and, optionally, the top genres and the front cover from the Cover Art Archive. Files are matched by track number, then by title. Rust Player asks MusicBrainz at most once per second and identifies itself only by program name, version and project page.
+- **Added:** Right-click → **Cover → Embed image…** puts a JPEG, PNG, GIF or BMP into the selected files as front cover, replacing the old one. **Cover → Save embedded cover to folder** writes it as `cover.jpg` (or `.png`) next to the music, once per folder; an existing file is never replaced.
+- **Changed:** The first start after updating reads the tags of your music once more, so that tracks with several artists or genres are listed correctly. An older Rust Player started afterwards rebuilds its own cache the same way.
+
 
 **Starting and switching tracks**
 

@@ -223,7 +223,7 @@ impl FacetKind {
                 .into_iter()
         };
         match self {
-            Self::Artist => one(&track.artist).collect(),
+            Self::Artist => track.artist.split(';').flat_map(one).collect(),
             Self::Album => one(&track.album).collect(),
             Self::Genre => track.genre.split([';', '/']).flat_map(one).collect(),
             Self::Year => track

@@ -236,18 +236,13 @@ impl TrackInfo {
                 if let Some(title) = tag.title().filter(|title| !title.trim().is_empty()) {
                     info.title = title.into_owned();
                 }
-                info.artist = tag.artist().unwrap_or_default().trim().to_owned();
+                info.artist = crate::tagging::joined(tag, ItemKey::TrackArtist);
                 info.album = tag.album().unwrap_or_default().trim().to_owned();
-                info.album_artist = tag
-                    .get_string(ItemKey::AlbumArtist)
-                    .unwrap_or(&info.artist)
-                    .trim()
-                    .to_owned();
-                info.genre = tag
-                    .get_string(ItemKey::Genre)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                info.album_artist = crate::tagging::joined(tag, ItemKey::AlbumArtist);
+                if info.album_artist.is_empty() {
+                    info.album_artist = info.artist.clone();
+                }
+                info.genre = crate::tagging::joined(tag, ItemKey::Genre);
                 info.year = tag.date().map(|date| date.year).filter(|&year| year > 0);
                 info.disc = tag.disk().filter(|&disc| disc > 0);
                 info.number = tag.track().filter(|&number| number > 0);

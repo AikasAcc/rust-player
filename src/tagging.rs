@@ -3,8 +3,135 @@ use std::path::Path;
 use lofty::{
     config::WriteOptions,
     file::{AudioFile, TaggedFileExt},
-    tag::{ItemKey, Tag},
+    picture::{Picture, PictureType},
+    tag::{ItemKey, ItemValue, Tag, TagItem},
 };
+
+/// Fields that can hold several values. Rust Player shows and edits them
+/// joined with `; ` and writes each value as its own tag item, which is
+/// how Vorbis comments, APE and ID3v2.4 store several artists or genres.
+pub const MULTI_VALUE: [ItemKey; 3] = [ItemKey::TrackArtist, ItemKey::AlbumArtist, ItemKey::Genre];
+
+/// Separator between values in one text field.
+pub const SEPARATOR: &str = "; ";
+
+/// The values of a `;`-separated field, trimmed, without empty ones.
+pub fn split_values(text: &str) -> impl Iterator<Item = &str> {
+    text.split(';')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// All values of `key`, joined with `; `.
+pub fn joined(tag: &Tag, key: ItemKey) -> String {
+    let mut values: Vec<&str> = Vec::new();
+    for value in tag.get_strings(key) {
+        for part in split_values(value) {
+            if !values.contains(&part) {
+                values.push(part);
+            }
+        }
+    }
+    values.join(SEPARATOR)
+}
+
+/// Replaces `key` with `value`; an empty value removes it. Multi-value
+/// fields are split at `;` into separate items.
+pub fn set_value(tag: &mut Tag, key: ItemKey, value: &str) {
+    let value = value.trim();
+    tag.remove_key(key);
+    if MULTI_VALUE.contains(&key) {
+        for part in split_values(value) {
+            tag.push(TagItem::new(key, ItemValue::Text(part.to_owned())));
+        }
+    } else if !value.is_empty() {
+        tag.insert_text(key, value.to_owned());
+    }
+}
+
+fn open_for_writing(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+    if crate::cue::reference(path).is_some() {
+        return Err("Edit the source audio file instead of a CUE track".into());
+    }
+    let mut file = lofty::read_from_path(path).map_err(|error| error.to_string())?;
+    if file.primary_tag().is_none() {
+        let tag_type = file.primary_tag_type();
+        file.insert_tag(Tag::new(tag_type));
+    }
+    Ok(file)
+}
+
+/// Writes several fields at once (used by the MusicBrainz lookup). Empty
+/// values remove the field.
+pub fn write_fields(path: &Path, fields: &[(ItemKey, String)]) -> Result<(), String> {
+    let mut file = open_for_writing(path)?;
+    let tag = file
+        .primary_tag_mut()
+        .ok_or_else(|| "The file has no writable tag".to_string())?;
+    for (key, value) in fields {
+        set_value(tag, *key, value);
+    }
+    file.save_to_path(path, WriteOptions::default())
+        .map_err(|error| error.to_string())
+}
+
+/// Embeds `image` as the front cover, replacing an existing front cover.
+pub fn embed_cover(path: &Path, image: &[u8]) -> Result<(), String> {
+    let mut picture = Picture::from_reader(&mut &image[..])
+        .map_err(|error| format!("Not a supported image: {error}"))?;
+    picture.set_pic_type(PictureType::CoverFront);
+    let mut file = open_for_writing(path)?;
+    let tag = file
+        .primary_tag_mut()
+        .ok_or_else(|| "The file has no writable tag".to_string())?;
+    tag.remove_picture_type(PictureType::CoverFront);
+    tag.push_picture(picture);
+    file.save_to_path(path, WriteOptions::default())
+        .map_err(|error| error.to_string())
+}
+
+/// The embedded front cover (or the first picture) and its file extension.
+pub fn embedded_cover(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let audio = crate::cue::resolve(path)
+        .ok()
+        .flatten()
+        .map_or_else(|| path.to_path_buf(), |track| track.audio);
+    let file = lofty::read_from_path(audio).ok()?;
+    let pictures = file.tags().iter().flat_map(|tag| tag.pictures());
+    let picture = pictures
+        .clone()
+        .find(|picture| picture.pic_type() == PictureType::CoverFront)
+        .or_else(|| pictures.clone().next())?;
+    let extension = match picture.mime_type() {
+        Some(lofty::picture::MimeType::Png) => "png",
+        Some(lofty::picture::MimeType::Gif) => "gif",
+        Some(lofty::picture::MimeType::Bmp) => "bmp",
+        _ => "jpg",
+    };
+    Some((picture.data().to_vec(), extension))
+}
+
+/// Saves the embedded cover as `cover.<ext>` next to the track. An existing
+/// file is never replaced; returns the written path.
+pub fn extract_cover(path: &Path) -> Result<std::path::PathBuf, String> {
+    let (data, extension) = embedded_cover(path).ok_or("The file has no embedded cover")?;
+    let audio = crate::cue::resolve(path)
+        .ok()
+        .flatten()
+        .map_or_else(|| path.to_path_buf(), |track| track.audio);
+    let folder = audio.parent().ok_or("The file has no folder")?;
+    let target = folder.join(format!("cover.{extension}"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists", target.display()),
+            _ => error.to_string(),
+        })?;
+    std::io::Write::write_all(&mut file, &data).map_err(|error| error.to_string())?;
+    Ok(target)
+}
 
 /// The five fields the properties dialog can edit.
 #[derive(Clone, Copy, Debug, Default)]
@@ -50,12 +177,8 @@ pub fn write_batch(path: &Path, edit: BatchEdit<'_>) -> Result<(), String> {
         .primary_tag_mut()
         .ok_or_else(|| "The file has no writable tag".to_string())?;
     let mut apply = |key: ItemKey, value: Option<&str>| {
-        let Some(value) = value else { return };
-        let value = value.trim();
-        if value.is_empty() {
-            tag.remove_key(key);
-        } else {
-            tag.insert_text(key, value.to_owned());
+        if let Some(value) = value {
+            set_value(tag, key, value);
         }
     };
     apply(ItemKey::TrackTitle, edit.title);
@@ -92,14 +215,7 @@ pub fn write(path: &Path, edit: Edit<'_>) -> Result<(), String> {
     let tag = file
         .primary_tag_mut()
         .ok_or_else(|| "The file has no writable tag".to_string())?;
-    let mut set = |key: ItemKey, value: &str| {
-        let value = value.trim();
-        if value.is_empty() {
-            tag.remove_key(key);
-        } else {
-            tag.insert_text(key, value.to_owned());
-        }
-    };
+    let mut set = |key: ItemKey, value: &str| set_value(tag, key, value);
     set(ItemKey::TrackTitle, edit.title);
     set(ItemKey::TrackArtist, edit.artist);
     set(ItemKey::AlbumTitle, edit.album);
@@ -155,6 +271,63 @@ mod tests {
         let tag = file.primary_tag().unwrap();
         assert!(tag.title().is_none());
         assert!(tag.artist().is_none());
+    }
+
+    #[test]
+    fn several_artists_and_genres_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let wav = directory.path().join("song.wav");
+        crate::audio::setup::tone(&wav, 48_000).unwrap();
+        let opus = directory.path().join("song.opus");
+        std::fs::copy("src/audio/testdata/sine-1s.opus", &opus).unwrap();
+        for path in [&wav, &opus] {
+            write_batch(
+                path,
+                BatchEdit {
+                    artist: Some("First ; Second"),
+                    genre: Some("Rock;Jazz"),
+                    ..BatchEdit::default()
+                },
+            )
+            .unwrap();
+            let file = lofty::read_from_path(path).unwrap();
+            let tag = file.primary_tag().unwrap();
+            assert_eq!(
+                joined(tag, ItemKey::TrackArtist),
+                "First; Second",
+                "{path:?}"
+            );
+            assert_eq!(joined(tag, ItemKey::Genre), "Rock; Jazz", "{path:?}");
+            let info = crate::library::TrackInfo::read(path);
+            assert_eq!(info.artist, "First; Second", "{path:?}");
+            assert_eq!(info.genre, "Rock; Jazz", "{path:?}");
+        }
+    }
+
+    #[test]
+    fn embeds_and_extracts_a_cover_without_overwriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.opus");
+        std::fs::copy("src/audio/testdata/sine-1s.opus", &path).unwrap();
+        // Smallest valid PNG: 1x1 pixel.
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        embed_cover(&path, png).unwrap();
+        embed_cover(&path, png).unwrap();
+        let (data, extension) = embedded_cover(&path).unwrap();
+        assert_eq!(extension, "png");
+        assert_eq!(data, png);
+        let file = lofty::read_from_path(&path).unwrap();
+        assert_eq!(file.primary_tag().unwrap().picture_count(), 1);
+        let saved = extract_cover(&path).unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), png);
+        assert!(extract_cover(&path).unwrap_err().contains("already exists"));
+        assert!(embed_cover(&path, b"not an image").is_err());
     }
 
     #[test]

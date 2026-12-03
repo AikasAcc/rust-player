@@ -263,6 +263,9 @@ impl Player {
             let mut tag_many = None;
             let mut rename_many = None;
             let mut convert_many = None;
+            let mut musicbrainz_many = None;
+            let mut cover_many = None;
+            let mut extract_many = None;
             let mut remove_many = None;
             let header_columns: Vec<(String, f32, bool)> = self
                 .library
@@ -542,6 +545,29 @@ impl Player {
                                 tag_many = Some(targets.clone());
                                 ui.close();
                             }
+                            let idle = self.tag_job.is_none();
+                            if ui
+                                .add_enabled(
+                                    idle,
+                                    egui::Button::new(format!("Tags from MusicBrainz…{suffix}")),
+                                )
+                                .clicked()
+                            {
+                                musicbrainz_many = Some(targets.clone());
+                                ui.close();
+                            }
+                            ui.add_enabled_ui(idle, |ui| {
+                                ui.menu_button("Cover", |ui| {
+                                    if ui.button(format!("Embed image…{suffix}")).clicked() {
+                                        cover_many = Some(targets.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Save embedded cover to folder").clicked() {
+                                        extract_many = Some(targets.clone());
+                                        ui.close();
+                                    }
+                                });
+                            });
                             if ui
                                 .add_enabled(
                                     self.rename_job.is_none(),
@@ -642,6 +668,15 @@ impl Player {
             }
             if let Some(indices) = convert_many {
                 self.open_convert_dialog(list, &indices, ui.ctx());
+            }
+            if let Some(indices) = musicbrainz_many {
+                self.open_musicbrainz(list, &indices, ui.ctx());
+            }
+            if let Some(indices) = cover_many {
+                self.embed_cover_into(list, &indices, ui.ctx());
+            }
+            if let Some(indices) = extract_many {
+                self.extract_covers(list, &indices, ui.ctx());
             }
             if let Some(indices) = remove_many {
                 self.remove_tracks(list, &indices);

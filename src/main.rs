@@ -24,6 +24,7 @@ mod listening;
 mod lyrics;
 mod media_keys;
 mod metadata_cache;
+mod musicbrainz;
 mod play_queue;
 mod playlist_io;
 mod plugins;
@@ -406,6 +407,8 @@ struct TagJob {
     received: usize,
     errors: Vec<String>,
     rx: mpsc::Receiver<Result<(), String>>,
+    /// Start of the status line, such as "Tagged".
+    verb: &'static str,
 }
 
 const STATUS_VISIBLE: Duration = Duration::from_secs(3);
@@ -951,6 +954,7 @@ struct Player {
     rename_dialog: Option<ui::rename_dialog::RenameDialog>,
     rename_job: Option<ui::rename_dialog::RenameJob>,
     convert_dialog: Option<ui::convert_dialog::ConvertDialog>,
+    musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
     encoders: ui::convert_dialog::EncoderScan,
     /// The last rename, until it is undone.
     last_rename: Option<rename::Journal>,
@@ -1133,6 +1137,7 @@ impl Player {
             rename_dialog: None,
             rename_job: None,
             convert_dialog: None,
+            musicbrainz: None,
             encoders: Default::default(),
             last_rename: None,
             library_generation: 0,
@@ -2620,6 +2625,7 @@ impl Player {
             received: 0,
             errors: Vec::new(),
             rx,
+            verb: "Tagged",
         });
         self.status = format!("Writing tags for {total} files…");
     }
@@ -2647,11 +2653,13 @@ impl Player {
             if done {
                 let ok = job.received.saturating_sub(job.errors.len());
                 let errors = job.errors.clone();
+                let verb = job.verb;
+                let files = if ok == 1 { "file" } else { "files" };
                 self.status = if errors.is_empty() {
-                    format!("Tagged {ok} files")
+                    format!("{verb} {ok} {files}")
                 } else {
                     format!(
-                        "Tagged {ok} files · {} failed: {}",
+                        "{verb} {ok} {files} · {} failed: {}",
                         errors.len(),
                         errors.first().map_or("", String::as_str)
                     )
@@ -3151,6 +3159,7 @@ impl eframe::App for Player {
         self.dialogs(ctx);
         self.rename_dialog(ctx);
         self.convert_dialog(ctx);
+        self.musicbrainz_dialog(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);
         }

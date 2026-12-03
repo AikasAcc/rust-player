@@ -8,3 +8,4 @@ mod mini_player;
 mod playlist;
 pub(crate) mod rename_dialog;
 mod sidebar;
+pub(crate) mod tag_tools;

@@ -201,6 +201,7 @@ impl Player {
                         );
                     });
                 }
+                ui.weak("Separate several artists or genres with ;");
                 ui.separator();
                 ui.horizontal(|ui| {
                     submit = ui.button("Write tags").clicked();
