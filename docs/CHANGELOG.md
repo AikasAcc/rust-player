@@ -58,6 +58,12 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 - **Added:** Right-click → **Cover → Embed image…** puts a JPEG, PNG, GIF or BMP into the selected files as front cover, replacing the old one. **Cover → Save embedded cover to folder** writes it as `cover.jpg` (or `.png`) next to the music, once per folder; an existing file is never replaced.
 - **Changed:** The first start after updating reads the tags of your music once more, so that tracks with several artists or genres are listed correctly. An older Rust Player started afterwards rebuilds its own cache the same way.
 
+**Spectrum and waveform seekbar**
+
+- **Added:** **Settings → Appearance → Show a spectrum beside the volume** draws 28 bars from 40 Hz to 16 kHz next to the volume control. It shows what you hear right now, not what is being decoded ahead, and keeps moving while muted. The window then redraws about 30 times a second while music plays; when the setting is off, the spectrum costs nothing.
+- **Added:** **Settings → Appearance → Show the waveform in the seekbar** draws the playing track's waveform as the seekbar; the played part is coloured. Clicking and dragging seek as before. Each track is read once in the background (the seekbar stays plain until then) and its waveform is kept in a small file (well under 1 KB) in the `waveforms` folder next to your playlists, so it appears at once next time. A changed file is read again.
+- **Changed:** Nothing changes until you turn either option on.
+
 
 **Starting and switching tracks**
 

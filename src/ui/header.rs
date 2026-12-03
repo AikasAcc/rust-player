@@ -115,6 +115,7 @@ impl Player {
         // Reserve room for the speaker, volume rail and both view toggles at minimum width.
         let center_width = (ui.available_width() - 400.0).clamp(245.0, 440.0);
         let [mut track_ui, mut transport_ui, mut volume_ui] = desk_sections(ui, 56.0, center_width);
+        let waveform = self.current_waveform(ctx);
         track_ui.horizontal_centered(|ui| {
             if let Some(cover) = self.playing.as_ref().and_then(Playing::cover) {
                 let size = cover.texture.size_vec2();
@@ -238,7 +239,9 @@ impl Player {
                 let elapsed = playing.sink.get_pos();
                 if let Some(duration) = playing.duration.filter(|d| !d.is_zero()) {
                     let target = ui
-                        .push_id(("seek", playing.id), |ui| seek_bar(ui, elapsed, duration))
+                        .push_id(("seek", playing.id), |ui| {
+                            seek_bar(ui, elapsed, duration, waveform.as_deref())
+                        })
                         .inner;
                     if let Some(target) = target {
                         self.seek(target, ctx);
@@ -273,7 +276,55 @@ impl Player {
                 self.library.muted = false;
                 self.volume_adjusted();
             }
+            if self.library.spectrum && ui.available_width() >= 64.0 {
+                ui.add_space(8.0);
+                let width = (ui.available_width() - 8.0).min(150.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
+                self.spectrum_view(ui, rect);
+            }
         });
+    }
+
+    /// The waveform of the playing track for the seekbar, if it is wanted
+    /// and ready.
+    fn current_waveform(&mut self, ctx: &egui::Context) -> Option<std::sync::Arc<[u8]>> {
+        if !self.library.waveform_seekbar {
+            self.waveforms.forget();
+            return None;
+        }
+        let id = self.playing.as_ref()?.id;
+        let path = self.library.track_path(id)?.to_path_buf();
+        self.waveforms.get(&path, ctx)
+    }
+
+    fn spectrum_view(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let now = Instant::now();
+        let seconds = self
+            .spectrum_at
+            .replace(now)
+            .map_or(0.0, |at| (now - at).as_secs_f32().min(0.25));
+        let playing = self.playing.as_ref().filter(|p| !p.sink.is_paused());
+        match playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window)) {
+            Some(rate) => self.spectrum.analyse(rate, seconds),
+            None => self.spectrum.fall(seconds),
+        }
+        if playing.is_some() || !self.spectrum.is_silent() {
+            // About 30 frames a second, only while the bars move.
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        let color = ui.visuals().selection.stroke.color;
+        let slot = rect.width() / visualize::BANDS as f32;
+        let painter = ui.painter_at(rect);
+        for (band, level) in self.spectrum.levels.iter().enumerate() {
+            let height = (level * rect.height()).max(1.0);
+            let left = rect.left() + band as f32 * slot;
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(left, rect.bottom() - height),
+                egui::pos2(left + (slot - 1.0).max(1.0), rect.bottom()),
+            );
+            painter.rect_filled(bar, 0.0, color.gamma_multiply(0.35 + 0.65 * level));
+        }
     }
 
     pub(crate) fn current_is_favorite(&mut self) -> bool {

@@ -179,6 +179,14 @@ impl Player {
                     }
                     Page::Appearance => {
                         changed |= ui.checkbox(&mut self.library.track_artwork, "Show album covers beside track titles").changed();
+                        changed |= ui
+                            .checkbox(&mut self.library.spectrum, "Show a spectrum beside the volume")
+                            .on_hover_text("Redraws about 30 times a second while music plays")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut self.library.waveform_seekbar, "Show the waveform in the seekbar")
+                            .on_hover_text("Each track is read once in the background; the result is kept for next time")
+                            .changed();
                         self.begin_theme_edit();
                         self.theme_editor(ui);
                     }

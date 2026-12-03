@@ -163,6 +163,71 @@ struct RenderState {
     rate: AtomicU32,
     running: AtomicBool,
     driver_error: std::sync::atomic::AtomicI32,
+    /// Set while the spectrum is shown; the decoder then fills `tap`.
+    tap_on: AtomicBool,
+    tap: Mutex<Tap>,
+}
+
+/// The latest samples written to the output ring, mixed to mono and indexed
+/// by output frame, so the spectrum can read exactly what is audible now.
+/// Only the decoder thread writes it; the real-time callback never sees it.
+#[derive(Default)]
+struct Tap {
+    samples: Vec<f32>,
+    /// Output frame after the newest sample.
+    end: u64,
+}
+
+impl Tap {
+    /// Appends the frames of `chunk` that start at output frame `start`.
+    fn write(
+        &mut self,
+        start: u64,
+        chunk: &[u32],
+        channels: usize,
+        kind: Option<SampleKind>,
+        size: usize,
+    ) {
+        if self.samples.len() != size {
+            self.samples = vec![0.0; size];
+            self.end = start;
+        } else if start != self.end {
+            // After a seek or when switched on mid-track, old samples would
+            // otherwise sit next to new ones.
+            self.samples.fill(0.0);
+            self.end = start;
+        }
+        let scale = 1.0 / channels as f32;
+        for frame in chunk.chunks_exact(channels) {
+            let sum: f32 = frame
+                .iter()
+                .map(|&sample| match kind {
+                    Some(SampleKind::Integer(_)) => sample as i32 as f32 / 2_147_483_648.0,
+                    _ => f32::from_bits(sample),
+                })
+                .sum();
+            let slot = (self.end % size as u64) as usize;
+            self.samples[slot] = sum * scale;
+            self.end += 1;
+        }
+    }
+
+    /// Copies the frames just before output frame `until` into `out`;
+    /// frames that are not held (yet) read as silence.
+    fn window(&self, until: u64, out: &mut [f32]) {
+        let size = self.samples.len() as u64;
+        let oldest = self.end.saturating_sub(size);
+        let first = until.saturating_sub(out.len() as u64);
+        let pad = out.len() - (until - first) as usize;
+        out[..pad].fill(0.0);
+        for (slot, frame) in out[pad..].iter_mut().zip(first..until) {
+            *slot = if frame >= oldest && frame < self.end {
+                self.samples[(frame % size) as usize]
+            } else {
+                0.0
+            };
+        }
+    }
 }
 
 impl RenderState {
@@ -191,6 +256,8 @@ impl RenderState {
             rate: AtomicU32::new(0),
             running: AtomicBool::new(false),
             driver_error: std::sync::atomic::AtomicI32::new(0),
+            tap_on: AtomicBool::new(false),
+            tap: Mutex::new(Tap::default()),
         }
     }
 
@@ -391,6 +458,29 @@ impl AudioTrack {
         let position = origin.saturating_add(played);
         self.duration
             .map_or(position, |duration| position.min(duration))
+    }
+
+    /// Lets the decoder keep the audible samples for `audible_window`.
+    pub fn set_tap(&self, on: bool) {
+        if self.state.tap_on.swap(on, Relaxed)
+            && !on
+            && let Ok(mut tap) = self.state.tap.lock()
+        {
+            *tap = Tap::default();
+        }
+    }
+
+    /// Fills `out` with the mono samples heard right now and returns the
+    /// output rate, or `None` while nothing is being kept.
+    pub fn audible_window(&self, out: &mut [f32]) -> Option<u32> {
+        let rate = self.state.rate.load(Relaxed);
+        let until = self.state.frames.load(Acquire);
+        let tap = self.state.tap.lock().ok()?;
+        if rate == 0 || tap.samples.is_empty() {
+            return None;
+        }
+        tap.window(until, out);
+        Some(rate)
     }
 
     pub fn listened(&self) -> Duration {
@@ -740,6 +830,17 @@ fn pump<B: Backend>(
             && let Ok(chunk) = producer.write_chunk_uninit(count)
         {
             chunk.fill_from_iter(pending[cursor..cursor + count].iter().copied());
+            if state.tap_on.load(Relaxed)
+                && let Ok(mut tap) = state.tap.lock()
+            {
+                tap.write(
+                    submitted,
+                    &pending[cursor..cursor + count],
+                    channels,
+                    output.direct,
+                    capacity_frames + crate::visualize::FFT_SIZE * 2,
+                );
+            }
             cursor += count;
             submitted += (count / channels) as u64;
         }

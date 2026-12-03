@@ -496,3 +496,28 @@ fn extra_codecs_are_compiled_in() {
         );
     }
 }
+
+#[test]
+fn spectrum_tap_returns_the_frames_just_before_the_play_position() {
+    let mut tap = Tap::default();
+    // Stereo float frames whose mono mix equals the frame number.
+    let frames: Vec<u32> = (0..100_u32)
+        .flat_map(|frame| [frame as f32 + 1.0, frame as f32 - 1.0])
+        .map(f32::to_bits)
+        .collect();
+    tap.write(0, &frames, 2, None, 64);
+    let mut window = [0.0; 4];
+    tap.window(100, &mut window);
+    assert_eq!(window, [96.0, 97.0, 98.0, 99.0]);
+    // Played frames that already left the tap, or were never written, are silent.
+    tap.window(30, &mut window);
+    assert_eq!(window, [0.0; 4]);
+    tap.window(2, &mut window);
+    assert_eq!(window, [0.0, 0.0, 0.0, 0.0]);
+
+    // A jump (seek) starts over instead of mixing old and new audio.
+    let integer: Vec<u32> = [1 << 30, 1 << 30].iter().map(|&s: &i32| s as u32).collect();
+    tap.write(0, &integer, 2, Some(decoder::SampleKind::Integer(24)), 64);
+    tap.window(1, &mut window);
+    assert_eq!(window, [0.0, 0.0, 0.0, 0.5]);
+}

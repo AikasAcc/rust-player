@@ -44,6 +44,7 @@ mod track_id_tests;
 mod track_open;
 mod ui;
 mod update;
+mod visualize;
 mod window_chrome;
 
 use eframe::egui::{self, RichText};
@@ -955,6 +956,10 @@ struct Player {
     rename_job: Option<ui::rename_dialog::RenameJob>,
     convert_dialog: Option<ui::convert_dialog::ConvertDialog>,
     musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
+    spectrum: visualize::Spectrum,
+    /// When the spectrum was last updated, to let its bars fall smoothly.
+    spectrum_at: Option<Instant>,
+    waveforms: visualize::Waveforms,
     encoders: ui::convert_dialog::EncoderScan,
     /// The last rename, until it is undone.
     last_rename: Option<rename::Journal>,
@@ -1031,6 +1036,7 @@ impl Player {
         let plugins = plugins::Host::load(&library.plugins);
         let lastfm = lastfm::Client::new(ctx, &library_path, &library);
         let setup = audio_setup::Setup::new(!library_path.exists() && !library.audio_setup_done);
+        let waveform_folder = library_path.with_file_name("waveforms");
         let mut updater = update::State::default();
         if library.check_for_updates {
             updater.check(ctx, env!("CARGO_PKG_VERSION"));
@@ -1138,6 +1144,9 @@ impl Player {
             rename_job: None,
             convert_dialog: None,
             musicbrainz: None,
+            spectrum: Default::default(),
+            spectrum_at: None,
+            waveforms: visualize::Waveforms::new(waveform_folder),
             encoders: Default::default(),
             last_rename: None,
             library_generation: 0,
@@ -3068,6 +3077,10 @@ impl eframe::App for Player {
             self.restore_playback(ctx);
         }
         self.update_audio(ctx);
+        if let Some(playing) = &self.playing {
+            // The decoder keeps audible samples only while the spectrum is on.
+            playing.sink.set_tap(self.library.spectrum);
+        }
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
         self.sync_global_hotkeys(ctx);
@@ -3899,15 +3912,24 @@ fn volume_wheel(ui: &egui::Ui, volume: &mut f32, response: &mut egui::Response) 
     }
 }
 
-fn seek_bar(ui: &mut egui::Ui, elapsed: Duration, duration: Duration) -> Option<Duration> {
+fn seek_bar(
+    ui: &mut egui::Ui,
+    elapsed: Duration,
+    duration: Duration,
+    waveform: Option<&[u8]>,
+) -> Option<Duration> {
     use egui::{Align2, CursorIcon, FontId, PointerButton, Sense, vec2};
 
-    let height = 14.0;
+    let height = if waveform.is_some() { 20.0 } else { 14.0 };
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width().max(1.0), height),
         Sense::click_and_drag(),
     );
-    let rail = rect.shrink2(vec2(38.0, (height - 3.0) * 0.5));
+    let rail = if waveform.is_some() {
+        rect.shrink2(vec2(38.0, 1.0))
+    } else {
+        rect.shrink2(vec2(38.0, (height - 3.0) * 0.5))
+    };
     let position = response.interact_pointer_pos().map(|pointer| {
         let fraction = ((pointer.x - rail.left()) / rail.width().max(1.0)).clamp(0.0, 1.0);
         duration.mul_f64(f64::from(fraction))
@@ -3921,8 +3943,19 @@ fn seek_bar(ui: &mut egui::Ui, elapsed: Duration, duration: Duration) -> Option<
     };
     let fraction = (preview.as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0) as f32;
     let painter = ui.painter();
-    painter.rect_filled(rail, 0.0, ui.visuals().window_stroke.color);
-    if fraction > 0.0 {
+    if let Some(peaks) = waveform {
+        draw_waveform(
+            painter,
+            rail,
+            peaks,
+            fraction,
+            ui.visuals().selection.stroke.color,
+            ui.visuals().weak_text_color().gamma_multiply(0.55),
+        );
+    } else {
+        painter.rect_filled(rail, 0.0, ui.visuals().window_stroke.color);
+    }
+    if waveform.is_none() && fraction > 0.0 {
         let mut fill = rail;
         fill.max.x = rail.left() + rail.width() * fraction;
         painter.rect_filled(fill, 0.0, ui.visuals().selection.stroke.color);
@@ -3945,6 +3978,36 @@ fn seek_bar(ui: &mut egui::Ui, elapsed: Duration, duration: Duration) -> Option<
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Click or drag to seek");
     if commit { position } else { None }
+}
+
+/// Mirrored peak bars, 2 px wide with a 1 px gap; the played part in `played`.
+fn draw_waveform(
+    painter: &egui::Painter,
+    rail: egui::Rect,
+    peaks: &[u8],
+    fraction: f32,
+    played: egui::Color32,
+    rest: egui::Color32,
+) {
+    const STEP: f32 = 3.0;
+    if peaks.is_empty() {
+        return;
+    }
+    // Quiet recordings still fill the bar: scale to the loudest peak.
+    let loudest = f32::from(peaks.iter().copied().max().unwrap_or(0).max(1));
+    let columns = (rail.width() / STEP).floor().max(1.0) as usize;
+    let split = rail.left() + rail.width() * fraction;
+    for column in 0..columns {
+        let first = (column * peaks.len() / columns).min(peaks.len() - 1);
+        let end = ((column + 1) * peaks.len() / columns).clamp(first + 1, peaks.len());
+        let peak = f32::from(peaks[first..end].iter().copied().max().unwrap_or(0)) / loudest;
+        let x = rail.left() + column as f32 * STEP;
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(x + 1.0, rail.center().y),
+            egui::vec2(2.0, (peak * rail.height()).max(1.0)),
+        );
+        painter.rect_filled(bar, 0.0, if x + 1.0 <= split { played } else { rest });
+    }
 }
 
 fn time(duration: Duration) -> String {

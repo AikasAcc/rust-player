@@ -577,6 +577,10 @@ pub struct Library {
     pub album_list_format: String,
     /// Converter presets and encoder paths.
     pub converter: crate::convert::Settings,
+    /// Spectrum bars beside the volume control. Off by default.
+    pub spectrum: bool,
+    /// Draw the track's waveform in the seekbar. Off by default.
+    pub waveform_seekbar: bool,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -629,6 +633,8 @@ impl Default for Library {
             global_hotkeys: Vec::new(),
             album_list_format: String::new(),
             converter: Default::default(),
+            spectrum: false,
+            waveform_seekbar: false,
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

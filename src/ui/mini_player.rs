@@ -96,7 +96,7 @@ impl Player {
                     && let Some(duration) = p.duration.filter(|d| !d.is_zero())
                 {
                     seek = ui
-                        .push_id(p.id, |ui| seek_bar(ui, p.sink.get_pos(), duration))
+                        .push_id(p.id, |ui| seek_bar(ui, p.sink.get_pos(), duration, None))
                         .inner;
                 }
             };

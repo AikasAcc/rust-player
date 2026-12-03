@@ -1,0 +1,437 @@
+//! Spectrum analyser and waveform seekbar data.
+//!
+//! The spectrum reads the samples that are audible right now from a small tap
+//! the decoder fills (see `audio::AudioTrack::audible_window`) and runs a
+//! 2048-point FFT on the UI thread, about 30 times a second while it is shown.
+//! Waveforms decode the whole track once on a worker thread and keep the peaks
+//! in a small file per track, so a track that was seen before draws at once.
+
+use crate::audio::{OutputOptions, decoder::Source};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
+    thread,
+    time::UNIX_EPOCH,
+};
+
+/// Samples per analysis window: 46 ms at 44.1 kHz, about 21 Hz per bin.
+pub const FFT_SIZE: usize = 2048;
+/// Bars drawn by the spectrum.
+pub const BANDS: usize = 28;
+/// Level shown as an empty bar.
+const FLOOR_DB: f32 = -66.0;
+/// Bars fall by this share of their height per second.
+const FALL_PER_SECOND: f32 = 1.4;
+/// Lowest and highest analysed frequency.
+const LOW_HZ: f32 = 40.0;
+const HIGH_HZ: f32 = 16_000.0;
+/// Music loses energy towards the treble; tilting by a few dB per octave keeps
+/// the upper bars from looking empty.
+const TILT_DB_PER_OCTAVE: f32 = 3.0;
+
+/// In-place radix-2 FFT. Both slices must have the same power-of-two length.
+fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert!(n.is_power_of_two() && im.len() == n);
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let angle = -2.0 * std::f64::consts::PI / len as f64;
+        let half = len / 2;
+        for k in 0..half {
+            let (sin, cos) = (angle * k as f64).sin_cos();
+            let (wr, wi) = (cos as f32, sin as f32);
+            for start in (0..n).step_by(len) {
+                let (a, b) = (start + k, start + k + half);
+                let tr = re[b] * wr - im[b] * wi;
+                let ti = re[b] * wi + im[b] * wr;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+pub struct Spectrum {
+    /// Mono samples of the current window, filled by the caller.
+    pub window: Vec<f32>,
+    re: Vec<f32>,
+    im: Vec<f32>,
+    hann: Vec<f32>,
+    /// Bar heights between 0 and 1.
+    pub levels: [f32; BANDS],
+}
+
+impl Default for Spectrum {
+    fn default() -> Self {
+        let hann = (0..FFT_SIZE)
+            .map(|i| {
+                let phase = 2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32;
+                0.5 - 0.5 * phase.cos()
+            })
+            .collect();
+        Self {
+            window: vec![0.0; FFT_SIZE],
+            re: vec![0.0; FFT_SIZE],
+            im: vec![0.0; FFT_SIZE],
+            hann,
+            levels: [0.0; BANDS],
+        }
+    }
+}
+
+impl Spectrum {
+    /// Analyses `window` (sampled at `rate`) and moves the bars towards it.
+    /// Bars rise at once and fall smoothly over `seconds` since the last call.
+    pub fn analyse(&mut self, rate: u32, seconds: f32) {
+        for ((re, im), (sample, weight)) in self
+            .re
+            .iter_mut()
+            .zip(&mut self.im)
+            .zip(self.window.iter().zip(&self.hann))
+        {
+            *re = sample * weight;
+            *im = 0.0;
+        }
+        fft(&mut self.re, &mut self.im);
+        let targets = bands(&self.re, &self.im, rate);
+        for (level, target) in self.levels.iter_mut().zip(targets) {
+            *level = if target >= *level {
+                target
+            } else {
+                (*level - FALL_PER_SECOND * seconds).max(target)
+            };
+        }
+    }
+
+    /// Lets the bars fall while nothing is playing.
+    pub fn fall(&mut self, seconds: f32) {
+        for level in &mut self.levels {
+            *level = (*level - FALL_PER_SECOND * seconds).max(0.0);
+        }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.levels.iter().all(|level| *level <= 0.0)
+    }
+}
+
+/// Bar heights from an FFT of `FFT_SIZE` Hann-windowed samples.
+fn bands(re: &[f32], im: &[f32], rate: u32) -> [f32; BANDS] {
+    let rate = rate.max(1) as f32;
+    let bin_hz = rate / FFT_SIZE as f32;
+    let high = HIGH_HZ.min(rate * 0.48).max(LOW_HZ * 2.0);
+    let ratio = high / LOW_HZ;
+    let edge = |band: usize| LOW_HZ * ratio.powf(band as f32 / BANDS as f32);
+    let last_bin = FFT_SIZE / 2 - 1;
+    std::array::from_fn(|band| {
+        let (low, high) = (edge(band), edge(band + 1));
+        let first = ((low / bin_hz).floor() as usize).clamp(1, last_bin);
+        let end = ((high / bin_hz).ceil() as usize).clamp(first + 1, last_bin + 1);
+        let magnitude = (first..end)
+            .map(|bin| re[bin].hypot(im[bin]))
+            .fold(0.0_f32, f32::max);
+        // A full-scale sine reads 0 dB: Hann halves the amplitude, one side of
+        // the spectrum holds the other half.
+        let amplitude = magnitude * 4.0 / FFT_SIZE as f32;
+        let centre = (low * high).sqrt();
+        let db =
+            20.0 * amplitude.max(1e-9).log10() + TILT_DB_PER_OCTAVE * (centre / 1_000.0).log2();
+        ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+    })
+}
+
+/// Peaks kept per track for the waveform seekbar.
+pub const WAVEFORM_POINTS: usize = 600;
+const WAVEFORM_MAGIC: &[u8] = b"RPWF1\n";
+
+/// Decodes `path` and returns `WAVEFORM_POINTS` peak levels (0–255).
+pub fn waveform(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    let mut source = Source::open_with_options(path, OutputOptions::default())?;
+    let channels = usize::from(source.info.channels.max(1));
+    // 10 ms blocks keep the intermediate list small even for long recordings.
+    let block = (source.info.rate as usize / 100).max(1);
+    let mut peaks = Vec::new();
+    let (mut peak, mut frames) = (0.0_f32, 0);
+    let mut scratch = None;
+    while let Some(samples) = source.next::<f32>(&mut scratch)? {
+        if cancel.load(Relaxed) {
+            return Err("cancelled".into());
+        }
+        for frame in samples.chunks(channels) {
+            peak = frame
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+            frames += 1;
+            if frames == block {
+                peaks.push(peak);
+                (peak, frames) = (0.0, 0);
+            }
+        }
+    }
+    if frames != 0 {
+        peaks.push(peak);
+    }
+    Ok(reduce(&peaks))
+}
+
+/// Shrinks or stretches `peaks` to `WAVEFORM_POINTS` bytes.
+fn reduce(peaks: &[f32]) -> Vec<u8> {
+    if peaks.is_empty() {
+        return vec![0; WAVEFORM_POINTS];
+    }
+    let len = peaks.len();
+    (0..WAVEFORM_POINTS)
+        .map(|point| {
+            let first = (point * len / WAVEFORM_POINTS).min(len - 1);
+            let end = ((point + 1) * len / WAVEFORM_POINTS).clamp(first + 1, len);
+            let peak = peaks[first..end].iter().fold(0.0_f32, |a, b| a.max(*b));
+            (peak.clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect()
+}
+
+/// Cache file name for `path`: changes whenever the audio file changes.
+fn cache_name(path: &Path) -> Option<String> {
+    let audio = crate::cue::resolve(path)
+        .ok()
+        .flatten()
+        .map_or_else(|| path.to_path_buf(), |track| track.audio);
+    let meta = fs::metadata(audio).ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    // FNV-1a; the file also stores the path, so a collision only costs a rescan.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let key = format!(
+        "{}|{}|{}",
+        path.to_string_lossy(),
+        meta.len(),
+        modified.as_nanos()
+    );
+    for byte in key.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(format!("{hash:016x}.bin"))
+}
+
+fn load_cached(file: &Path, path: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(file).ok()?;
+    let rest = bytes.strip_prefix(WAVEFORM_MAGIC)?;
+    let name = path.to_string_lossy();
+    let rest = rest.strip_prefix(name.as_bytes())?.strip_prefix(b"\n")?;
+    (rest.len() == WAVEFORM_POINTS).then(|| rest.to_vec())
+}
+
+fn save_cached(file: &Path, path: &Path, peaks: &[u8]) {
+    let Some(folder) = file.parent() else {
+        return;
+    };
+    if fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    let mut bytes = WAVEFORM_MAGIC.to_vec();
+    bytes.extend_from_slice(path.to_string_lossy().as_bytes());
+    bytes.push(b'\n');
+    bytes.extend_from_slice(peaks);
+    let temp = file.with_extension("tmp");
+    if fs::write(&temp, bytes).is_ok() && fs::rename(&temp, file).is_err() {
+        let _ = fs::remove_file(temp);
+    }
+}
+
+struct Job {
+    cancel: Arc<AtomicBool>,
+    result: mpsc::Receiver<Option<Vec<u8>>>,
+}
+
+/// Waveform of the playing track, computed or loaded in the background.
+pub struct Waveforms {
+    folder: PathBuf,
+    track: Option<PathBuf>,
+    peaks: Option<Arc<[u8]>>,
+    job: Option<Job>,
+}
+
+impl Waveforms {
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            track: None,
+            peaks: None,
+            job: None,
+        }
+    }
+
+    /// Peaks for `path` once they are ready. The first call for a track
+    /// starts a worker; a track that cannot be decoded simply has none.
+    pub fn get(&mut self, path: &Path, ctx: &eframe::egui::Context) -> Option<Arc<[u8]>> {
+        if self.track.as_deref() != Some(path) {
+            self.forget();
+            self.track = Some(path.to_path_buf());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, result) = mpsc::channel();
+            let (folder, path, flag, ctx) = (
+                self.folder.clone(),
+                path.to_path_buf(),
+                Arc::clone(&cancel),
+                ctx.clone(),
+            );
+            let spawned = thread::Builder::new()
+                .name("waveform".into())
+                .spawn(move || {
+                    let file = cache_name(&path).map(|name| folder.join(name));
+                    let peaks = file
+                        .as_deref()
+                        .and_then(|file| load_cached(file, &path))
+                        .or_else(|| {
+                            let peaks = waveform(&path, &flag).ok()?;
+                            if let Some(file) = &file {
+                                save_cached(file, &path, &peaks);
+                            }
+                            Some(peaks)
+                        });
+                    if tx.send(peaks).is_ok() {
+                        ctx.request_repaint();
+                    }
+                });
+            if spawned.is_ok() {
+                self.job = Some(Job { cancel, result });
+            }
+        }
+        if let Some(job) = &self.job
+            && let Ok(peaks) = job.result.try_recv()
+        {
+            self.peaks = peaks.map(Arc::from);
+            self.job = None;
+        }
+        self.peaks.clone()
+    }
+
+    /// Stops a running job and drops the current waveform.
+    pub fn forget(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Relaxed);
+        }
+        self.track = None;
+        self.peaks = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(hz: f32, rate: u32, amplitude: f32) -> Vec<f32> {
+        (0..FFT_SIZE)
+            .map(|i| amplitude * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin())
+            .collect()
+    }
+
+    #[test]
+    fn fft_finds_a_pure_tone() {
+        let rate = 44_100;
+        let hz = 1_000.0;
+        let mut re = sine(hz, rate, 1.0);
+        let mut im = vec![0.0; FFT_SIZE];
+        fft(&mut re, &mut im);
+        let loudest = (1..FFT_SIZE / 2)
+            .max_by(|a, b| re[*a].hypot(im[*a]).total_cmp(&re[*b].hypot(im[*b])))
+            .unwrap();
+        let expected = (hz * FFT_SIZE as f32 / rate as f32).round() as usize;
+        assert!(loudest.abs_diff(expected) <= 1, "{loudest} vs {expected}");
+    }
+
+    #[test]
+    fn spectrum_lights_the_band_of_the_tone_and_falls_in_silence() {
+        let rate = 48_000;
+        let mut spectrum = Spectrum {
+            window: sine(1_000.0, rate, 0.5),
+            ..Default::default()
+        };
+        spectrum.analyse(rate, 0.03);
+        let loudest = (0..BANDS)
+            .max_by(|a, b| spectrum.levels[*a].total_cmp(&spectrum.levels[*b]))
+            .unwrap();
+        let centre = |band: usize| {
+            let ratio = HIGH_HZ / LOW_HZ;
+            LOW_HZ * ratio.powf((band as f32 + 0.5) / BANDS as f32)
+        };
+        assert!((centre(loudest) / 1_000.0).log2().abs() < 0.4);
+        // A −6 dBFS tone sits near the top of the 66 dB range.
+        assert!(spectrum.levels[loudest] > 0.8);
+        assert!(spectrum.levels[0] < 0.3);
+
+        spectrum.window = vec![0.0; FFT_SIZE];
+        spectrum.analyse(rate, 0.1);
+        assert!(spectrum.levels[loudest] < 1.0 && spectrum.levels[loudest] > 0.5);
+        spectrum.fall(2.0);
+        assert!(spectrum.is_silent());
+    }
+
+    #[test]
+    fn reduce_keeps_the_loudest_peak_of_each_point() {
+        let mut peaks = vec![0.1; WAVEFORM_POINTS * 3];
+        peaks[4] = 1.0;
+        let reduced = reduce(&peaks);
+        assert_eq!(reduced.len(), WAVEFORM_POINTS);
+        assert_eq!(reduced[1], 255);
+        assert_eq!(reduced[0], 26);
+        // Short tracks are stretched instead of leaving gaps.
+        assert_eq!(reduce(&[0.5, 1.0]).len(), WAVEFORM_POINTS);
+        assert!(reduce(&[]).iter().all(|peak| *peak == 0));
+    }
+
+    #[test]
+    fn waveform_is_computed_once_and_then_read_from_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("tone.wav");
+        // 16-bit stereo at 8 kHz: a silent first second, a loud second one.
+        let mut data = Vec::new();
+        for i in 0..16_000 {
+            let value: i16 = if i < 8_000 { 0 } else { i16::MAX / 2 };
+            data.extend_from_slice(&value.to_le_bytes());
+            data.extend_from_slice(&(-value).to_le_bytes());
+        }
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for field in [16_u32, 0x0002_0001, 8_000, 32_000, 0x0010_0004] {
+            wav.extend_from_slice(&field.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        fs::write(&track, wav).unwrap();
+
+        let peaks = waveform(&track, &AtomicBool::new(false)).unwrap();
+        assert_eq!(peaks.len(), WAVEFORM_POINTS);
+        assert_eq!(peaks[10], 0);
+        assert!((126..=129).contains(&peaks[WAVEFORM_POINTS - 10]));
+
+        let file = dir.path().join("cache").join(cache_name(&track).unwrap());
+        save_cached(&file, &track, &peaks);
+        assert_eq!(load_cached(&file, &track), Some(peaks));
+        // Another path with the same name never reads this entry.
+        assert_eq!(load_cached(&file, &dir.path().join("other.wav")), None);
+        assert!(waveform(&track, &AtomicBool::new(true)).is_err());
+    }
+}

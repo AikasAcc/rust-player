@@ -87,6 +87,8 @@ To convert, select tracks and right-click → **Convert…**: choose FLAC, MP3, 
 
 To fix tags, right-click → **Edit tags…** (separate several artists or genres with `;`) or **Tags from MusicBrainz…**, which finds the album online, shows the new tags for every file and only writes after you confirm. **Cover → Embed image…** and **Cover → Save embedded cover to folder** add or export front covers.
 
+**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time.
+
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
 **Settings → Columns** adds your own columns between title and time, for example
