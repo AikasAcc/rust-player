@@ -580,6 +580,8 @@ pub struct Library {
     pub global_hotkeys: Vec<crate::hotkeys::Binding>,
     /// Album list levels separated by `|`; empty uses the default view.
     pub album_list_format: String,
+    /// Converter presets and encoder paths.
+    pub converter: crate::convert::Settings,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -631,6 +633,7 @@ impl Default for Library {
             window_title_format: String::new(),
             global_hotkeys: Vec::new(),
             album_list_format: String::new(),
+            converter: Default::default(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

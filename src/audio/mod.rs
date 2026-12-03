@@ -1,6 +1,6 @@
 mod ape;
 mod convert;
-mod decoder;
+pub(crate) mod decoder;
 pub(crate) mod dsd;
 pub mod dsp;
 mod exclusive;

@@ -8,6 +8,7 @@ mod audio_ui;
 mod background;
 #[cfg(test)]
 mod benchmarks;
+mod convert;
 mod cue;
 mod diagnostics;
 mod digest;
@@ -949,6 +950,8 @@ struct Player {
     folder_watch: folder_watch::FolderWatch,
     rename_dialog: Option<ui::rename_dialog::RenameDialog>,
     rename_job: Option<ui::rename_dialog::RenameJob>,
+    convert_dialog: Option<ui::convert_dialog::ConvertDialog>,
+    encoders: ui::convert_dialog::EncoderScan,
     /// The last rename, until it is undone.
     last_rename: Option<rename::Journal>,
     /// Bumped when indexed metadata or playlist contents change, so the
@@ -1129,6 +1132,8 @@ impl Player {
             folder_watch: folder_watch::FolderWatch::default(),
             rename_dialog: None,
             rename_job: None,
+            convert_dialog: None,
+            encoders: Default::default(),
             last_rename: None,
             library_generation: 0,
             indexing: HashMap::new(),
@@ -3145,6 +3150,7 @@ impl eframe::App for Player {
 
         self.dialogs(ctx);
         self.rename_dialog(ctx);
+        self.convert_dialog(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);
         }

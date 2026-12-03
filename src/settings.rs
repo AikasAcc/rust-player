@@ -27,6 +27,7 @@ pub enum Page {
     Appearance,
     Columns,
     Hotkeys,
+    Converter,
     Integrations,
     About,
 }
@@ -51,6 +52,7 @@ impl Player {
                         (Page::Appearance, "Appearance"),
                         (Page::Columns, "Columns"),
                         (Page::Hotkeys, "Hotkeys"),
+                        (Page::Converter, "Converter"),
                         (Page::Integrations, "Integrations"),
                         (Page::About, "About"),
                     ] {
@@ -188,6 +190,7 @@ impl Player {
                             .show(ui, |ui| changed |= self.column_settings(ui));
                     }
                     Page::Hotkeys => changed |= self.hotkey_settings(ui),
+                    Page::Converter => changed |= self.converter_settings(ui),
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);
                         changed |= ui

@@ -1,4 +1,5 @@
 mod album_list;
+pub(crate) mod convert_dialog;
 mod dialogs;
 mod header;
 mod inspector;

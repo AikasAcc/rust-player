@@ -43,7 +43,14 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 - **Added:** Same-name `.lrc` and `.txt` lyrics move along (can be turned off). Optionally, folders left empty are removed. Playlists, play statistics, favorites and covers follow the files.
 - **Added:** **Tools → Undo last rename** moves the files of the last rename back, also after a restart, and removes the folders the rename created.
 
-## v0.9.0
+**Converter**
+
+- **Added:** Right-click tracks → **Convert…** turns them into FLAC, MP3 (V0, V2 or 320 kbps), Opus (96, 128 or 160 kbps), AAC (.m4a) or WAV. Anything Rust Player can play can be converted, including APE, WavPack, DSD and tracks of a CUE sheet.
+- **Added:** Conversion uses encoders you already have: `flac.exe`, `lame.exe` and `opusenc.exe`, or `ffmpeg.exe` for all formats. They are found on PATH or set under **Settings → Converter**; Rust Player downloads nothing. WAV needs no encoder.
+- **Added:** Converted files go next to the source or below a folder you choose, named by a pattern such as `%album artist%\[%date% - ]%album%\%tracknumber% %title%` or **Same name as the source**. A preview shows every name first; existing files are never replaced.
+- **Added:** Tags and embedded covers are copied into the new files. ReplayGain tags can be copied, left out, or measured again on the converted file.
+- **Added:** Several files convert at once (**Settings → Converter → Files at once**), with a progress bar per file and **Cancel**. A cancelled or failed file leaves nothing half-written behind. Your source files are only read.
+
 
 **Starting and switching tracks**
 

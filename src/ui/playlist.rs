@@ -262,6 +262,7 @@ impl Player {
             let mut favorite_many = None;
             let mut tag_many = None;
             let mut rename_many = None;
+            let mut convert_many = None;
             let mut remove_many = None;
             let header_columns: Vec<(String, f32, bool)> = self
                 .library
@@ -551,6 +552,18 @@ impl Player {
                                 rename_many = Some(targets.clone());
                                 ui.close();
                             }
+                            if ui
+                                .add_enabled(
+                                    self.convert_dialog
+                                        .as_ref()
+                                        .is_none_or(|dialog| !dialog.running()),
+                                    egui::Button::new(format!("Convert…{suffix}")),
+                                )
+                                .clicked()
+                            {
+                                convert_many = Some(targets.clone());
+                                ui.close();
+                            }
                             ui.separator();
                             if ui
                                 .add_enabled(
@@ -626,6 +639,9 @@ impl Player {
             }
             if let Some(indices) = rename_many {
                 self.open_rename_dialog(list, &indices);
+            }
+            if let Some(indices) = convert_many {
+                self.open_convert_dialog(list, &indices, ui.ctx());
             }
             if let Some(indices) = remove_many {
                 self.remove_tracks(list, &indices);

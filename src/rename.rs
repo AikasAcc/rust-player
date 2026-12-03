@@ -104,6 +104,17 @@ pub fn clean_component(name: &str) -> String {
 
 /// The target path for one track, without checking the disk.
 pub fn target(script: &Script, options: &Options, old: &Path, info: Option<&TrackInfo>) -> PathBuf {
+    target_with_extension(script, options, old, info, old.extension())
+}
+
+/// Like `target`, with another file extension (used by the converter).
+pub fn target_with_extension(
+    script: &Script,
+    options: &Options,
+    old: &Path,
+    info: Option<&TrackInfo>,
+    extension: Option<&std::ffi::OsStr>,
+) -> PathBuf {
     let fields = Track::new(info, old);
     let text = script.format(&SafeFields(&fields));
     let mut parts = text
@@ -126,7 +137,7 @@ pub fn target(script: &Script, options: &Options, old: &Path, info: Option<&Trac
     for part in parts {
         path.push(clean_component(part));
     }
-    if let Some(extension) = old.extension() {
+    if let Some(extension) = extension {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(".");
         name.push(extension);

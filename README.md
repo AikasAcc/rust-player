@@ -83,6 +83,8 @@ Use **Sort by** to choose **Title**, **Artist**, **Album**, or **Duration**. For
 
 To tidy files on disk, select tracks and right-click → **Rename / move files…**. Choose a pattern such as `%album artist%\[%date% - ]%album%\%tracknumber% %title%` or a preset, check the preview, then rename. Invalid characters are replaced, name conflicts are skipped and nothing is overwritten. Lyrics files move along, and playlists and play statistics follow. **Tools → Undo last rename** puts everything back.
 
+To convert, select tracks and right-click → **Convert…**: choose FLAC, MP3, Opus, AAC or WAV, a destination and a file name pattern, then start. Tags and covers are copied; ReplayGain can be kept, left out or measured again. Rust Player uses `flac`, `lame`, `opusenc` or `ffmpeg` if they are installed (on PATH or set under **Settings → Converter**) and never downloads an encoder; WAV works without one. Several files convert in parallel and can be cancelled.
+
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
 **Settings → Columns** adds your own columns between title and time, for example
