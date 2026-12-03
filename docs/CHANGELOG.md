@@ -23,6 +23,13 @@ Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes
 - **Added:** An optional window title expression, shown in the taskbar and Alt+Tab while a track is loaded.
 - **Changed:** Nothing changes until you add a column or a format; the title column keeps its artist link and the album headers stay as before.
 
+**Opus and global hotkeys**
+
+- **Added:** Opus playback (`.opus`, and Opus inside WebM, MKA and MKV) with the pure-Rust `symphonia-opus` decoder. Ogg Opus plays gaplessly: the encoder delay at the start and the padding at the end are removed, and seeking lands on the requested time.
+- **Added:** ReplayGain uses the `R128_TRACK_GAIN` and `R128_ALBUM_GAIN` tags of Opus files when no ReplayGain tags are present, converted from the R128 reference level (−23 LUFS) to ReplayGain's (−18 LUFS).
+- **Added:** **Settings → Hotkeys** assigns system-wide keys for Play/Pause, Stop, Next, Previous, seeking 5 s, volume, Mute, Favorite, Shuffle and showing the window. They work while Rust Player is minimized or in the background. Letters and digits need Ctrl, Alt or Shift; F-keys also work alone. Keys used for two actions, or already taken by another program, are marked; taken keys are retried every few seconds and become active once the other program releases them. No hotkeys are set by default.
+- **Not yet:** Musepack (`.mpc`). The only pure-Rust decoder is at an early stage and does not plug into Symphonia, so it is left out for now.
+
 ## v0.9.0
 
 **Starting and switching tracks**

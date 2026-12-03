@@ -25,7 +25,7 @@ Building from source requires the Windows SDK resource compiler with the MSVC to
 
 ## Settings and media keys
 
-Open **Settings** from the toolbar. **General** controls keyboard media keys. **Audio** selects the output device and shows the audio path. **Playback** controls startup restore and lets **Previous** restart the current track once playback passes three seconds. **Appearance** opens the theme and font editor. **Integrations** provides access to lyrics, Discord, Last.fm, and plugins.
+Open **Settings** from the toolbar. **General** controls keyboard media keys. **Hotkeys** assigns system-wide keys (for example Ctrl+Alt+P for Play/Pause) that work while another program has focus; keys another program already uses are reported there. **Audio** selects the output device and shows the audio path. **Playback** controls startup restore and lets **Previous** restart the current track once playback passes three seconds. **Appearance** opens the theme and font editor. **Integrations** provides access to lyrics, Discord, Last.fm, and plugins.
 
 Windows System Media Transport Controls handle **Play/Pause**, **Previous** and **Next** while Rust Player is the active Windows media session, including when its window is minimized. Windows can show the track title, artist, album and local cover in its media controls. If registration fails, **General** reports whether the keys are available while Rust Player has focus.
 
@@ -37,7 +37,7 @@ If `library.json` cannot be read, Rust Player saves a copy as `library.invalid-*
 
 ## Audio output
 
-The player decodes MPEG audio (MP1/MP2/MP3), FLAC, WAV, Ogg Vorbis, AAC, M4A/ALAC, AIFF, Monkey's Audio (`.ape`), WavPack (`.wv`), and supported audio inside CAF, MKA and MKV. ADPCM inside WAV and CAF is supported as well; in MKV with video, Rust Player uses the first decodable audio track. WavPack integer and float files seek normally; hybrid files decode the `.wv` part without an optional `.wvc` correction file, and DSD stored inside WavPack is not handled. DSF and DFF files play as DSD-to-PCM conversion (up to 96 kHz), not as native DSD or DoP. CAF, AIFF and MKV containers can also hold encodings the player cannot decode.
+The player decodes MPEG audio (MP1/MP2/MP3), FLAC, WAV, Ogg Vorbis, AAC, M4A/ALAC, AIFF, Opus (`.opus`, and Opus inside WebM/MKA), Monkey's Audio (`.ape`), WavPack (`.wv`), and supported audio inside CAF, MKA and MKV. ADPCM inside WAV and CAF is supported as well; in MKV with video, Rust Player uses the first decodable audio track. WavPack integer and float files seek normally; hybrid files decode the `.wv` part without an optional `.wvc` correction file, and DSD stored inside WavPack is not handled. DSF and DFF files play as DSD-to-PCM conversion (up to 96 kHz), not as native DSD or DoP. CAF, AIFF and MKV containers can also hold encodings the player cannot decode.
 
 Open or drop an external CUE sheet, whether it references one file or several, to add its tracks with their `INDEX 01` boundaries and titles. A CUE sheet embedded as text in a FLAC file is recognized as well. Each track keeps its own source file; the last track of a file plays to that file's end. The CUE sheet and its source files stay on disk. Rust Player can re-import its own M3U8 exports containing these entries. Other players can open the original CUE sheet.
 

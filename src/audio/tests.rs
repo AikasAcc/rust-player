@@ -470,7 +470,7 @@ fn extra_codecs_are_compiled_in() {
         CodecParameters,
     };
 
-    let registry = symphonia::default::get_codecs();
+    let registry = super::opus::codecs();
     for codec in [CODEC_TYPE_MP1, CODEC_TYPE_MP2] {
         let mut params = CodecParameters::new();
         params.codec = codec;

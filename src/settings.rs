@@ -26,6 +26,7 @@ pub enum Page {
     Playback,
     Appearance,
     Columns,
+    Hotkeys,
     Integrations,
     About,
 }
@@ -49,6 +50,7 @@ impl Player {
                         (Page::Playback, "Playback"),
                         (Page::Appearance, "Appearance"),
                         (Page::Columns, "Columns"),
+                        (Page::Hotkeys, "Hotkeys"),
                         (Page::Integrations, "Integrations"),
                         (Page::About, "About"),
                     ] {
@@ -185,6 +187,7 @@ impl Player {
                             .max_height(height)
                             .show(ui, |ui| changed |= self.column_settings(ui));
                     }
+                    Page::Hotkeys => changed |= self.hotkey_settings(ui),
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);
                         changed |= ui
@@ -225,6 +228,9 @@ impl Player {
                     }
                 }
             });
+        if page != Page::Hotkeys || !open {
+            self.hotkey_recording = None;
+        }
         self.dialogs.settings_page = open.then_some(page);
         if !open && let Some(draft) = self.theme_draft.take() {
             self.restore_applied_theme(ctx, &draft);

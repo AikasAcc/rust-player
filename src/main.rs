@@ -14,6 +14,7 @@ mod file_assoc;
 mod fonts;
 mod gain;
 mod gapless_ui;
+mod hotkeys;
 mod lastfm;
 mod library;
 mod listening;
@@ -902,6 +903,12 @@ struct Player {
     taskbar: Option<taskbar::Taskbar>,
     window_chrome: Option<window_chrome::NativeChrome>,
     media_keys: Result<media_keys::MediaKeys, String>,
+    global_hotkeys: Option<hotkeys::GlobalHotkeys>,
+    /// Bindings last sent to the hotkey thread.
+    hotkeys_applied: Option<Vec<hotkeys::Binding>>,
+    /// Action whose new keys Settings is waiting for.
+    hotkey_recording: Option<hotkeys::Action>,
+    hotkeys_retry_at: Option<Instant>,
 
     artwork_url: String,
     track_search: String,
@@ -1078,6 +1085,10 @@ impl Player {
             taskbar: None,
             window_chrome: None,
             media_keys: Err("Windows media session not initialized".into()),
+            global_hotkeys: None,
+            hotkeys_applied: None,
+            hotkey_recording: None,
+            hotkeys_retry_at: None,
 
             artwork_url: String::new(),
             track_search: String::new(),
@@ -2820,7 +2831,7 @@ impl Player {
     /// foobar-style global keys. Skipped while a widget has keyboard focus so
     /// typing in the search box or a settings field never changes playback.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|memory| memory.focused().is_some()) {
+        if self.hotkey_recording.is_some() || ctx.memory(|memory| memory.focused().is_some()) {
             return;
         }
         let candidates = [
@@ -3000,6 +3011,8 @@ impl eframe::App for Player {
         self.update_audio(ctx);
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
+        self.sync_global_hotkeys(ctx);
+        self.run_global_hotkeys(ctx);
         self.handle_shortcuts(ctx);
         let mut dropped: Vec<PathBuf> = ctx.input(|input| {
             input

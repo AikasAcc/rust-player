@@ -60,7 +60,7 @@ pub fn timed_lyrics(text: &str) -> Vec<(Duration, String)> {
 
 pub const AUDIO: &[&str] = &[
     "mp3", "mp1", "mp2", "flac", "wav", "ogg", "m4a", "aac", "alac", "aiff", "aif", "aifc", "caf",
-    "mka", "mkv", "ape", "dsf", "dff", "wv", "cue",
+    "mka", "mkv", "opus", "webm", "ape", "dsf", "dff", "wv", "cue",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -570,6 +570,8 @@ pub struct Library {
     pub group_format: String,
     /// Window title while a track is loaded; empty keeps "Rust Player".
     pub window_title_format: String,
+    /// System-wide hotkeys; empty by default.
+    pub global_hotkeys: Vec<crate::hotkeys::Binding>,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -619,6 +621,7 @@ impl Default for Library {
             columns: Vec::new(),
             group_format: String::new(),
             window_title_format: String::new(),
+            global_hotkeys: Vec::new(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

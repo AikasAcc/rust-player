@@ -3,7 +3,7 @@ use std::{borrow::Cow, fs::File, io::ErrorKind, path::Path, time::Duration};
 use symphonia::{
     core::{
         audio::{AudioBufferRef, SampleBuffer},
-        codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_NULL, Decoder, DecoderOptions},
+        codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_NULL, CODEC_TYPE_OPUS, Decoder, DecoderOptions},
         conv::ConvertibleSample,
         errors::Error,
         formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track},
@@ -12,7 +12,7 @@ use symphonia::{
         probe::Hint,
         units::{Time, TimeBase},
     },
-    default::{get_codecs, get_probe},
+    default::get_probe,
 };
 
 #[derive(Clone, Debug)]
@@ -84,7 +84,7 @@ fn audio_track(reader: &dyn FormatReader) -> Option<&Track> {
     // rule so a probe failure still produces the usual error message.
     let decodable = |track: &&Track| {
         track.codec_params.codec != CODEC_TYPE_NULL
-            && get_codecs()
+            && super::opus::codecs()
                 .make(&track.codec_params, &DecoderOptions::default())
                 .is_ok()
     };
@@ -142,12 +142,19 @@ struct SymphoniaSource {
     initial_pending: bool,
     verifying: bool,
     start_ts: u64,
+    /// Opus pre-skip: timestamps count it, playback positions do not.
+    pre_skip: u64,
 }
 
 impl SymphoniaSource {
     fn seek(&mut self, position: Duration, info: &SourceFormat, cue: bool) -> Result<(), String> {
         let time = Time::new(position.as_secs(), f64::from(position.subsec_nanos()) / 1e9);
-        let target = if let Some(base) = self.time_base.filter(|_| cue) {
+        let target = if self.pre_skip > 0 {
+            SeekTo::TimeStamp {
+                ts: frames_for(position, info.rate).saturating_add(self.pre_skip),
+                track_id: self.id,
+            }
+        } else if let Some(base) = self.time_base.filter(|_| cue) {
             let frame = u128::from(frames_for(position, info.rate));
             let ts =
                 frame * u128::from(base.denom) / (u128::from(base.numer) * u128::from(info.rate));
@@ -282,7 +289,7 @@ impl Source {
             let id = track.id;
             let params = track.codec_params.clone();
             let verifying = options.verify_flac && params.codec == CODEC_TYPE_FLAC && cue.is_none();
-            let mut decoder = get_codecs()
+            let mut decoder = super::opus::codecs()
                 .make(&params, &DecoderOptions { verify: verifying })
                 .map_err(|error| error.to_string())?;
             // Inspect a decoded packet. Container bits and the decoder sample type can differ.
@@ -307,12 +314,18 @@ impl Source {
                 return Err("Unsupported source channel count".into());
             }
             let time_base = params.time_base.or_else(|| Some(TimeBase::new(1, rate)));
+            let pre_skip = if params.codec == CODEC_TYPE_OPUS {
+                u64::from(params.delay.unwrap_or(0))
+            } else {
+                0
+            };
             let full_duration = params
                 .n_frames
+                .map(|frames| frames.saturating_sub(pre_skip))
                 .zip(time_base)
                 .and_then(|(frames, base)| duration(frames, base));
             let info = SourceFormat {
-                codec: get_codecs()
+                codec: super::opus::codecs()
                     .get_codec(params.codec)
                     .map_or("Unknown", |desc| desc.short_name),
                 rate,
@@ -332,6 +345,7 @@ impl Source {
                     initial_pending: true,
                     verifying,
                     start_ts: params.start_ts,
+                    pre_skip,
                 }),
                 info,
                 full_duration,

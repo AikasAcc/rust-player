@@ -6,6 +6,7 @@ pub mod dsp;
 mod exclusive;
 mod gapless;
 pub mod loudness;
+pub(crate) mod opus;
 mod pcm;
 pub mod replaygain;
 pub mod setup;
