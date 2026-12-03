@@ -228,10 +228,17 @@ impl Player {
             let mut favorite_many = None;
             let mut tag_many = None;
             let mut remove_many = None;
+            let header_columns: Vec<(String, f32, bool)> = self
+                .library
+                .columns
+                .iter()
+                .map(|column| (column.name.clone(), column.width, column.align_right))
+                .collect();
             let _ = playlist_columns(
                 ui,
                 height,
                 ["", "#", "Title", "Time"],
+                &header_columns,
                 RowFlags {
                     header: true,
                     ..RowFlags::default()
@@ -338,13 +345,35 @@ impl Player {
                             .as_ref()
                             .is_some_and(|p| self.library.row_is_playing(list, index, p.id));
                         let metadata = view.and_then(|view| view.tracks.get(index));
-                        let title = metadata
-                            .map(|track| track.title.clone())
-                            .unwrap_or_else(|| file_title(path));
-                        let artist = metadata.and_then(|track| {
-                            (!track.artist.is_empty() && track.artist != track.album_artist)
-                                .then(|| track.artist.clone())
-                        });
+                        let fields = crate::title_format::Track {
+                            info: metadata,
+                            path,
+                        };
+                        let custom_title = self.library.title_format.trim();
+                        let (title, artist) = if custom_title.is_empty() {
+                            let title = metadata
+                                .map(|track| track.title.clone())
+                                .unwrap_or_else(|| file_title(path));
+                            let artist = metadata.and_then(|track| {
+                                (!track.artist.is_empty() && track.artist != track.album_artist)
+                                    .then(|| track.artist.clone())
+                            });
+                            (title, artist)
+                        } else {
+                            (self.formats.get(custom_title).format(&fields), None)
+                        };
+                        let extra: Vec<(String, f32, bool)> = self
+                            .library
+                            .columns
+                            .iter()
+                            .map(|column| {
+                                (
+                                    self.formats.get(&column.format).format(&fields),
+                                    column.width,
+                                    column.align_right,
+                                )
+                            })
+                            .collect();
                         let title = if metadata.is_some_and(|t| t.missing) {
                             format!("Missing · {title}")
                         } else {
@@ -367,6 +396,7 @@ impl Player {
                             ui,
                             height,
                             [marker, &number, &title, &duration],
+                            &extra,
                             RowFlags {
                                 active,
                                 selected,

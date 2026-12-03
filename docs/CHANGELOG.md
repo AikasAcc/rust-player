@@ -11,6 +11,14 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## Unreleased
+
+**Playlist columns**
+
+- **Added:** **Settings → Columns** lets you add your own playlist columns between title and time, such as Year, Genre, Format or Folder, and reorder, resize or remove them. Columns that do not fit a narrow window hide from the left.
+- **Added:** Columns and the title column accept title-format expressions in the style of foobar2000: fields like `%album artist%`, optional sections in `[ ]`, quoted text in `' '` and functions like `$if2`, `$upper`, `$num` or `$replace`. A preview shows the result for the selected track; a broken expression shows what is wrong.
+- **Changed:** Nothing changes until you add a column; the title column keeps its artist link unless you give it a format.
+
 ## v0.9.0
 
 **Starting and switching tracks**

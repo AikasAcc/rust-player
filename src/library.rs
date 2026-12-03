@@ -390,6 +390,11 @@ pub struct Library {
     pub volume_before_mute: f32,
     pub check_for_updates: bool,
     pub track_artwork: bool,
+    /// Title-format expression for the title column; empty keeps the
+    /// built-in title with its artist link.
+    pub title_format: String,
+    /// Extra playlist columns between title and time.
+    pub columns: Vec<crate::title_format::Column>,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -435,6 +440,8 @@ impl Default for Library {
             volume_before_mute: 0.7,
             check_for_updates: true,
             track_artwork: false,
+            title_format: String::new(),
+            columns: Vec::new(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

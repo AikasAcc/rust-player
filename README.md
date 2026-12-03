@@ -81,6 +81,13 @@ Use **Sort by** to choose **Title**, **Artist**, **Album**, or **Duration**. For
 
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
+**Settings → Columns** adds your own columns between title and time, for example
+**Year**, **Genre**, **Format** or **Folder**, and can replace the title column. Each
+column is a title-format expression in the style of foobar2000: `%album artist%`
+inserts a tag, `[ (%date%)]` appears only when the year is known, and functions such
+as `$if2(%album artist%,%artist%)` or `$upper(%ext%)` transform the text. Each
+expression shows a live preview; **Format syntax** lists all fields and functions.
+
 Hover the Rust Player icon on the Windows taskbar to use **Previous**, **Play/Pause**, **Next**, and **Shuffle** in the thumbnail preview.
 
 Right-click a playlist for **Pin**, **Rename**, **Copy**, **Delete**, and **Export**. The **Favorites** playlist appears first, followed by playlists you have pinned. Drag a playlist within its pinned or unpinned group to change its position. Right-click a pinned playlist and choose **Unpin** to restore its original position. Copy makes another playlist inside Rust Player. Export creates a UTF-8 M3U8 with absolute file paths in the playlist's stored order. Use **Import…** to read local tracks from M3U, M3U8, or PLS files. Relative paths are based on the imported playlist's folder. Remote streams are skipped.

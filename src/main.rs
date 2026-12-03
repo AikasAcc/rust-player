@@ -32,6 +32,7 @@ mod tagging;
 mod taskbar;
 mod theme;
 mod thumbnails;
+mod title_format;
 #[cfg(test)]
 mod track_id_tests;
 mod track_open;
@@ -885,6 +886,7 @@ struct Player {
     status_timer: StatusTimer,
     updater: update::State,
     thumbs: thumbnails::Cache,
+    formats: title_format::Cache,
 
     listening: listening::Listening,
     listening_ranks: Option<listening::Rankings>,
@@ -1058,6 +1060,7 @@ impl Player {
             status_timer: StatusTimer::new(),
             updater,
             thumbs: thumbnails::Cache::new(ctx),
+            formats: title_format::Cache::default(),
 
             listening,
             listening_ranks: None,
@@ -3276,11 +3279,15 @@ fn artist_filter_link(
 }
 
 /// `artist` carries the value and whether its filter clause is already active.
-/// The returned bool is true when the artist link was clicked.
+/// `extra` holds the custom columns (text, width, right-aligned) drawn
+/// between title and time. The returned bool is true when the artist link was
+/// clicked.
+#[allow(clippy::too_many_arguments)]
 fn playlist_columns(
     ui: &mut egui::Ui,
     height: f32,
     text: [&str; 4],
+    extra: &[(String, f32, bool)],
     flags: RowFlags,
     tooltip: &str,
     artwork: Option<Option<egui::TextureId>>,
@@ -3307,23 +3314,57 @@ fn playlist_columns(
     let left = rect.left();
     // Leave room for an hours field and both gutters at the selected font size.
     let time_width = 14.0 + egui::TextStyle::Body.resolve(ui.style()).size * 4.1;
+    let time_start = (rect.right() - time_width).max(left + 92.0);
+    // Custom columns take room from the title, which keeps at least 120 px;
+    // the leftmost ones are dropped first when the window is narrow.
+    let mut title_end = time_start;
+    let mut shown = 0;
+    for (_, width, _) in extra.iter().rev() {
+        if title_end - width < left + 92.0 + 120.0 {
+            break;
+        }
+        title_end -= width;
+        shown += 1;
+    }
     let boundaries = [
         left,
         left + 22.0,
         left + 70.0,
         left + 92.0,
-        (rect.right() - time_width).max(left + 92.0),
+        time_start,
         rect.right(),
     ];
+    let color = if flags.header {
+        ui.visuals().weak_text_color()
+    } else if flags.active {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+    let mut x = title_end;
+    for (content, width, right) in &extra[extra.len() - shown..] {
+        let cell = Rect::from_min_max(
+            pos2(x + 7.0, rect.top()),
+            pos2(x + width - 7.0, rect.bottom()),
+        );
+        let align = if *right { Align::Max } else { Align::Min };
+        playlist_text(ui, cell, content, align, color);
+        x += width;
+    }
     for (column, content) in text.into_iter().enumerate() {
         // Skip the heart gap reserved between number and title.
         let start = if column >= 2 { column + 1 } else { column };
         if boundaries[start + 1] <= boundaries[start] {
             continue;
         }
+        let end = if column == 2 {
+            title_end
+        } else {
+            boundaries[start + 1]
+        };
         let clip = Rect::from_min_max(
             pos2(boundaries[start], rect.top()),
-            pos2(boundaries[start + 1], rect.bottom()),
+            pos2(end, rect.bottom()),
         );
         let x = boundaries[start] + 7.0;
         let x = if column == 2
@@ -3348,13 +3389,6 @@ fn playlist_columns(
             x + size + 6.0
         } else {
             x
-        };
-        let color = if flags.header {
-            ui.visuals().weak_text_color()
-        } else if flags.active {
-            ui.visuals().selection.stroke.color
-        } else {
-            ui.visuals().text_color()
         };
         let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(clip.right() - 7.0, rect.bottom()));
         if column == 2

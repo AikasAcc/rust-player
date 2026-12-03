@@ -10,6 +10,7 @@ pub enum Page {
     Audio,
     Playback,
     Appearance,
+    Columns,
     Integrations,
     About,
 }
@@ -32,6 +33,7 @@ impl Player {
                         (Page::Audio, "Audio"),
                         (Page::Playback, "Playback"),
                         (Page::Appearance, "Appearance"),
+                        (Page::Columns, "Columns"),
                         (Page::Integrations, "Integrations"),
                         (Page::About, "About"),
                     ] {
@@ -161,6 +163,13 @@ impl Player {
                         self.begin_theme_edit();
                         self.theme_editor(ui);
                     }
+                    Page::Columns => {
+                        let height = (ctx.content_rect().height() - 120.0).clamp(100.0, 560.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("column settings")
+                            .max_height(height)
+                            .show(ui, |ui| changed |= self.column_settings(ui));
+                    }
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);
                         changed |= ui
@@ -208,6 +217,147 @@ impl Player {
         if changed {
             self.save();
         }
+    }
+
+    /// Title format for the title column and the custom playlist columns,
+    /// each with a live preview on the first selected (or first) track.
+    fn column_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::title_format::{Column, PRESETS, Script, Track};
+        let list = self.library.selected;
+        let sample = self.library.playlists.get(list).and_then(|playlist| {
+            let index = self.track_selection.iter().min().copied().unwrap_or(0);
+            let path = playlist.tracks.get(index)?;
+            let info = self
+                .views
+                .get(&list)
+                .and_then(|view| view.tracks.get(index));
+            Some((path.clone(), info.cloned()))
+        });
+        let preview = |ui: &mut egui::Ui, source: &str| match Script::parse(source) {
+            Err(error) => {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            Ok(script) => {
+                if let Some((path, info)) = &sample {
+                    let text = script.format(&Track {
+                        info: info.as_ref(),
+                        path,
+                    });
+                    ui.weak(format!("Preview: {text}"));
+                }
+            }
+        };
+        let mut changed = false;
+        ui.strong("Title column");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut self.library.title_format)
+                    .hint_text("Built-in: title with artist link")
+                    .desired_width(f32::INFINITY),
+            )
+            .changed();
+        if !self.library.title_format.trim().is_empty() {
+            preview(ui, self.library.title_format.trim());
+        }
+        ui.add_space(6.0);
+        ui.strong("Extra columns");
+        ui.weak("Shown between title and time, left to right. In a narrow window the leftmost ones hide first.");
+        let mut action = None;
+        let count = self.library.columns.len();
+        for (index, column) in self.library.columns.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut column.name).desired_width(90.0))
+                        .on_hover_text("Column header")
+                        .changed();
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut column.format).desired_width(200.0))
+                        .on_hover_text("Title-format expression")
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut column.width)
+                                .range(30.0..=600.0)
+                                .suffix(" px"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut column.align_right, "Right-aligned")
+                        .changed();
+                    if ui.add_enabled(index > 0, egui::Button::new("↑")).clicked() {
+                        action = Some((index, -1));
+                    }
+                    if ui
+                        .add_enabled(index + 1 < count, egui::Button::new("↓"))
+                        .clicked()
+                    {
+                        action = Some((index, 1));
+                    }
+                    if ui.button("Remove").clicked() {
+                        action = Some((index, 0));
+                    }
+                });
+                preview(ui, &column.format);
+                ui.separator();
+            });
+        }
+        if let Some((index, step)) = action {
+            match step {
+                0 => {
+                    self.library.columns.remove(index);
+                }
+                -1 => self.library.columns.swap(index, index - 1),
+                _ => self.library.columns.swap(index, index + 1),
+            }
+            changed = true;
+        }
+        ui.menu_button("Add column", |ui| {
+            for (name, format, width, align_right) in PRESETS {
+                if ui.button(*name).on_hover_text(*format).clicked() {
+                    self.library.columns.push(Column {
+                        name: (*name).into(),
+                        format: (*format).into(),
+                        width: *width,
+                        align_right: *align_right,
+                    });
+                    changed = true;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Custom").clicked() {
+                self.library.columns.push(Column {
+                    name: "Custom".into(),
+                    format: "[%artist% - ]%title%".into(),
+                    ..Column::default()
+                });
+                changed = true;
+                ui.close();
+            }
+        });
+        ui.add_space(6.0);
+        ui.collapsing("Format syntax", |ui| {
+            ui.label(
+                "%artist%  a field; prints ? when missing\n\
+                 [ … ]  shown only if a field inside was found\n\
+                 ' … '  literal text, for characters like % [ ] $ ( ) ,\n\
+                 $if(cond,then[,else])  $if2(a,b)  $if3(a,b,…,else)\n\
+                 $not(x)  $and(…)  $or(…)  $strcmp(a,b)  $stricmp(a,b)\n\
+                 $ifequal(a,b,then,else)  $ifgreater(a,b,then,else)\n\
+                 $upper(x)  $lower(x)  $caps(x)  $trim(x)  $len(x)\n\
+                 $left(x,n)  $right(x,n)  $num(x,n)  $pad(x,n)  $pad_right(x,n)\n\
+                 $replace(x,from,to,…)  $add  $sub  $mul  $div  $mod",
+            );
+            ui.weak(
+                "Fields: title, artist, album artist, album, genre, date, tracknumber, \
+                 discnumber, length, length_seconds, filename, filename_ext, ext, \
+                 directory, path",
+            );
+        });
+        changed
     }
 
     fn media_key_status(&self, ui: &mut egui::Ui) {
