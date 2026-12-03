@@ -1,0 +1,17 @@
+scenario,size,micros
+tag_scan_cold,1000,251431
+tag_scan_incremental,1000,13510
+tag_scan_incremental,1000,15712
+tag_scan_incremental,1000,9716
+tag_scan_cold,10000,426871
+tag_scan_incremental,10000,83319
+tag_scan_incremental,10000,84493
+tag_scan_incremental,10000,84532
+tag_scan_cold,50000,2167801
+tag_scan_incremental,50000,465539
+tag_scan_incremental,50000,450558
+tag_scan_incremental,50000,455664
+tag_scan_cold,100000,3956257
+tag_scan_incremental,100000,985852
+tag_scan_incremental,100000,947442
+tag_scan_incremental,100000,981857

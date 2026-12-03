@@ -1,0 +1,10 @@
+scenario,size,micros
+cover_read_600px,200,27467
+thumbnail_600px,200,320065
+full_decode_600px,200,237011
+cover_read_1500px,200,25236
+thumbnail_1500px,200,1374750
+full_decode_1500px,200,1278187
+cover_read_3000px,200,26298
+thumbnail_3000px,200,5242230
+full_decode_3000px,200,4969215

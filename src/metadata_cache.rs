@@ -2,6 +2,7 @@ use crate::library::{Library, TrackInfo, save_json};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -11,6 +12,11 @@ use std::{
 
 // 4: several artists and genres are read and joined with "; ".
 const CACHE_VERSION: u32 = 4;
+
+/// Scan threads. Reading tags waits mostly on the disk; more threads help
+/// an SSD, and eight still keep a spinning disk from seeking back and forth
+/// too much.
+const SCAN_WORKERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CueStamp {
@@ -57,13 +63,57 @@ impl Stamp {
                 }),
             });
         }
-        let meta = fs::metadata(p).ok()?;
+        let meta = fs::metadata(p).ok().filter(fs::Metadata::is_file)?;
         Some(Self {
             modified: meta.modified().ok()?,
             bytes: meta.len(),
             cue: None,
         })
     }
+}
+
+/// A folder holding at least this many of the scanned files is listed once
+/// instead of asking for each file's metadata.
+const LIST_FOLDER_FROM: usize = 3;
+
+/// Size and modification time of the plain files in `folder`, from one
+/// directory listing. On Windows `read_dir` returns both without opening each
+/// file, which used to be most of the time of a scan. Symbolic links are left
+/// out, so they are still followed by `Stamp::read`.
+fn folder_stamps(folder: &Path) -> HashMap<OsString, Stamp> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return HashMap::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let stamp = Stamp {
+                modified: meta.modified().ok()?,
+                bytes: meta.len(),
+                cue: None,
+            };
+            Some((entry.file_name(), stamp))
+        })
+        .collect()
+}
+
+/// Stamps for `run`, paths that share one folder.
+fn stamps<'a>(run: &'a [&PathBuf]) -> impl Iterator<Item = Option<Stamp>> + 'a {
+    let listing = (run.len() >= LIST_FOLDER_FROM)
+        .then(|| run[0].parent())
+        .flatten()
+        .filter(|_| crate::cue::reference(run[0]).is_none())
+        .map(folder_stamps)
+        .unwrap_or_default();
+    run.iter().map(move |path| {
+        path.file_name()
+            .and_then(|name| listing.get(name).cloned())
+            .or_else(|| Stamp::read(path))
+    })
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -151,19 +201,22 @@ impl Cache {
     fn scan(&mut self, paths: &[PathBuf]) -> (Vec<TrackInfo>, bool) {
         let workers = thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(4);
+            .min(SCAN_WORKERS);
         let cache = &self.entries;
         let mut worker_failed = false;
+        // Visit the files folder by folder, so each folder is listed once.
+        let mut order: Vec<usize> = (0..paths.len()).collect();
+        order.sort_by(|&a, &b| paths[a].parent().cmp(&paths[b].parent()));
         let chunks = thread::scope(|s| {
-            paths
+            order
                 .chunks(paths.len().div_ceil(workers).max(1))
                 .map(|chunk| {
-                    let len = chunk.len();
                     let worker = s.spawn(move || {
+                        let chunk: Vec<&PathBuf> = chunk.iter().map(|&i| &paths[i]).collect();
                         chunk
-                            .iter()
-                            .map(|p| {
-                                let stamp = Stamp::read(p);
+                            .chunk_by(|a, b| a.parent() == b.parent())
+                            .flat_map(|run| run.iter().copied().zip(stamps(run)))
+                            .map(|(p, stamp)| {
                                 if let Some(entry) = cache.get(p)
                                     && Some(&entry.stamp) == stamp.as_ref()
                                 {
@@ -185,7 +238,8 @@ impl Cache {
                                             .flatten()
                                             .is_none_or(|t| !t.audio.is_file())
                                 } else {
-                                    !p.is_file()
+                                    // A stamp exists only for a plain file.
+                                    stamp.is_none()
                                 };
                                 let update = stamp.filter(|_| !info.missing).map(|stamp| Entry {
                                     stamp,
@@ -195,21 +249,27 @@ impl Cache {
                             })
                             .collect::<Vec<_>>()
                     });
-                    (len, worker)
+                    (chunk, worker)
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
-                .map(|(len, worker)| match worker.join() {
-                    Ok(result) => result,
-                    Err(_) => {
+                .map(|(chunk, worker)| {
+                    let results = worker.join().unwrap_or_else(|_| {
                         worker_failed = true;
-                        (0..len)
+                        (0..chunk.len())
                             .map(|_| (TrackInfo::default(), None::<Entry>))
                             .collect()
-                    }
+                    });
+                    chunk.iter().copied().zip(results).collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()
         });
+        // Back to playlist order.
+        let mut results: Vec<Option<(TrackInfo, Option<Entry>)>> =
+            (0..paths.len()).map(|_| None).collect();
+        for (index, result) in chunks.into_iter().flatten() {
+            results[index] = Some(result);
+        }
         if worker_failed {
             crate::diagnostics::append_error(
                 "metadata-cache",
@@ -219,7 +279,7 @@ impl Cache {
         let mut dirty = false;
         let tracks = paths
             .iter()
-            .zip(chunks.into_iter().flatten())
+            .zip(results.into_iter().map(Option::unwrap_or_default))
             .map(|(p, (mut info, update))| {
                 if let Some(entry) = update {
                     self.entries.insert(p.clone(), entry);
@@ -358,6 +418,49 @@ pub fn measure(paths: &[PathBuf], file: &Path) -> Vec<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_listing_stamps_match_and_keep_playlist_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let file = |folder: &Path, name: &str| {
+            let path = folder.join(name);
+            fs::write(&path, name).unwrap();
+            path
+        };
+        // Interleaved folders, plus a file that does not exist.
+        let paths = vec![
+            file(&a, "1.wav"),
+            file(&b, "1.wav"),
+            file(&a, "2.wav"),
+            a.join("gone.wav"),
+            file(&a, "3.wav"),
+            file(&a, "4.wav"),
+        ];
+        let listed = folder_stamps(&a);
+        assert_eq!(listed.len(), 4);
+        assert_eq!(
+            listed.get(std::ffi::OsStr::new("2.wav")),
+            Stamp::read(&paths[2]).as_ref()
+        );
+
+        let mut cache = Cache::default();
+        let (tracks, dirty) = cache.scan(&paths);
+        assert!(dirty);
+        let titles: Vec<_> = tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["1", "1", "2", "gone", "3", "4"]);
+        let missing: Vec<_> = tracks.iter().map(|t| t.missing).collect();
+        assert_eq!(missing, [false, false, false, true, false, false]);
+        assert!(tracks[1].search_path().unwrap().contains("b"));
+
+        // Nothing changed: everything comes from the cache.
+        assert!(!cache.scan(&paths).1);
+        // A changed file is read again.
+        fs::write(&paths[4], "longer than before").unwrap();
+        assert!(cache.scan(&paths).1);
+    }
 
     #[test]
     fn unchanged_library_paths_are_not_pruned_twice() {

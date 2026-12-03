@@ -9,11 +9,19 @@ test processes. They are neither UI frame times nor audio measurements.
 - Windows 11 Pro, AMD Ryzen 7 5700X (8 physical / 16 logical cores), 31.93 GiB RAM
 - Rust 1.100.0 (pinned via `rust-toolchain.toml`), Cargo's default release profile (no `[profile.release]` override in `Cargo.toml`)
 - One ignored test per process, `--test-threads=1`; inputs pass through `black_box`
-- Latest run `2026-11-30_145450` at commit `308dc96` (benchmark code committed; the
+- Latest pair of runs, 2026-12-03, for the search and scan work:
+  - `2026-12-03_215604` (**before**) at commit `9c32934`; the four dirty files were
+    unrelated (two CI files, two untracked notes). Raw data:
+    [`docs/benchmarks/2026-12-03_215604/`](benchmarks/2026-12-03_215604/).
+  - `2026-12-03_220849` (**after**) on the same commit with the search and scan
+    changes still uncommitted (`src/library.rs`, `src/search.rs`,
+    `src/metadata_cache.rs`, `src/benchmarks.rs`; the other four dirty files as
+    before). Raw data: [`docs/benchmarks/2026-12-03_220849/`](benchmarks/2026-12-03_220849/).
+  - Both folders hold every `benchmark-*.csv`, every `benchmark-*.meta.csv` and
+    `environment.txt` (without the local working-directory line).
+- Previous run `2026-11-30_145450` at commit `308dc96` (benchmark code committed; the
   three dirty files were unrelated line-ending and documentation changes). Its raw
-  data is published in [`docs/benchmarks/2026-11-30_145450/`](benchmarks/2026-11-30_145450/):
-  every `benchmark-*.csv`, every `benchmark-*.meta.csv` and `environment.txt`
-  (without the local working-directory line).
+  data is published in [`docs/benchmarks/2026-11-30_145450/`](benchmarks/2026-11-30_145450/).
 - Earlier run `2026-11-26_072551`, commit `f0e05ad...` with a dirty worktree. Its
   numbers are kept below where they are labeled as the earlier run; its raw files
   were not archived in the repository.
@@ -49,75 +57,124 @@ cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmar
 
 ## Process-level context of the latest run
 
+Run `2026-12-03_220849` (after the search and scan changes):
+
 | Benchmark | Wall | CPU user | CPU kernel | Page faults | Peak working set |
 |---|---:|---:|---:|---:|---:|
-| `library_search_scale` | 0.337 s | 0.312 s | 0.031 s | 33,571 | 70.1 MiB |
-| `tag_scan` | 176.2 s | 10.2 s | 288.5 s | 765,920 | 468.9 MiB |
-| `library_save_scale` | 0.186 s | 0.109 s | 0.047 s | 35,384 | 31.1 MiB |
-| `media_read_scale` | 0.162 s | 0.031 s | 0.141 s | 1,963 | 7.4 MiB |
-| `artwork_scale` | 20.5 s | 17.6 s | 2.8 s | 5,911,867 | 68.9 MiB |
+| `library_search_scale` | 0.282 s | 0.234 s | 0.063 s | 34,655 | 73.2 MiB |
+| `tag_scan` | 135.5 s | 8.3 s | 159.1 s | 994,104 | 471.0 MiB |
+| `library_save_scale` | 0.185 s | 0.063 s | 0.125 s | 35,884 | 31.6 MiB |
+| `media_read_scale` | 0.158 s | 0.047 s | 0.109 s | 1,997 | 7.5 MiB |
+| `artwork_scale` | 13.7 s | 11.0 s | 2.6 s | 5,724,921 | 69.1 MiB |
+
+The run before the changes (`2026-12-03_215604`) took 0.331 s for
+`library_search_scale` and 157.2 s (249.2 s kernel) for `tag_scan`; the other three
+are within noise of the table above. `library_search_scale` now runs two queries per
+size (see below), so its wall time is not directly comparable.
 
 CPU times are process-wide and quantized to roughly 15.6 ms by Windows; they can
 exceed wall time when a benchmark uses worker threads (`tag_scan`). The working set
 is the process high-water mark, not a per-scenario allocation. These values provide
 context for outliers; the comparable numbers are the microsecond rows below.
 
-`tag_scan` now creates 161,000 test files (1k + 10k + 50k + 100k). Most of its wall
-and kernel time is file creation, not scanning: the four scans per size add up to
-about 41 s. Its peak working set includes the 100,000-entry cache and result list.
+`tag_scan` creates 161,000 test files (1k + 10k + 50k + 100k). Most of its wall
+and kernel time is file creation, not scanning: after the changes the four scans
+per size add up to about 11 s (before: about 44 s). Its peak working set includes
+the 100,000-entry cache and result list.
 
 ## Library search and view construction
 
-All times are in microseconds. The search ran seven times per size; the first value
-includes cold-cache effects.
+All times are in microseconds. Each query ran seven times per size; the first value
+includes cold-cache effects. `search` is the quoted phrase `"not present"`,
+`search_word` the single word `absent`; both match nothing, so every track is
+checked.
 
-Latest run:
+Before (`2026-12-03_215604`):
 
-| Tracks | Build | Search 1 | Searches 2–7 (range) |
+| Tracks | Build | `search` 1 | `search` 2–7 |
 |---:|---:|---:|---:|
-| 1,000 | 820 | 284 | 82–226 |
-| 10,000 | 8,754 | 1,245 | 930–1,156 |
-| 50,000 | 43,090 | 5,573 | 3,833–5,229 |
-| 100,000 | 84,111 | 10,202 | 10,020–10,670 |
+| 1,000 | 814 | 133 | 72–98 |
+| 10,000 | 7,212 | 970 | 685–870 |
+| 50,000 | 40,646 | 5,445 | 4,091–5,398 |
+| 100,000 | 82,417 | 10,000 | 9,650–10,328 |
 
-Earlier run (`2026-11-26`):
+After (`2026-12-03_220849`):
 
-| Tracks | Build | Search 1 | Searches 2–7 (range) |
-|---:|---:|---:|---:|
-| 1,000 | 628 | 19 | 10–11 |
-| 10,000 | 7,429 | 402 | 105–190 |
-| 50,000 | 41,419 | 991 | 514–944 |
-| 100,000 | 86,071 | 2,094 | 1,914–2,211 |
+| Tracks | Build | `search` 1 | `search` 2–7 | `search_word` 2–7 |
+|---:|---:|---:|---:|---:|
+| 1,000 | 774 | 63 | 16–27 | 18–19 |
+| 10,000 | 6,459 | 284 | 131–160 | 170–209 |
+| 50,000 | 37,520 | 1,794 | 654–1,331 | 852–986 |
+| 100,000 | 79,650 | 3,469 | 2,884–3,448 | 3,801–4,603 |
 
-Interpretation: view construction is unchanged and scales approximately linearly.
-A warm search over 100,000 tracks now takes about 10 ms instead of about 2 ms. The
-benchmark's query was changed to a quoted phrase (`"not present"`) after the
-earlier run so that the parser does not read `not` as an operator, and search
-gained `genre:`/`year:` facets in between, so the two runs did not necessarily
-measure the same work. A search runs once per edit of the search box after an
-80 ms debounce, so 10 ms is still below a frame at 60 Hz. Whether the difference
-is the query or the search code is an open point below.
+Earlier runs for reference: `2026-11-30` measured 10,020–10,670 µs warm at 100,000
+tracks, `2026-11-26` (morning) 1,914–2,211 µs.
+
+**Cause of the 5× slowdown (resolved).** It was the search code, not the changed
+query:
+
+- Run on the old code, the single word `absent` cost the same as the quoted phrase
+  (10.7–12.1 ms against 10.3–10.6 ms at 100,000 tracks, one separate run). The query
+  form does not explain the difference.
+- The fast `2026-11-26` run measured a search that only looked at title, artist,
+  album, album artist and file name. Commit `56f0691` (the same afternoon) added the
+  query language, where a plain word also matches the folder path. For every track
+  whose tags did not contain the word, the search then turned the full path into a
+  new lowercase string — two allocations per track and search, on paths that are
+  longer than the tags.
+- Fix: `TrackInfo::prepare_search` now stores the lowercased path as the last field
+  of the prepared search key, so a plain word or `path:` filter is one substring
+  test without allocation. Tracks without prepared metadata still fall back to the
+  real path. The prepared key replaces the file name with the full path, so it
+  costs about one path length of memory per track.
+
+View construction (`Build`) is unchanged within noise. The first search after
+building a view is still 1.2–3× slower than the following ones (cold caches).
 
 ## Metadata scan (1,000 to 100,000 files)
 
 One cold pass (empty cache) and three incremental passes per size, over hard-linked
 PCM WAV files in 12-file album folders. Times in milliseconds:
 
-| Files | Cold | Incremental (range) | Incremental per file |
-|---:|---:|---:|---:|
-| 1,000 | 597 | 191–194 | ~0.19 ms |
-| 10,000 | 1,427 | 494–556 | ~0.05 ms |
-| 50,000 | 7,214 | 2,695–2,803 | ~0.055 ms |
-| 100,000 | 14,361 | 5,376–5,673 | ~0.055 ms |
+| Files | Cold before | Cold after | Incremental before | Incremental after |
+|---:|---:|---:|---:|---:|
+| 1,000 | 582 | 251 | 189–192 | 10–16 |
+| 10,000 | 1,248 | 427 | 437–554 | 83–85 |
+| 50,000 | 6,327 | 2,168 | 2,416–2,450 | 451–466 |
+| 100,000 | 12,222 | 3,956 | 4,756–4,901 | 947–986 |
 
-Earlier run (`2026-11-26`, 1,000 files only): 603 ms cold, 191–195 ms incremental.
+Before = `2026-12-03_215604`, after = `2026-12-03_220849`. The `2026-11-30` run
+measured 14,361 ms cold and 5,376–5,673 ms incremental at 100,000 files.
 
-Interpretation: both passes scale linearly from 10,000 files on. An incremental scan
-reuses cached metadata when file size and modification time match, so it only reads
-file stamps: about 5.5 s for 100,000 files, against about 14.4 s cold. The 1,000-file
-row is dominated by fixed start-up costs (thread spawn, cache load and save). The
-scan runs on the indexer worker, so these times delay metadata, not the window.
-These figures concern metadata, not audio decoding.
+What changed, and how much each part contributed (100,000 files, one separate
+`tag_scan` run with the old worker count):
+
+| Variant | Cold | Incremental |
+|---|---:|---:|
+| Before: per-file metadata, extra existence check, 4 workers | 12.2 s | 4.8 s |
+| Folder listing, no extra check, 4 workers | 7.3 s | 1.1 s |
+| Same with 8 workers (shipped) | 3.8–4.0 s | 0.9–1.0 s |
+
+- **Stamps from one folder listing.** Before, every file's size and modification
+  time came from `fs::metadata`, which on Windows opens the file, queries it and
+  closes it again. The scan now sorts paths by folder and lists each folder that
+  holds at least three of them once: `read_dir` returns size and time with the
+  directory entry, without opening the file. The stamps are identical, so an
+  existing cache stays valid (covered by a unit test). Symbolic links and CUE
+  entries still use the per-file path.
+- **No second existence check.** A file whose tags had to be read was afterwards
+  checked again with `is_file()`; a stamp already proves that it exists.
+- **Eight workers instead of four.** Tag reading waits on the disk; on this SSD
+  the cold scan halves again. Eight is a compromise for spinning disks, where more
+  parallel reads mostly add seeking; that was not measured.
+
+An incremental scan is now dominated by loading and saving the JSON cache and by
+one folder listing per album; the cold scan by opening each file for its tags.
+Caveat: Windows documents that the size and time in a directory listing are not
+always current on NTFS, mainly for files with several hard links and while a file
+is still open for writing. Such a file can keep its old metadata until a later scan
+sees the new stamp. The benchmark's hard links are never modified, and ordinary
+music folders rarely contain hard links.
 
 ## Persistence path — before and after the offload
 
@@ -240,9 +297,9 @@ reproducing a UI stall and compare p50/p95/p99 against the compute numbers above
 
 ## Open measurement points
 
-- Search: the latest run is about 5× slower than the earlier one at every size (see above). Measure the earlier query against the current code to tell a query change from a code change.
 - Artwork in tags: covers are measured as sidecar files. An embedded cover changes how the bytes are read, not the decode and resize cost; a FLAC or MP3 with an embedded cover is not benchmarked yet.
 - UI frame time under load: the logger and session script exist, but no interactive session was run; no data in this report.
 - Playlist file import/export: offloaded via `mpsc`, but not benchmarked separately (file sizes and CUE share vary too much).
+- Metadata scan on a spinning disk: the worker count (8) was only measured on an SSD.
 - CPU/memory: now captured per benchmark process; symbol-level profiling is still outstanding. `wpr.exe` is present but cannot enable the system-performance policy on this account (error `0xc5585011`), and the Windows `Process` counter set returns no data here, so no new trace could be recorded.
 - Audio pump loop: no benchmark. Removing `Mutex` + `Next` clone per iteration is only logically tested (`queue_changes_are_observed_once_without_polling_the_mutex`); a listening test is outstanding.

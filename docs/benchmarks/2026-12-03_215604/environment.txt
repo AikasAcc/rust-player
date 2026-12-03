@@ -1,0 +1,14 @@
+﻿run_id=2026-12-03_215604
+started=2026-12-03T21:56:05.9333762+01:00
+rustc=rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo=cargo 1.100.0 (3acc79c0c 2026-11-05)
+git_commit=9c32934cdf2263e24e5d56fdbb4da1bf79171a69
+dirty_files=4
+cpu=AMD Ryzen 7 5700X 8-Core Processor
+physical_cores=8
+logical_processors=16
+ram_gib=31.93
+os=Microsoft Windows 11 Pro
+profile=release
+threads=1
+ignored_tests=true

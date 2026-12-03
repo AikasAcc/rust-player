@@ -140,6 +140,9 @@ pub struct TrackInfo {
 }
 
 impl TrackInfo {
+    /// Lowercases every searchable field once, ending with the full path, so
+    /// a search does not allocate per track. Fields are separated by \0,
+    /// which a query cannot contain, so a phrase never spans two fields.
     pub fn prepare_search(&mut self, path: &Path) {
         self.search_key = [
             &self.title[..],
@@ -148,10 +151,15 @@ impl TrackInfo {
             &self.album_artist,
             &self.genre,
             &self.year.map_or_else(String::new, |year| year.to_string()),
-            &file_title(path),
+            &path.to_string_lossy(),
         ]
         .join("\0")
         .to_lowercase();
+    }
+
+    /// The lowercased path stored by `prepare_search`, if it ran.
+    pub fn search_path(&self) -> Option<&str> {
+        self.search_key.rsplit_once('\0').map(|(_, path)| path)
     }
     pub fn read(path: &Path) -> Self {
         if let Ok(Some(track)) = crate::cue::resolve(path) {

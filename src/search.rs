@@ -160,7 +160,10 @@ impl Clause {
             Field::Genre => track.is_some_and(|track| contains(&track.genre)),
             Field::Year => track
                 .is_some_and(|track| track.year.is_some_and(|year| contains(&year.to_string()))),
-            Field::Path => contains(&path.to_string_lossy()),
+            Field::Path => match track.and_then(TrackInfo::search_path) {
+                Some(prepared) => prepared.contains(&self.value),
+                None => contains(&path.to_string_lossy()),
+            },
             Field::Filename => path
                 .file_name()
                 .is_some_and(|name| contains(&name.to_string_lossy())),
@@ -168,10 +171,12 @@ impl Clause {
                 let wanted = matches!(self.value.as_str(), "true" | "yes" | "1");
                 track.is_some_and(|track| track.missing) == wanted
             }
-            Field::Any => {
-                track.is_some_and(|track| track.search_key.contains(&self.value))
-                    || contains(&path.to_string_lossy())
-            }
+            // The prepared key already holds the lowercased path; lowercasing
+            // every path on every search made a miss about five times slower.
+            Field::Any => match track.filter(|track| !track.search_key.is_empty()) {
+                Some(track) => track.search_key.contains(&self.value),
+                None => contains(&path.to_string_lossy()),
+            },
         };
         found != self.negate
     }
@@ -487,5 +492,25 @@ mod tests {
         quoted_album = toggle_clause(&quoted_album, "genre", "Rock");
         assert_eq!(quoted_album, "album:\"The White Album\" genre:Rock");
         assert!(query_has_clause(&quoted_album, "album", "The White Album"));
+    }
+
+    #[test]
+    fn folders_in_the_path_are_found_from_the_prepared_key() {
+        let path = Path::new("D:/Music/Soundtracks/Help.flac");
+        let mut info = track();
+        info.prepare_search(path);
+        assert_eq!(info.search_path(), Some("d:/music/soundtracks/help.flac"));
+        for text in ["soundtracks", "path:SOUNDTRACKS", "\"music/sound\""] {
+            assert!(Query::compile(text).matches(Some(&info), path), "{text}");
+        }
+        assert!(!Query::compile("jazz").matches(Some(&info), path));
+        assert!(!Query::compile("path:beatles").matches(Some(&info), path));
+        // Metadata that was never prepared falls back to the real path.
+        let unprepared = TrackInfo {
+            title: "Help!".into(),
+            ..Default::default()
+        };
+        assert!(Query::compile("soundtracks").matches(Some(&unprepared), path));
+        assert!(Query::compile("path:soundtracks").matches(Some(&unprepared), path));
     }
 }
