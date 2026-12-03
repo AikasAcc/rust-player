@@ -253,15 +253,20 @@ fn received<T>(receiver: &Receiver<Result<T, String>>, task: &str) -> Option<Res
 }
 
 fn newer(candidate: &str, current: &str) -> bool {
-    fn version(value: &str) -> Option<[u32; 3]> {
-        let parts = value
-            .strip_prefix('v')
-            .unwrap_or(value)
+    /// `X.Y.Z` or `X.Y.Z-rcN`. A release candidate sorts before its stable
+    /// version, so a preview build is offered the final release.
+    fn version(value: &str) -> Option<([u32; 3], u32)> {
+        let value = value.strip_prefix('v').unwrap_or(value);
+        let (numbers, candidate) = match value.split_once('-') {
+            Some((numbers, suffix)) => (numbers, suffix.strip_prefix("rc")?.parse().ok()?),
+            None => (value, u32::MAX),
+        };
+        let parts = numbers
             .split('.')
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
-        parts.try_into().ok()
+        Some((parts.try_into().ok()?, candidate))
     }
     version(candidate)
         .zip(version(current))
@@ -291,6 +296,11 @@ mod tests {
     fn compares_release_versions() {
         assert!(newer("v0.4.2", "0.4.1"));
         assert!(!newer("v0.4.1", "0.4.1"));
+        assert!(newer("v0.10.0", "0.9.0"));
+        assert!(newer("v0.10.0", "0.10.0-rc1"));
+        assert!(newer("v0.10.0-rc2", "0.10.0-rc1"));
+        assert!(!newer("v0.10.0-rc1", "0.10.0"));
+        assert!(!newer("v0.10.0-beta", "0.9.0"));
     }
 
     fn api(digest: Option<&str>, name: &str, url: &str) -> ApiRelease {

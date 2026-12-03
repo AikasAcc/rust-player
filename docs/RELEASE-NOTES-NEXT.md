@@ -1,15 +1,19 @@
-# Rust Player v0.9.0
+# Rust Player v0.10.0-rc1 (preview)
 
-Rust Player starts faster, changes tracks without freezing the window and finds lyrics on more services. Windows 10 and 11 x64.
+A preview of v0.10.0 with the biggest set of new features so far: library tools in the style of foobar2000, with presets and previews instead of scripts. Windows 10 and 11 x64. This is a pre-release; stable installations are not updated to it.
 
-**Faster start.** Loading the listening statistics compared every song with every other song. With 1,973 playlist entries and 1,371 songs in the listening history, the median time from program start to the first painted frame fell from 1.07 s to 0.23 s in a local test (three starts each, warm Windows file cache, a copy of the same profile). Larger histories gain more; cold-start times may differ.
+**Columns and title formatting.** Add your own playlist columns and group headers with foobar2000-style expressions (`%album artist%`, `[ ]`, `$if2` and more), sort by any column, resize columns, and use play statistics such as `%play_count%` and `%last_played%`. The window title can use an expression too.
 
-**Smooth track changes.** Files are opened on a background thread. The window stays responsive on slow drives and network shares, and **Opening …** appears when opening takes longer than a moment. A second **Next** while a track is opening moves one track further.
+**Opus and global hotkeys.** Opus files play gaplessly with seeking and R128 gain. System-wide hotkeys for playback, volume and more can be set under **Settings → Hotkeys**; none are set by default.
 
-**More lyrics.** Online search asks LRCLIB, NetEase Cloud Music and lyrics.ovh, in that order, and prefers time-synced lyrics. Each service receives only the title and artist. A new setting, off by default, saves found lyrics as `.lrc` or `.txt` next to the track without replacing an existing file. The side-panel preview is larger; the large view moved to **Tools → Large lyrics view**.
+**Album list and watched folders.** A tree of artists, albums and tracks, arranged by an expression, sends tracks to a playlist or the queue. Music folders can be watched so new and changed files are read automatically (off by default).
 
-**Fixes and removals.** Dialog close buttons over the toolbar can be clicked again, the artwork window has a single close button, and unreachable lyrics services report a plain message. The Last.fm love buttons are removed; scrobbling is unchanged.
+**Rename, convert, tag.** Rename and move files from their tags with a preview and full undo. Convert with installed encoders (`flac`, `lame`, `opusenc`, `ffmpeg`; nothing is downloaded) in parallel, keeping tags and covers. Several artists or genres per track, tags from MusicBrainz with a preview before writing, and embedding or saving covers.
 
-Download and extract **Rust-Player-v0.9.0-Windows-x64.zip**, then start **rust-player.exe**. Keep **Rust-Player-Updater.exe** beside the player for in-app updates. The standalone versioned EXE is the update payload.
+**Look and speed.** An optional spectrum and a waveform seekbar (both off by default). Search in large playlists is about three times faster; reading a library for the first time is about three times faster in a local test with 100,000 files.
 
-The Windows release-mode regression suite passed 235 tests. The three lyrics services were queried once with a known song. DAC capture and listening checks remain outstanding.
+**Portable mode, crossfade, layout.** An empty `portable.txt` next to the EXE keeps all data beside it. Crossfade of up to 10 s for automatic track changes, never between tracks of the same album. Layout presets place the playlists, the side panel and the controls.
+
+Download and extract **Rust-Player-v0.10.0-rc1-Windows-x64.zip**, then start **rust-player.exe**. Keep **Rust-Player-Updater.exe** beside the player for in-app updates. The standalone versioned EXE is the update payload.
+
+Not checked yet: DAC captures, listening tests (including how crossfades sound) and the manual checklist. Please report problems on GitHub.

@@ -1,6 +1,6 @@
 [package]
 name = "rust-player"
-version = "0.9.0"
+version = "0.10.0-rc1"
 default-run = "rust-player"
 edition = "2024"
 license = "MIT"
