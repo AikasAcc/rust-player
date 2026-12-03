@@ -141,6 +141,32 @@ impl Listening {
         self.songs.get(saved)
     }
 
+    /// Moves a song's statistics to its new path after a rename. Plays merge
+    /// if the new path already has statistics of its own.
+    pub fn rename_song(&mut self, old: &Path, new: &Path) -> bool {
+        let Some(saved) = self.song_keys.remove(&crate::library::path_key(old)) else {
+            return false;
+        };
+        let Some(song) = self.songs.remove(&saved) else {
+            return false;
+        };
+        let key = self.song_key(new);
+        match self.songs.get_mut(&key) {
+            Some(existing) => {
+                existing.plays += song.plays;
+                existing.first = match (existing.first, song.first) {
+                    (0, first) | (first, 0) => first,
+                    (a, b) => a.min(b),
+                };
+                existing.last = existing.last.max(song.last);
+            }
+            None => {
+                self.songs.insert(key, song);
+            }
+        }
+        true
+    }
+
     /// The saved spelling of `path`, or `path` itself for a new song.
     fn song_key(&mut self, path: &Path) -> PathBuf {
         self.song_keys

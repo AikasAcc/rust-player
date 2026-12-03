@@ -81,6 +81,8 @@ Use **Sort by** to choose **Title**, **Artist**, **Album**, or **Duration**. For
 
 **Album list** in the sidebar shows all tracks from your playlists as a tree (artist → album → tracks by default; other views and your own levels under **View**). Double-click to play a group, or right-click to queue it or send it to a playlist. A playlist can also **Watch folder…** (right-click it in the sidebar): new audio files in that folder are then added automatically and changed tags are read again.
 
+To tidy files on disk, select tracks and right-click → **Rename / move files…**. Choose a pattern such as `%album artist%\[%date% - ]%album%\%tracknumber% %title%` or a preset, check the preview, then rename. Invalid characters are replaced, name conflicts are skipped and nothing is overwritten. Lyrics files move along, and playlists and play statistics follow. **Tools → Undo last rename** puts everything back.
+
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
 **Settings → Columns** adds your own columns between title and time, for example

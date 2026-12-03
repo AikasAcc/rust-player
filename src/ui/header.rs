@@ -296,6 +296,7 @@ impl Player {
         const TOOLS: &[(&str, HeaderAction)] = &[
             ("Undo playlist edit", Undo),
             ("Redo playlist edit", Redo),
+            ("Undo last rename", UndoRename),
             ("Large lyrics view", Lyrics),
             ("Theme editor", Theme),
             ("Plugins", Plugins),
@@ -354,6 +355,7 @@ impl Player {
                 .open_url(egui::OpenUrl::new_tab(crate::PROJECT_URL)),
             Some(Undo) => self.undo_edit(),
             Some(Redo) => self.redo_edit(),
+            Some(UndoRename) => self.undo_last_rename(ui.ctx()),
             Some(Lyrics) => self.lyrics_expanded = true,
             None => {}
         }

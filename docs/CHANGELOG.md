@@ -9,7 +9,7 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 - **Changed** – something works differently now.
 - **Still not included** – a feature that is often asked for but is not in this build.
 
-Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes to your music files. Your songs stay where they are.
+Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
 ## Unreleased
 
@@ -35,6 +35,13 @@ Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes
 - **Added:** **Album list** in the sidebar shows every track of your playlists once, as a tree: artist, then album, then tracks in disc and track order, with the number of tracks per group. The **View** menu switches to Genre → Artist → Album, Year → Album, Artist → Title or Folder; **Custom…** takes title-format levels separated by `|`, like foobar2000's album list. Tags are grouped in the background, so large libraries do not freeze the window.
 - **Added:** Double-click a group or track in the album list to play it. It plays from a playlist called **Album list selection**, which the album list fills each time. Right-click for **Add to queue**, **Send to new playlist** and **Add to playlist**.
 - **Added:** **Watch folder…** in a playlist's right-click menu. New audio files in that folder and its subfolders are added to the playlist automatically, also files added while Rust Player was closed; changed tags are read again. Removed files are never taken out of the playlist; they show as missing as before. **Stop watching folder** ends it and keeps the tracks. No folder is watched unless you choose one.
+
+**Renaming and moving files**
+
+- **Added:** Right-click tracks → **Rename / move files…** renames them from their tags with a pattern such as `%album artist%\[%date% - ]%album%\%tracknumber% %title%`. A backslash starts a folder; presets cover common layouts. Files stay in their current folder or move below a folder you choose.
+- **Added:** A preview lists every new name before anything happens. Characters Windows does not allow, like `? : * " < > |` and slashes inside a tag, become `_`; trailing dots and spaces are dropped, reserved names such as `CON` get a prefix and over-long names are shortened. Files that would end up with the same name, or where a file already exists, are left alone and marked. Nothing is ever overwritten.
+- **Added:** Same-name `.lrc` and `.txt` lyrics move along (can be turned off). Optionally, folders left empty are removed. Playlists, play statistics, favorites and covers follow the files.
+- **Added:** **Tools → Undo last rename** moves the files of the last rename back, also after a restart, and removes the folders the rename created.
 
 ## v0.9.0
 

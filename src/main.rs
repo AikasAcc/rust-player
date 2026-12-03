@@ -28,6 +28,7 @@ mod playlist_io;
 mod plugins;
 mod presence;
 mod relink;
+mod rename;
 mod save_worker;
 mod search;
 mod settings;
@@ -182,6 +183,7 @@ enum InspectorTab {
 
 #[derive(Clone, Copy)]
 enum HeaderAction {
+    UndoRename,
     Settings,
     Files,
     Folder,
@@ -945,6 +947,10 @@ struct Player {
     views: HashMap<usize, PlaylistView>,
     album_list: album_tree::State,
     folder_watch: folder_watch::FolderWatch,
+    rename_dialog: Option<ui::rename_dialog::RenameDialog>,
+    rename_job: Option<ui::rename_dialog::RenameJob>,
+    /// The last rename, until it is undone.
+    last_rename: Option<rename::Journal>,
     /// Bumped when indexed metadata or playlist contents change, so the
     /// album list knows to rebuild.
     library_generation: u64,
@@ -1121,6 +1127,9 @@ impl Player {
             views: HashMap::new(),
             album_list: album_tree::State::default(),
             folder_watch: folder_watch::FolderWatch::default(),
+            rename_dialog: None,
+            rename_job: None,
+            last_rename: None,
             library_generation: 0,
             indexing: HashMap::new(),
             frame_log,
@@ -1128,6 +1137,7 @@ impl Player {
         };
         player.refresh_smart_playlists(ctx);
         player.sync_cache_paths();
+        player.last_rename = ui::rename_dialog::load_journal(&player.library_path);
         player
     }
 
@@ -1735,6 +1745,10 @@ impl Player {
         self.listening
             .record(path, &playing.media.title, &playing.media.artist);
         self.listening_ranks = None;
+        self.save_listening();
+    }
+
+    fn save_listening(&mut self) {
         let path = self.library_path.with_file_name("listening.json");
         let mut notices = Vec::new();
         if !self.prepare_backup(
@@ -3080,6 +3094,7 @@ impl eframe::App for Player {
         self.finish_missing_check();
         self.finish_indexes(ctx);
         self.update_folder_watch(ctx);
+        self.finish_rename_job(ctx);
         self.finish_gain_jobs(ctx);
         self.finish_saves();
         self.request_index(self.library.selected, ctx);
@@ -3129,6 +3144,7 @@ impl eframe::App for Player {
         }
 
         self.dialogs(ctx);
+        self.rename_dialog(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);
         }
