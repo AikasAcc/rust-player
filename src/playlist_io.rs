@@ -75,6 +75,8 @@ pub fn import(path: &Path) -> io::Result<(Playlist, usize)> {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         },
         skipped,
     ))
@@ -255,6 +257,8 @@ mod tests {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         };
         export(&source, &path, PathMode::Absolute).unwrap();
         let (loaded, skipped) = import(&path).unwrap();
@@ -280,6 +284,8 @@ mod tests {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         };
         export(&source, &path, PathMode::Relative).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -306,6 +312,8 @@ mod tests {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         };
         export(&source, &path, PathMode::Relative).unwrap();
         let text = fs::read_to_string(&path).unwrap();

@@ -42,6 +42,8 @@ impl Player {
                                 descending: false,
                                 sort_format: String::new(),
                                 smart_query: None,
+                                album_list: false,
+                                watch_folder: None,
                             });
                             self.library.selected = self.library.playlists.len() - 1;
                         }
@@ -98,6 +100,8 @@ impl Player {
                                 descending: false,
                                 sort_format: String::new(),
                                 smart_query: Some(query),
+                                album_list: false,
+                                watch_folder: None,
                             });
                             self.library.selected = self.library.playlists.len() - 1;
                         }

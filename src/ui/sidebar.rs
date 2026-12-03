@@ -10,28 +10,41 @@ impl Player {
             .show(ctx, |ui| {
                 ui.add_space(12.0);
                 ui.label(RichText::new("LIBRARY").strong().small().weak());
+                let album_list = self.album_list.open;
                 let by_album = self.library.playlists[self.library.selected].sort == Sort::Album;
                 if ui
-                    .selectable_label(!by_album, "♫  Tracks")
+                    .selectable_label(!album_list && !by_album, "♫  Tracks")
                     .on_hover_text("Show this playlist sorted by track title")
                     .clicked()
                 {
                     requested_sort = Some(Sort::Title);
+                    self.album_list.open = false;
                 }
                 if ui
-                    .selectable_label(by_album, "◎  Albums")
+                    .selectable_label(!album_list && by_album, "◎  Albums")
                     .on_hover_text("Show this playlist grouped by album")
                     .clicked()
                 {
                     requested_sort = Some(Sort::Album);
+                    self.album_list.open = false;
+                }
+                if ui
+                    .selectable_label(album_list, "☰  Album list")
+                    .on_hover_text("All your music as a tree: artist, album, track")
+                    .clicked()
+                {
+                    self.album_list.open = true;
                 }
                 let favorites_selected = self
                     .library
                     .favorites
                     .is_some_and(|index| self.library.selected == index);
-                let favorites =
-                    ui.add(egui::Button::selectable(favorites_selected, "♡  Favorites"));
+                let favorites = ui.add(egui::Button::selectable(
+                    !album_list && favorites_selected,
+                    "♡  Favorites",
+                ));
                 if favorites.clicked() {
+                    self.album_list.open = false;
                     let index = self.library.favorites_index_or_create();
                     self.library.selected = index;
                     self.save();
@@ -123,7 +136,10 @@ impl Player {
                                 };
                                 ui.add_sized(
                                     [ui.available_width(), ui.spacing().interact_size.y],
-                                    egui::Button::selectable(selected == index, &list.name)
+                                    egui::Button::selectable(
+                                        !album_list && selected == index,
+                                        &list.name,
+                                    )
                                         .wrap_mode(egui::TextWrapMode::Truncate)
                                         .sense(sense),
                                 )
@@ -133,6 +149,7 @@ impl Player {
                             .inner;
                         if response.clicked() {
                             selected = index;
+                            self.album_list.open = false;
                         }
                         if response.double_clicked() {
                             selected = index;
@@ -183,9 +200,36 @@ impl Player {
                                     ui.close();
                                 }
                                 ui.separator();
-                            } else if ui.button("Make smart playlist").clicked() {
-                                action = Some((index, PlaylistAction::EditSmartQuery));
-                                ui.close();
+                            } else {
+                                if ui.button("Make smart playlist").clicked() {
+                                    action = Some((index, PlaylistAction::EditSmartQuery));
+                                    ui.close();
+                                }
+                                if list.watch_folder.is_some() {
+                                    if ui
+                                        .button("Stop watching folder")
+                                        .on_hover_text(
+                                            list.watch_folder
+                                                .as_deref()
+                                                .map(|f| f.display().to_string())
+                                                .unwrap_or_default(),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some((index, PlaylistAction::StopWatching));
+                                        ui.close();
+                                    }
+                                } else if ui
+                                    .button("Watch folder…")
+                                    .on_hover_text(
+                                        "Add new audio files from a folder to this playlist automatically and re-read changed tags",
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some((index, PlaylistAction::WatchFolder));
+                                    ui.close();
+                                }
+                                ui.separator();
                             }
                             for (label, item) in [
                                 ("Rename", PlaylistAction::Rename),

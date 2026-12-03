@@ -79,6 +79,8 @@ The **Now playing** panel reads title, artist, album, cover and lyrics from avai
 
 Use **Sort by** to choose **Title**, **Artist**, **Album**, or **Duration**. For duration, choose **Shortest first** or **Longest first**. Tracks with unknown durations stay at the end. Each playlist remembers its sort. **Date added** restores the original order. Playback follows the displayed order when shuffle is off.
 
+**Album list** in the sidebar shows all tracks from your playlists as a tree (artist → album → tracks by default; other views and your own levels under **View**). Double-click to play a group, or right-click to queue it or send it to a playlist. A playlist can also **Watch folder…** (right-click it in the sidebar): new audio files in that folder are then added automatically and changed tags are read again.
+
 The playlist shows album headers and columns for the playing marker, disc/track number, title/artist, and duration. **Sort by → Album** gathers matching albums and orders their tracks by disc and track number. Other sort modes show headers wherever the album changes in that order.
 
 **Settings → Columns** adds your own columns between title and time, for example

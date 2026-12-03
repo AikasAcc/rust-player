@@ -1,3 +1,4 @@
+mod album_list;
 mod dialogs;
 mod header;
 mod inspector;

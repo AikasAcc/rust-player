@@ -88,6 +88,12 @@ pub struct Playlist {
     /// the rest of the library instead of being edited track by track.
     #[serde(default)]
     pub smart_query: Option<String>,
+    /// The playlist the album list fills when you play from it.
+    #[serde(default)]
+    pub album_list: bool,
+    /// Folder whose new audio files are added to this playlist.
+    #[serde(default)]
+    pub watch_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,6 +578,8 @@ pub struct Library {
     pub window_title_format: String,
     /// System-wide hotkeys; empty by default.
     pub global_hotkeys: Vec<crate::hotkeys::Binding>,
+    /// Album list levels separated by `|`; empty uses the default view.
+    pub album_list_format: String,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -622,6 +630,7 @@ impl Default for Library {
             group_format: String::new(),
             window_title_format: String::new(),
             global_hotkeys: Vec::new(),
+            album_list_format: String::new(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),
@@ -632,6 +641,8 @@ impl Default for Library {
                 descending: false,
                 sort_format: String::new(),
                 smart_query: None,
+                album_list: false,
+                watch_folder: None,
             }],
             selected: 0,
             shuffle: false,
@@ -860,6 +871,8 @@ impl Library {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         });
         self.favorites = Some(index);
         index
@@ -1697,6 +1710,8 @@ mod tests {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         });
 
         assert_eq!(library.unique_playlist_name("Favorites"), "Favorites (2)");

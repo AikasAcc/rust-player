@@ -30,6 +30,12 @@ Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes
 - **Added:** **Settings → Hotkeys** assigns system-wide keys for Play/Pause, Stop, Next, Previous, seeking 5 s, volume, Mute, Favorite, Shuffle and showing the window. They work while Rust Player is minimized or in the background. Letters and digits need Ctrl, Alt or Shift; F-keys also work alone. Keys used for two actions, or already taken by another program, are marked; taken keys are retried every few seconds and become active once the other program releases them. No hotkeys are set by default.
 - **Not yet:** Musepack (`.mpc`). The only pure-Rust decoder is at an early stage and does not plug into Symphonia, so it is left out for now.
 
+**Album list and watched folders**
+
+- **Added:** **Album list** in the sidebar shows every track of your playlists once, as a tree: artist, then album, then tracks in disc and track order, with the number of tracks per group. The **View** menu switches to Genre → Artist → Album, Year → Album, Artist → Title or Folder; **Custom…** takes title-format levels separated by `|`, like foobar2000's album list. Tags are grouped in the background, so large libraries do not freeze the window.
+- **Added:** Double-click a group or track in the album list to play it. It plays from a playlist called **Album list selection**, which the album list fills each time. Right-click for **Add to queue**, **Send to new playlist** and **Add to playlist**.
+- **Added:** **Watch folder…** in a playlist's right-click menu. New audio files in that folder and its subfolders are added to the playlist automatically, also files added while Rust Player was closed; changed tags are read again. Removed files are never taken out of the playlist; they show as missing as before. **Stop watching folder** ends it and keeps the tracks. No folder is watched unless you choose one.
+
 ## v0.9.0
 
 **Starting and switching tracks**

@@ -56,7 +56,23 @@ impl Player {
                                 .truncate(),
                         )
                         .on_hover_text(&playlist.name);
-                        ui.weak(format!("{} tracks", playlist.tracks.len()));
+                        match &playlist.watch_folder {
+                            Some(folder) => {
+                                let text = format!(
+                                    "{} tracks · watching {}",
+                                    playlist.tracks.len(),
+                                    folder.display()
+                                );
+                                let label =
+                                    ui.add(egui::Label::new(RichText::new(text).weak()).truncate());
+                                if let Some(error) = self.folder_watch.error.as_deref() {
+                                    label.on_hover_text(error);
+                                }
+                            }
+                            None => {
+                                ui.weak(format!("{} tracks", playlist.tracks.len()));
+                            }
+                        }
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -14,7 +14,7 @@ The direct dependencies are eframe/egui, rfd, CPAL, Symphonia, rtrb, Rubato,
 Lofty, image, Serde/serde_json, tempfile, walkdir, rand, ureq, encoding_rs, url,
 Rhai, ttf-parser, raw-window-handle, the Windows crate, bs1770, ape-decoder,
 dsd-reader, dsd-pcm, id3, wavpack and symphonia-opus (MPL-2.0, with the
-Symphonia 0.6 core it is built on); winresource is a build dependency on
+Symphonia 0.6 core it is built on) and notify (CC0-1.0); winresource is a build dependency on
 Windows. Their transitive dependencies are resolved in `Cargo.lock`. The
 `wavpack` crate builds the bundled reference libwavpack, which is distributed
 under the BSD-3-Clause license; its upstream license text is collected with the

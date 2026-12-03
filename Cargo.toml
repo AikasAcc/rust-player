@@ -35,6 +35,8 @@ id3 = "1.16"
 wavpack = "0.4.0"
 # Pure-Rust Opus decoder (MPL-2.0, like Symphonia). It is written for
 # Symphonia 0.6, so its core types come in under their own name.
+# File change notifications for watched folders (CC0-1.0).
+notify = { version = "9", default-features = false }
 symphonia-opus = "0.1.3"
 symphonia-core-06 = { package = "symphonia-core", version = "0.6.1" }
 

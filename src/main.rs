@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod album_tree;
 mod artwork;
 mod audio;
 mod audio_setup;
@@ -11,6 +12,7 @@ mod cue;
 mod diagnostics;
 mod digest;
 mod file_assoc;
+mod folder_watch;
 mod fonts;
 mod gain;
 mod gapless_ui;
@@ -160,6 +162,8 @@ enum PlaylistAction {
     Delete,
     ExportAbsolute,
     ExportRelative,
+    WatchFolder,
+    StopWatching,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -742,6 +746,8 @@ mod search_results_tests {
             descending: false,
             sort_format: String::new(),
             smart_query: None,
+            album_list: false,
+            watch_folder: None,
         }
     }
 
@@ -937,6 +943,11 @@ struct Player {
     playlist_imports: Vec<mpsc::Receiver<Vec<PlaylistImportResult>>>,
     playlist_exports: Vec<mpsc::Receiver<PlaylistExportResult>>,
     views: HashMap<usize, PlaylistView>,
+    album_list: album_tree::State,
+    folder_watch: folder_watch::FolderWatch,
+    /// Bumped when indexed metadata or playlist contents change, so the
+    /// album list knows to rebuild.
+    library_generation: u64,
     indexing: HashMap<usize, mpsc::Receiver<Vec<TrackInfo>>>,
     /// Opt-in UI frame timing: set RUST_PLAYER_FRAME_LOG to a CSV path.
     frame_log: Option<std::io::BufWriter<std::fs::File>>,
@@ -1108,6 +1119,9 @@ impl Player {
             playlist_imports: Vec::new(),
             playlist_exports: Vec::new(),
             views: HashMap::new(),
+            album_list: album_tree::State::default(),
+            folder_watch: folder_watch::FolderWatch::default(),
+            library_generation: 0,
             indexing: HashMap::new(),
             frame_log,
             frame_log_count: 0,
@@ -1496,6 +1510,8 @@ impl Player {
                 let mut playlist = self.library.playlists[index].clone();
                 playlist.ids.clear();
                 playlist.pinned = false;
+                playlist.watch_folder = None;
+                playlist.album_list = false;
                 playlist.sidebar_position = None;
                 playlist.name = self.unique_playlist_name(&format!("{} (Copy)", playlist.name));
                 self.library.playlists.push(playlist);
@@ -1505,6 +1521,12 @@ impl Player {
             }
             PlaylistAction::Delete => {
                 self.dialogs.playlist_dialog = Some(PlaylistDialog::Delete(index))
+            }
+            PlaylistAction::WatchFolder => self.choose_watch_folder(index),
+            PlaylistAction::StopWatching => {
+                self.library.playlists[index].watch_folder = None;
+                self.save();
+                self.show_notice("Stopped watching the folder. The tracks stay in the playlist.");
             }
             PlaylistAction::ExportAbsolute | PlaylistAction::ExportRelative => {
                 let playlist = self.library.playlists[index].clone();
@@ -2253,6 +2275,16 @@ impl Player {
             Err(mpsc::TryRecvError::Empty) => true,
         });
         if !changed.is_empty() {
+            // Only the album list's own sources make it rebuild.
+            if changed.iter().any(|&list| {
+                self.library.playlists.get(list).is_some_and(|playlist| {
+                    Some(list) != self.library.favorites
+                        && playlist.smart_query.is_none()
+                        && !playlist.album_list
+                })
+            }) {
+                self.library_generation += 1;
+            }
             self.invalidate_search();
             // Fresh metadata can change which tracks a saved query matches.
             if self.refresh_smart_playlists(ctx) == Some(true) {
@@ -3047,6 +3079,7 @@ impl eframe::App for Player {
         self.recheck_missing_on_focus(ctx);
         self.finish_missing_check();
         self.finish_indexes(ctx);
+        self.update_folder_watch(ctx);
         self.finish_gain_jobs(ctx);
         self.finish_saves();
         self.request_index(self.library.selected, ctx);
@@ -3088,7 +3121,11 @@ impl eframe::App for Player {
         } else {
             let requested_sort = self.sidebar(ctx);
             self.inspector(ctx);
-            self.playlist_panel(ctx, requested_sort);
+            if self.album_list.open {
+                self.album_list_panel(ctx);
+            } else {
+                self.playlist_panel(ctx, requested_sort);
+            }
         }
 
         self.dialogs(ctx);
