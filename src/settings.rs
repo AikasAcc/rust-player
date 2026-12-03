@@ -1,6 +1,18 @@
 use crate::{Player, ThemeDraft};
 use eframe::egui;
 
+/// Ready-made group-header formats in Settings → Columns.
+const GROUP_PRESETS: &[(&str, &str)] = &[
+    ("Album artist · album", "%album artist%[ · %album%]"),
+    (
+        "Album artist · year · album",
+        "%album artist%[ · %date%][ · %album%]",
+    ),
+    ("Genre", "%genre%"),
+    ("Year", "%date%"),
+    ("Folder", "%directory%"),
+];
+
 const BUG_REPORT_URL: &str = "https://github.com/AikasAcc/rust-player/issues/new/choose";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -231,18 +243,22 @@ impl Player {
                 .views
                 .get(&list)
                 .and_then(|view| view.tracks.get(index));
-            Some((path.clone(), info.cloned()))
+            let favorite = self
+                .library
+                .track_id((list, index))
+                .is_some_and(|id| self.library.is_favorite_id(id));
+            Some((path.clone(), info.cloned(), favorite))
         });
         let preview = |ui: &mut egui::Ui, source: &str| match Script::parse(source) {
             Err(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             Ok(script) => {
-                if let Some((path, info)) = &sample {
-                    let text = script.format(&Track {
-                        info: info.as_ref(),
-                        path,
-                    });
+                if let Some((path, info, favorite)) = &sample {
+                    let favorite = *favorite;
+                    let text = script.format(
+                        &Track::new(info.as_ref(), path).with_context(&self.listening, favorite),
+                    );
                     ui.weak(format!("Preview: {text}"));
                 }
             }
@@ -260,8 +276,48 @@ impl Player {
             preview(ui, self.library.title_format.trim());
         }
         ui.add_space(6.0);
+        ui.strong("Group headers");
+        let mut regroup = false;
+        ui.horizontal(|ui| {
+            regroup |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.library.group_format)
+                        .hint_text("Built-in: album artist · album")
+                        .desired_width(ui.available_width() - 80.0),
+                )
+                .changed();
+            ui.menu_button("Presets", |ui| {
+                for (label, format) in GROUP_PRESETS {
+                    if ui.button(*label).on_hover_text(*format).clicked() {
+                        self.library.group_format = (*format).into();
+                        regroup = true;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if !self.library.group_format.trim().is_empty() {
+            preview(ui, self.library.group_format.trim());
+        }
+        changed |= regroup;
+        ui.add_space(6.0);
+        ui.strong("Window title");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut self.library.window_title_format)
+                    .hint_text("Built-in: Rust Player")
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("Shown in the taskbar and Alt+Tab while a track is loaded")
+            .changed();
+        if !self.library.window_title_format.trim().is_empty() {
+            preview(ui, self.library.window_title_format.trim());
+        }
+        ui.add_space(6.0);
         ui.strong("Extra columns");
-        ui.weak("Shown between title and time, left to right. In a narrow window the leftmost ones hide first.");
+        ui.weak(
+            "Shown between title and time, left to right. In a narrow window the              leftmost ones hide first. Click a column header to sort by it; drag              its left edge to resize it.",
+        );
         let mut action = None;
         let count = self.library.columns.len();
         for (index, column) in self.library.columns.iter_mut().enumerate() {
@@ -354,9 +410,13 @@ impl Player {
             ui.weak(
                 "Fields: title, artist, album artist, album, genre, date, tracknumber, \
                  discnumber, length, length_seconds, filename, filename_ext, ext, \
-                 directory, path",
+                 directory, path, play_count, first_played, last_played (UTC dates), \
+                 favorite",
             );
         });
+        if regroup {
+            self.rebuild_views();
+        }
         changed
     }
 

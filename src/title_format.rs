@@ -341,9 +341,49 @@ fn capitalize(text: &str) -> String {
 }
 
 /// Fields of one playlist row: its tags if they were read, else the path only.
+/// Listening statistics are looked up only when a format asks for them.
 pub struct Track<'a> {
     pub info: Option<&'a TrackInfo>,
     pub path: &'a Path,
+    pub listening: Option<&'a crate::listening::Listening>,
+    pub favorite: bool,
+}
+
+impl<'a> Track<'a> {
+    pub fn new(info: Option<&'a TrackInfo>, path: &'a Path) -> Self {
+        Self {
+            info,
+            path,
+            listening: None,
+            favorite: false,
+        }
+    }
+
+    pub fn with_context(
+        mut self,
+        listening: &'a crate::listening::Listening,
+        favorite: bool,
+    ) -> Self {
+        self.listening = Some(listening);
+        self.favorite = favorite;
+        self
+    }
+}
+
+/// `YYYY-MM-DD` (UTC) for Unix seconds; sorts correctly as text.
+pub fn date_text(secs: u64) -> String {
+    // Howard Hinnant's days-to-civil algorithm.
+    let days = (secs / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let mp = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 pub fn duration_text(seconds: u64) -> String {
@@ -422,6 +462,24 @@ impl Fields for Track<'_> {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             "path" => self.path.display().to_string(),
+            "play_count" | "first_played" | "last_played" => {
+                let song = self
+                    .listening
+                    .and_then(|listening| listening.song(self.path));
+                match (name, song) {
+                    ("play_count", Some(song)) if song.plays > 0 => song.plays.to_string(),
+                    ("first_played", Some(song)) if song.first > 0 => date_text(song.first),
+                    ("last_played", Some(song)) if song.last > 0 => date_text(song.last),
+                    _ => String::new(),
+                }
+            }
+            "favorite" => {
+                if self.favorite {
+                    "1".into()
+                } else {
+                    String::new()
+                }
+            }
             _ => return None,
         })
     }
@@ -476,6 +534,9 @@ pub const PRESETS: &[(&str, &str, f32, bool)] = &[
     ("Disc", "[%discnumber%]", 40.0, true),
     ("Format", "$upper(%ext%)", 60.0, false),
     ("Folder", "%directory%", 160.0, false),
+    ("Plays", "[%play_count%]", 50.0, true),
+    ("Last played", "[%last_played%]", 90.0, false),
+    ("Favorite", "$if(%favorite%,♥)", 30.0, false),
     (
         "Artist - Album",
         "%album artist%[ - '['%date%']'] - %album%",
@@ -578,10 +639,7 @@ mod tests {
             duration: Some(Duration::from_secs(3725)),
             ..TrackInfo::default()
         };
-        let track = Track {
-            info: Some(&info),
-            path: &path,
-        };
+        let track = Track::new(Some(&info), &path);
         let format = |s: &str| Script::parse(s).unwrap().format(&track);
         assert_eq!(format("%title%"), "01 La Femme");
         assert_eq!(
@@ -592,14 +650,18 @@ mod tests {
             format("%length%|%ext%|%directory%"),
             "1:02:05|flac|Moon Safari"
         );
-        let bare = Track {
-            info: None,
-            path: &path,
-        };
+        let bare = Track::new(None, &path);
         assert_eq!(
             Script::parse("[%artist% - ]%title%").unwrap().format(&bare),
             "01 La Femme"
         );
+    }
+
+    #[test]
+    fn dates_are_utc_calendar_days() {
+        assert_eq!(date_text(0), "1970-01-01");
+        assert_eq!(date_text(951_782_400), "2000-02-29");
+        assert_eq!(date_text(1_798_675_199), "2026-12-30");
     }
 
     #[test]

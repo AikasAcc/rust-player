@@ -40,6 +40,7 @@ impl Player {
                                 sidebar_position: None,
                                 sort: Sort::Album,
                                 descending: false,
+                                sort_format: String::new(),
                                 smart_query: None,
                             });
                             self.library.selected = self.library.playlists.len() - 1;
@@ -95,6 +96,7 @@ impl Player {
                                 sidebar_position: None,
                                 sort: Sort::Album,
                                 descending: false,
+                                sort_format: String::new(),
                                 smart_query: Some(query),
                             });
                             self.library.selected = self.library.playlists.len() - 1;

@@ -17,7 +17,11 @@ Unless a line says “edit tags” or “ReplayGain”, Rust Player never writes
 
 - **Added:** **Settings → Columns** lets you add your own playlist columns between title and time, such as Year, Genre, Format or Folder, and reorder, resize or remove them. Columns that do not fit a narrow window hide from the left.
 - **Added:** Columns and the title column accept title-format expressions in the style of foobar2000: fields like `%album artist%`, optional sections in `[ ]`, quoted text in `' '` and functions like `$if2`, `$upper`, `$num` or `$replace`. A preview shows the result for the selected track; a broken expression shows what is wrong.
-- **Changed:** Nothing changes until you add a column; the title column keeps its artist link unless you give it a format.
+- **Added:** Click a column header (#, Title, Time or your own column) to sort the playlist by it; click again to reverse. An arrow marks the sorted column. Drag the left edge of your own columns to resize them.
+- **Added:** Group headers can use an expression too, for example by genre, year or folder, with presets in **Settings → Columns**.
+- **Added:** New fields `%play_count%`, `%first_played%`, `%last_played%` and `%favorite%`, with ready-made **Plays**, **Last played** and **Favorite** columns. Play times are recorded from now on; for songs played earlier they are taken from the latest 1,000 plays in your listening history. Dates are shown as UTC days.
+- **Added:** An optional window title expression, shown in the taskbar and Alt+Tab while a track is loaded.
+- **Changed:** Nothing changes until you add a column or a format; the title column keeps its artist link and the album headers stay as before.
 
 ## v0.9.0
 

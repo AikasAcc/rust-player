@@ -22,10 +22,25 @@ impl Player {
                 self.selection_list = Some(list);
             }
             let playlist = &mut self.library.playlists[list];
-            let old_sort = (playlist.sort, playlist.descending);
+            let old_sort = (
+                playlist.sort,
+                playlist.descending,
+                playlist.sort_format.clone(),
+            );
             if let Some(sort) = requested_sort {
                 playlist.sort = sort;
                 playlist.descending = false;
+            }
+            if let Some((sort, format)) = self.header_sort.take() {
+                // A second click on the sorted column reverses it.
+                if playlist.sort == sort && (sort != Sort::Format || playlist.sort_format == format)
+                {
+                    playlist.descending = !playlist.descending;
+                } else {
+                    playlist.sort = sort;
+                    playlist.descending = false;
+                    playlist.sort_format = format;
+                }
             }
             ui.add_space(5.0);
             ui.horizontal(|ui| {
@@ -65,13 +80,16 @@ impl Player {
                         });
                 });
             });
-            if old_sort != (playlist.sort, playlist.descending) {
+            if old_sort.0 != playlist.sort
+                || old_sort.1 != playlist.descending
+                || old_sort.2 != playlist.sort_format
+            {
                 self.track_selection.clear();
                 self.track_anchor = None;
                 if let Some(view) = self.views.remove(&list) {
                     self.views.insert(
                         list,
-                        PlaylistView::build(view.tracks, playlist.sort, playlist.descending),
+                        PlaylistView::for_list(view.tracks, &self.library, &self.listening, list),
                     );
                 }
                 if !self.library.shuffle
@@ -234,7 +252,7 @@ impl Player {
                 .iter()
                 .map(|column| (column.name.clone(), column.width, column.align_right))
                 .collect();
-            let _ = playlist_columns(
+            let (header, _) = playlist_columns(
                 ui,
                 height,
                 ["", "#", "Title", "Time"],
@@ -246,6 +264,14 @@ impl Player {
                 "",
                 show_art.then_some(None),
                 None,
+            );
+            let widths_changed = column_header(
+                ui,
+                header.rect,
+                list,
+                playlist,
+                &mut self.library.columns,
+                &mut self.header_sort,
             );
             egui::ScrollArea::vertical().show_rows(
                 ui,
@@ -345,10 +371,12 @@ impl Player {
                             .as_ref()
                             .is_some_and(|p| self.library.row_is_playing(list, index, p.id));
                         let metadata = view.and_then(|view| view.tracks.get(index));
-                        let fields = crate::title_format::Track {
-                            info: metadata,
-                            path,
-                        };
+                        let favorite = self
+                            .library
+                            .track_id((list, index))
+                            .is_some_and(|id| self.library.is_favorite_id(id));
+                        let fields = crate::title_format::Track::new(metadata, path)
+                            .with_context(&self.listening, favorite);
                         let custom_title = self.library.title_format.trim();
                         let (title, artist) = if custom_title.is_empty() {
                             let title = metadata
@@ -551,6 +579,9 @@ impl Player {
                     .filter_map(|&index| playlist.tracks.get(index).cloned())
                     .collect::<Vec<_>>()
             });
+            if widths_changed {
+                self.save();
+            }
             if let Some(indices) = enqueue_many {
                 self.enqueue_tracks(list, &indices);
             }
@@ -595,6 +626,100 @@ impl Player {
 
 /// One clickable filter chip. Clicking an already active chip removes its
 /// clause from the search query again.
+/// Clickable header cells that sort the playlist, a direction arrow on the
+/// sorted column, and drag handles on the left edge of custom columns.
+/// Returns true when a column width changed and should be saved.
+fn column_header(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    list: usize,
+    playlist: &Playlist,
+    columns: &mut [crate::title_format::Column],
+    header_sort: &mut Option<(Sort, String)>,
+) -> bool {
+    {
+        let layout = column_layout(ui, rect, columns.iter().map(|c| c.width));
+        let mut cells = vec![
+            (
+                layout.number,
+                Sort::Album,
+                String::new(),
+                true,
+                "disc and track number",
+            ),
+            (layout.title, Sort::Title, String::new(), false, "title"),
+            (layout.time, Sort::Duration, String::new(), true, "duration"),
+        ];
+        for &(index, start, end) in &layout.extras {
+            let column = &columns[index];
+            cells.push((
+                (start, end),
+                Sort::Format,
+                column.format.clone(),
+                column.align_right,
+                "this column",
+            ));
+        }
+        let id = egui::Id::new("playlist-header").with(list);
+        let arrow_color = ui.visuals().weak_text_color();
+        for (range, sort, format, right, what) in cells {
+            let cell = egui::Rect::from_x_y_ranges(range.0..=range.1, rect.y_range());
+            if !cell.is_positive() {
+                continue;
+            }
+            let sorted =
+                playlist.sort == sort && (sort != Sort::Format || playlist.sort_format == format);
+            let response = ui
+                .interact(
+                    cell,
+                    id.with((range.0 as i32, &format)),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Sort by {what}; click again to reverse"));
+            if sorted {
+                let arrow = if playlist.descending { "▼" } else { "▲" };
+                let (x, align) = if right {
+                    (cell.left() + 4.0, egui::Align2::LEFT_CENTER)
+                } else {
+                    (cell.right() - 4.0, egui::Align2::RIGHT_CENTER)
+                };
+                ui.painter().text(
+                    egui::pos2(x, cell.center().y),
+                    align,
+                    arrow,
+                    egui::FontId::proportional(9.0),
+                    arrow_color,
+                );
+            }
+            if response.clicked() {
+                *header_sort = Some((sort, format));
+                ui.ctx().request_repaint();
+            }
+        }
+        let mut changed = false;
+        for &(index, start, _) in &layout.extras {
+            let handle = egui::Rect::from_x_y_ranges(start - 3.0..=start + 3.0, rect.y_range());
+            let response = ui
+                .interact(handle, id.with(("resize", index)), egui::Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if response.hovered() || response.dragged() {
+                ui.painter().vline(
+                    start,
+                    rect.y_range(),
+                    ui.visuals().widgets.hovered.fg_stroke,
+                );
+            }
+            if response.dragged() {
+                let column = &mut columns[index];
+                column.width = (column.width - response.drag_delta().x).clamp(30.0, 600.0);
+            }
+            changed |= response.drag_stopped();
+        }
+        changed
+    }
+}
+
 fn facet_chip(ui: &mut egui::Ui, facet: &search::Facet, query: &str) -> bool {
     let clause = facet.clause();
     let active = search::query_has_clause(query, facet.kind.field(), &facet.value);

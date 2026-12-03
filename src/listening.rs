@@ -37,6 +37,9 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub plays: u64,
+    /// Unix seconds of the first and latest play start; 0 when unknown.
+    pub first: u64,
+    pub last: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -74,6 +77,7 @@ impl Listening {
             Ok(bytes) => {
                 let mut loaded: Self = serde_json::from_slice(&bytes)?;
                 loaded.merge_duplicate_songs();
+                loaded.backfill_play_times();
                 Ok(loaded)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -108,6 +112,35 @@ impl Listening {
         }
     }
 
+    /// Songs saved before play times were recorded get them from the
+    /// history, matched by title and artist. The history keeps only the
+    /// latest 1,000 plays, so older first plays stay approximate.
+    fn backfill_play_times(&mut self) {
+        let mut times: HashMap<(&str, &str), (u64, u64)> = HashMap::new();
+        for play in &self.history {
+            let entry = times
+                .entry((play.title.as_str(), play.artist.as_str()))
+                .or_insert((play.time, play.time));
+            entry.0 = entry.0.min(play.time);
+            entry.1 = entry.1.max(play.time);
+        }
+        for song in self.songs.values_mut() {
+            if song.last == 0
+                && let Some(&(first, last)) =
+                    times.get(&(song.title.as_str(), song.artist.as_str()))
+            {
+                song.first = first;
+                song.last = last;
+            }
+        }
+    }
+
+    /// Statistics of the song at `path`, whatever spelling was saved.
+    pub fn song(&self, path: &Path) -> Option<&Song> {
+        let saved = self.song_keys.get(&crate::library::path_key(path))?;
+        self.songs.get(saved)
+    }
+
     /// The saved spelling of `path`, or `path` itself for a new song.
     fn song_key(&mut self, path: &Path) -> PathBuf {
         self.song_keys
@@ -132,14 +165,20 @@ impl Listening {
             self.history.drain(..self.history.len() - 1000);
         }
         let key = self.song_key(&path);
+        let time = now();
         let song = self.songs.entry(key).or_insert_with(|| Song {
             title: title.into(),
             artist: artist.into(),
-            plays: 0,
+            first: time,
+            ..Song::default()
         });
         song.title = title.into();
         song.artist = artist.into();
         song.plays += 1;
+        if song.first == 0 {
+            song.first = time;
+        }
+        song.last = time;
         if !artist.trim().is_empty() {
             let artist = self
                 .artists
@@ -173,6 +212,32 @@ pub fn age(secs: u64) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn plays_record_first_and_last_time_and_old_songs_are_backfilled() -> std::io::Result<()> {
+        let mut listening = Listening::default();
+        listening.record(PathBuf::from("a.flac"), "A", "X");
+        let song = listening
+            .song(Path::new("A.FLAC"))
+            .or(listening.song(Path::new("a.flac")));
+        let song = song.expect("recorded song");
+        assert_eq!(song.plays, 1);
+        assert!(song.first > 0 && song.first == song.last);
+
+        // A file written before play times existed: songs without times,
+        // history with two plays of the same title and artist.
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("listening.json");
+        fs::write(
+            &path,
+            r#"{"history":[{"title":"B","artist":"Y","time":100},{"title":"B","artist":"Y","time":300}],
+                "songs":{"b.flac":{"title":"B","artist":"Y","plays":2}}}"#,
+        )?;
+        let loaded = Listening::load(&path)?;
+        let song = loaded.song(Path::new("b.flac")).expect("loaded song");
+        assert_eq!((song.first, song.last), (100, 300));
+        Ok(())
+    }
 
     #[test]
     fn load_returns_default_for_missing_file() -> std::io::Result<()> {

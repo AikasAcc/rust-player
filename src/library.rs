@@ -80,6 +80,10 @@ pub struct Playlist {
     pub sort: Sort,
     #[serde(default)]
     pub descending: bool,
+    /// Title-format expression used when `sort` is `Sort::Format`, set by
+    /// clicking a custom column header.
+    #[serde(default)]
+    pub sort_format: String,
     /// Saved foobar-style query. When set, the playlist is recalculated from
     /// the rest of the library instead of being edited track by track.
     #[serde(default)]
@@ -94,6 +98,8 @@ pub enum Sort {
     Artist,
     Album,
     Duration,
+    /// By the playlist's `sort_format` expression (a custom column).
+    Format,
 }
 
 impl Sort {
@@ -104,6 +110,7 @@ impl Sort {
             Self::Artist => "Artist",
             Self::Album => "Album",
             Self::Duration => "Duration",
+            Self::Format => "Column",
         }
     }
 }
@@ -255,6 +262,56 @@ impl TrackInfo {
     }
 }
 
+/// How a playlist view is ordered and grouped. Formats see the track's path,
+/// listening statistics and favorite state when they are given.
+#[derive(Clone, Copy, Default)]
+pub struct ViewSpec<'a> {
+    pub sort: Sort,
+    pub descending: bool,
+    pub sort_format: &'a str,
+    /// Group-header expression; empty keeps the built-in album headers.
+    pub group_format: &'a str,
+    pub paths: &'a [PathBuf],
+    pub listening: Option<&'a crate::listening::Listening>,
+    pub favorite: &'a [bool],
+}
+
+/// Case-sensitive text order in which digit runs compare as numbers, so
+/// "9" sorts before "10".
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        digits.push(c);
+                        it.next();
+                    }
+                    digits
+                };
+                let (x, y) = (take(&mut a), take(&mut b));
+                let (tx, ty) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+                let ordering = tx.len().cmp(&ty.len()).then(tx.cmp(ty));
+                if ordering.is_ne() {
+                    return ordering;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(&y);
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum PlaylistRow {
     Album(String),
@@ -268,9 +325,102 @@ pub struct PlaylistView {
 }
 
 impl PlaylistView {
+    #[cfg(test)]
     pub fn build(tracks: Vec<TrackInfo>, sort: Sort, descending: bool) -> Self {
+        Self::build_with(
+            tracks,
+            &ViewSpec {
+                sort,
+                descending,
+                ..ViewSpec::default()
+            },
+        )
+    }
+
+    /// The view of playlist `list` with its sort and the library's grouping.
+    pub fn for_list(
+        tracks: Vec<TrackInfo>,
+        library: &Library,
+        listening: &crate::listening::Listening,
+        list: usize,
+    ) -> Self {
+        let playlist = &library.playlists[list];
+        let needs_favorites = [playlist.sort_format.as_str(), &library.group_format]
+            .iter()
+            .any(|format| format.contains("favorite"));
+        let favorites: std::collections::HashSet<TrackId> = if needs_favorites {
+            playlist
+                .ids
+                .iter()
+                .copied()
+                .filter(|&id| library.is_favorite_id(id))
+                .collect()
+        } else {
+            Default::default()
+        };
+        let favorite: Vec<bool> = if needs_favorites {
+            (0..playlist.tracks.len())
+                .map(|index| {
+                    library
+                        .track_id((list, index))
+                        .is_some_and(|id| favorites.contains(&id))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self::build_with(
+            tracks,
+            &ViewSpec {
+                sort: playlist.sort,
+                descending: playlist.descending,
+                sort_format: &playlist.sort_format,
+                group_format: &library.group_format,
+                paths: &playlist.tracks,
+                listening: Some(listening),
+                favorite: &favorite,
+            },
+        )
+    }
+
+    pub fn build_with(tracks: Vec<TrackInfo>, spec: &ViewSpec) -> Self {
+        let ViewSpec {
+            sort, descending, ..
+        } = *spec;
+        let empty = PathBuf::new();
+        let fields = |index: usize| {
+            let path = spec.paths.get(index).unwrap_or(&empty);
+            let track = crate::title_format::Track::new(tracks.get(index), path);
+            match spec.listening {
+                Some(listening) => track.with_context(
+                    listening,
+                    spec.favorite.get(index).copied().unwrap_or(false),
+                ),
+                None => track,
+            }
+        };
         let mut order: Vec<_> = (0..tracks.len()).collect();
-        if sort == Sort::Duration {
+        if sort == Sort::Format && !spec.sort_format.trim().is_empty() {
+            let script = crate::title_format::Script::parse(spec.sort_format).ok();
+            let keys: Vec<String> = (0..tracks.len())
+                .map(|index| {
+                    script
+                        .as_ref()
+                        .map(|script| script.format(&fields(index)).to_lowercase())
+                        .unwrap_or_default()
+                })
+                .collect();
+            order.sort_by(|&left, &right| {
+                let (a, b) = (&keys[left], &keys[right]);
+                let blank = |key: &str| key.is_empty() || key == "?";
+                let ordering = natural_cmp(a, b);
+                blank(a).cmp(&blank(b)).then(if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                })
+            });
+        } else if sort == Sort::Duration {
             order.sort_by(
                 |&left, &right| match (tracks[left].duration, tracks[right].duration) {
                     (Some(a), Some(b)) if descending => b.cmp(&a),
@@ -321,6 +471,26 @@ impl PlaylistView {
             });
         }
         let mut rows = Vec::with_capacity(order.len());
+        let group = (!spec.group_format.trim().is_empty())
+            .then(|| crate::title_format::Script::parse(spec.group_format).ok())
+            .flatten();
+        if let Some(group) = group {
+            let mut previous: Option<String> = None;
+            for &index in &order {
+                let label = group.format(&fields(index));
+                let label = label.trim();
+                if !label.is_empty() && previous.as_deref() != Some(label) {
+                    rows.push(PlaylistRow::Album(label.to_owned()));
+                }
+                previous = Some(label.to_owned());
+                rows.push(PlaylistRow::Track(index));
+            }
+            return Self {
+                tracks,
+                order,
+                rows,
+            };
+        }
         let mut previous: Option<(&str, &str)> = None;
         for &index in &order {
             let track = &tracks[index];
@@ -395,6 +565,11 @@ pub struct Library {
     pub title_format: String,
     /// Extra playlist columns between title and time.
     pub columns: Vec<crate::title_format::Column>,
+    /// Group-header expression for all playlists; empty keeps the built-in
+    /// album headers.
+    pub group_format: String,
+    /// Window title while a track is loaded; empty keeps "Rust Player".
+    pub window_title_format: String,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -442,6 +617,8 @@ impl Default for Library {
             track_artwork: false,
             title_format: String::new(),
             columns: Vec::new(),
+            group_format: String::new(),
+            window_title_format: String::new(),
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),
@@ -450,6 +627,7 @@ impl Default for Library {
                 sidebar_position: None,
                 sort: Sort::Album,
                 descending: false,
+                sort_format: String::new(),
                 smart_query: None,
             }],
             selected: 0,
@@ -677,6 +855,7 @@ impl Library {
             sidebar_position: None,
             sort: Sort::Album,
             descending: false,
+            sort_format: String::new(),
             smart_query: None,
         });
         self.favorites = Some(index);
@@ -1090,6 +1269,82 @@ impl Media {
 }
 
 #[cfg(test)]
+mod view_format_tests {
+    use super::*;
+
+    fn track(title: &str, album: &str, artist: &str) -> TrackInfo {
+        TrackInfo {
+            title: title.into(),
+            album: album.into(),
+            album_artist: artist.into(),
+            ..TrackInfo::default()
+        }
+    }
+
+    #[test]
+    fn natural_order_compares_digit_runs_as_numbers() {
+        use std::cmp::Ordering::*;
+        assert_eq!(natural_cmp("track 9", "track 10"), Less);
+        assert_eq!(natural_cmp("10", "9"), Greater);
+        assert_eq!(natural_cmp("007", "7"), Equal);
+        assert_eq!(natural_cmp("a", "ab"), Less);
+    }
+
+    #[test]
+    fn format_sort_orders_by_expression_and_keeps_blanks_last() {
+        let tracks = vec![
+            track("Ten", "", ""),
+            track("Nine", "", ""),
+            track("", "", ""),
+        ];
+        let paths: Vec<PathBuf> = ["10.flac", "9.flac", "x.flac"].map(PathBuf::from).into();
+        let spec = |descending| ViewSpec {
+            sort: Sort::Format,
+            descending,
+            sort_format: "$if($strcmp(%filename%,x),,%filename%)",
+            paths: &paths,
+            ..ViewSpec::default()
+        };
+        assert_eq!(
+            PlaylistView::build_with(tracks.clone(), &spec(false)).order,
+            [1, 0, 2]
+        );
+        assert_eq!(
+            PlaylistView::build_with(tracks, &spec(true)).order,
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn group_format_replaces_album_headers() {
+        let tracks = vec![
+            track("1", "Moon", "Air"),
+            track("2", "Moon", "Air"),
+            track("3", "Talkie", "Air"),
+        ];
+        let headers = |view: &PlaylistView| {
+            view.rows
+                .iter()
+                .filter_map(|row| match row {
+                    PlaylistRow::Album(label) => Some(label.clone()),
+                    PlaylistRow::Track(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let by_artist = PlaylistView::build_with(
+            tracks.clone(),
+            &ViewSpec {
+                group_format: "%album artist%",
+                ..ViewSpec::default()
+            },
+        );
+        assert_eq!(headers(&by_artist), ["Air"]);
+        let built_in = PlaylistView::build(tracks, Sort::Added, false);
+        assert_eq!(headers(&built_in), ["Air · Moon", "Air · Talkie"]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1437,6 +1692,7 @@ mod tests {
             sidebar_position: None,
             sort: Sort::Added,
             descending: false,
+            sort_format: String::new(),
             smart_query: None,
         });
 

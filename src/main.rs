@@ -739,6 +739,7 @@ mod search_results_tests {
             sidebar_position: None,
             sort: Sort::Added,
             descending: false,
+            sort_format: String::new(),
             smart_query: None,
         }
     }
@@ -887,6 +888,10 @@ struct Player {
     updater: update::State,
     thumbs: thumbnails::Cache,
     formats: title_format::Cache,
+    /// Sort chosen by clicking a column header; applied next frame.
+    header_sort: Option<(Sort, String)>,
+    /// Last window title sent to Windows, to send only changes.
+    window_title: String,
 
     listening: listening::Listening,
     listening_ranks: Option<listening::Rankings>,
@@ -1061,6 +1066,8 @@ impl Player {
             updater,
             thumbs: thumbnails::Cache::new(ctx),
             formats: title_format::Cache::default(),
+            header_sort: None,
+            window_title: "Rust Player".into(),
 
             listening,
             listening_ranks: None,
@@ -1667,10 +1674,9 @@ impl Player {
                     metadata.remove(*entry);
                 }
             }
-            let playlist = &self.library.playlists[index];
             self.views.insert(
                 index,
-                PlaylistView::build(metadata, playlist.sort, playlist.descending),
+                PlaylistView::for_list(metadata, &self.library, &self.listening, index),
             );
         }
         self.save();
@@ -1758,7 +1764,12 @@ impl Player {
         if snapshot.has_view {
             self.views.insert(
                 snapshot.list,
-                PlaylistView::build(snapshot.metadata, snapshot.sort, snapshot.descending),
+                PlaylistView::for_list(
+                    snapshot.metadata,
+                    &self.library,
+                    &self.listening,
+                    snapshot.list,
+                ),
             );
         }
         self.cached_favorite = None;
@@ -1809,10 +1820,9 @@ impl Player {
         if let Some(view) = self.views.remove(&list) {
             let mut metadata = view.tracks;
             apply_track_edit(&mut metadata, index, edit);
-            let playlist = &self.library.playlists[list];
             self.views.insert(
                 list,
-                PlaylistView::build(metadata, playlist.sort, playlist.descending),
+                PlaylistView::for_list(metadata, &self.library, &self.listening, list),
             );
         }
         self.library.rebuild_locations();
@@ -1894,10 +1904,9 @@ impl Player {
                     metadata.remove(index);
                 }
             }
-            let playlist = &self.library.playlists[list];
             self.views.insert(
                 list,
-                PlaylistView::build(metadata, playlist.sort, playlist.descending),
+                PlaylistView::for_list(metadata, &self.library, &self.listening, list),
             );
         }
         self.library.rebuild_locations();
@@ -2217,7 +2226,6 @@ impl Player {
         let mut changed = Vec::new();
         self.indexing.retain(|&list, rx| match rx.try_recv() {
             Ok(tracks) => {
-                let playlist = &self.library.playlists[list];
                 let mut metadata = self
                     .views
                     .remove(&list)
@@ -2225,7 +2233,7 @@ impl Player {
                 metadata.extend(tracks);
                 self.views.insert(
                     list,
-                    PlaylistView::build(metadata, playlist.sort, playlist.descending),
+                    PlaylistView::for_list(metadata, &self.library, &self.listening, list),
                 );
                 changed.push(list);
                 false
@@ -2919,6 +2927,51 @@ impl Player {
     }
 }
 
+impl Player {
+    /// The window title from Settings → Columns while a track is loaded;
+    /// "Rust Player" otherwise or when no format is set.
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        let format = self.library.window_title_format.trim();
+        let title = self
+            .playing
+            .as_ref()
+            .filter(|_| !format.is_empty())
+            .and_then(|playing| {
+                let path = self.library.track_path(playing.id)?;
+                let info = self
+                    .library
+                    .locate(playing.id)
+                    .and_then(|(list, index)| self.views.get(&list)?.tracks.get(index));
+                let favorite = self.library.is_favorite_id(playing.id);
+                let fields =
+                    title_format::Track::new(info, path).with_context(&self.listening, favorite);
+                Some(self.formats.get(format).format(&fields))
+            })
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Rust Player".into());
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+    }
+
+    /// Rebuild every cached playlist view, for example after the group
+    /// format changed. Track information stays cached.
+    pub(crate) fn rebuild_views(&mut self) {
+        for list in self.views.keys().copied().collect::<Vec<_>>() {
+            if list >= self.library.playlists.len() {
+                continue;
+            }
+            if let Some(view) = self.views.remove(&list) {
+                self.views.insert(
+                    list,
+                    PlaylistView::for_list(view.tracks, &self.library, &self.listening, list),
+                );
+            }
+        }
+    }
+}
+
 impl eframe::App for Player {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
@@ -2945,6 +2998,7 @@ impl eframe::App for Player {
             self.restore_playback(ctx);
         }
         self.update_audio(ctx);
+        self.update_window_title(ctx);
         self.run_transport_commands(ctx);
         self.handle_shortcuts(ctx);
         let mut dropped: Vec<PathBuf> = ctx.input(|input| {
@@ -3278,6 +3332,45 @@ fn artist_filter_link(
     response.clicked()
 }
 
+/// Horizontal ranges of the playlist columns inside a row.
+pub(crate) struct ColumnLayout {
+    pub number: (f32, f32),
+    pub title: (f32, f32),
+    pub time: (f32, f32),
+    /// Visible custom columns: index into the column list, left, right.
+    pub extras: Vec<(usize, f32, f32)>,
+}
+
+/// Custom columns take room from the title, which keeps at least 120 px;
+/// the leftmost ones are dropped first when the window is narrow.
+pub(crate) fn column_layout(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    widths: impl DoubleEndedIterator<Item = f32> + ExactSizeIterator,
+) -> ColumnLayout {
+    let left = rect.left();
+    // Leave room for an hours field and both gutters at the selected font size.
+    let time_width = 14.0 + egui::TextStyle::Body.resolve(ui.style()).size * 4.1;
+    let time_start = (rect.right() - time_width).max(left + 92.0);
+    let count = widths.len();
+    let mut title_end = time_start;
+    let mut extras = Vec::new();
+    for (offset, width) in widths.rev().enumerate() {
+        if title_end - width < left + 92.0 + 120.0 {
+            break;
+        }
+        extras.push((count - 1 - offset, title_end - width, title_end));
+        title_end -= width;
+    }
+    extras.reverse();
+    ColumnLayout {
+        number: (left + 22.0, left + 70.0),
+        title: (left + 92.0, title_end),
+        time: (time_start, rect.right()),
+        extras,
+    }
+}
+
 /// `artist` carries the value and whether its filter clause is already active.
 /// `extra` holds the custom columns (text, width, right-aligned) drawn
 /// between title and time. The returned bool is true when the artist link was
@@ -3312,20 +3405,8 @@ fn playlist_columns(
     }
     painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
     let left = rect.left();
-    // Leave room for an hours field and both gutters at the selected font size.
-    let time_width = 14.0 + egui::TextStyle::Body.resolve(ui.style()).size * 4.1;
-    let time_start = (rect.right() - time_width).max(left + 92.0);
-    // Custom columns take room from the title, which keeps at least 120 px;
-    // the leftmost ones are dropped first when the window is narrow.
-    let mut title_end = time_start;
-    let mut shown = 0;
-    for (_, width, _) in extra.iter().rev() {
-        if title_end - width < left + 92.0 + 120.0 {
-            break;
-        }
-        title_end -= width;
-        shown += 1;
-    }
+    let layout = column_layout(ui, rect, extra.iter().map(|(_, width, _)| *width));
+    let (title_end, time_start) = (layout.title.1, layout.time.0);
     let boundaries = [
         left,
         left + 22.0,
@@ -3341,15 +3422,14 @@ fn playlist_columns(
     } else {
         ui.visuals().text_color()
     };
-    let mut x = title_end;
-    for (content, width, right) in &extra[extra.len() - shown..] {
+    for &(index, start, end) in &layout.extras {
+        let (content, _, right) = &extra[index];
         let cell = Rect::from_min_max(
-            pos2(x + 7.0, rect.top()),
-            pos2(x + width - 7.0, rect.bottom()),
+            pos2(start + 7.0, rect.top()),
+            pos2(end - 7.0, rect.bottom()),
         );
         let align = if *right { Align::Max } else { Align::Min };
         playlist_text(ui, cell, content, align, color);
-        x += width;
     }
     for (column, content) in text.into_iter().enumerate() {
         // Skip the heart gap reserved between number and title.

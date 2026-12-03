@@ -87,6 +87,10 @@ column is a title-format expression in the style of foobar2000: `%album artist%`
 inserts a tag, `[ (%date%)]` appears only when the year is known, and functions such
 as `$if2(%album artist%,%artist%)` or `$upper(%ext%)` transform the text. Each
 expression shows a live preview; **Format syntax** lists all fields and functions.
+Click a column header to sort by it (again to reverse) and drag the left edge of your
+own columns to resize them. The same page sets the group headers (for example by
+genre or folder) and an optional window title. Fields such as `%play_count%` and
+`%last_played%` come from your local listening history.
 
 Hover the Rust Player icon on the Windows taskbar to use **Previous**, **Play/Pause**, **Next**, and **Shuffle** in the thumbnail preview.
 
