@@ -901,6 +901,7 @@ struct Player {
     setup: audio_setup::Setup,
     audio_devices: Option<audio::DeviceMonitor>,
     asio_drivers: audio::AsioDrivers,
+    clap_picker: audio::clap::Picker,
     dsp_preset_name: String,
     audio_retry_after: Option<Instant>,
     gapless_generation: u64,
@@ -1106,6 +1107,7 @@ impl Player {
             setup,
             audio_devices: None,
             asio_drivers: Default::default(),
+            clap_picker: Default::default(),
             dsp_preset_name: String::new(),
             audio_retry_after: None,
             gapless_generation: 0,
@@ -3158,6 +3160,7 @@ impl eframe::App for Player {
             self.restore_playback(ctx);
         }
         self.update_audio(ctx);
+        self.sync_plugins(ctx);
         if let Some(playing) = &self.playing {
             // The decoder keeps audible samples only while the spectrum is on.
             playing.sink.set_tap(self.spectrum_wanted());
@@ -4151,6 +4154,10 @@ fn apply_ui_chrome(ctx: &egui::Context, theme: theme::Theme) {
 }
 
 fn main() -> eframe::Result {
+    // The player also runs as the host process of a CLAP plugin.
+    if let Some(code) = audio::clap::child_main() {
+        std::process::exit(code);
+    }
     diagnostics::install();
     let viewport = egui::ViewportBuilder::default()
         .with_decorations(false)

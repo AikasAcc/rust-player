@@ -13,6 +13,14 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 
 ## Unreleased
 
+**CLAP plugins**
+
+- **Added:** CLAP effect plugins in the DSP chain: **Settings → Audio → DSP → CLAP plugins → Add plugin…** and pick a `.clap` file. Each plugin has its own switch, its place in the list and an **Edit** button that opens the plugin's own window. The plugins as a group move in the chain like any other effect.
+- **Added:** What you set in a plugin's window is kept with your settings and in DSP presets.
+- **Added:** Every plugin runs in a separate helper process. If a plugin crashes or stops responding, only that plugin is turned off; playback goes on, and **Retry** loads it again.
+- **Changed:** Nothing for existing settings: no plugins are loaded until you add one.
+- **Still not included:** VST plugins, and instrument plugins (a plugin needs an audio input to be used here).
+
 **DSP chain**
 
 - **Added:** **Settings → Audio → DSP** is now a chain: the effects run from top to bottom, and you drag a row (or use ↑ ↓) to change the order. Each effect has its own switch.
@@ -20,7 +28,7 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 - **Added:** DSP presets: save the whole chain under a name, load or delete it again.
 - **Changed:** The signal path lists the effects in their order. During bit-perfect playback it says that DSP is off.
 - **Changed:** Nothing for existing settings: the equalizer, FIR and crossfeed keep their order, and the new effects are off.
-- **Still not included:** CLAP or VST plugins.
+- **Still not included:** CLAP or VST plugins (CLAP: see above).
 
 **ASIO output (build option)**
 

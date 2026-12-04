@@ -55,6 +55,7 @@ impl Player {
     pub(super) fn apply_bit_perfect_preset(&mut self, ctx: &egui::Context) {
         self.library.audio_output = bit_perfect_options();
         self.library.audio_dsp = Default::default();
+        crate::audio::clap::rack().retain(&self.library.audio_dsp.plugins);
         self.status =
             "Bit-perfect preset applied. Use hardware volume; verify with a loopback capture."
                 .into();
@@ -286,6 +287,7 @@ impl Player {
             self.library.audio_output = options;
             self.library.asio = asio;
             self.library.audio_dsp = dsp;
+            crate::audio::clap::rack().retain(&self.library.audio_dsp.plugins);
             self.save();
             self.reopen_audio(ui.ctx(), true);
         }

@@ -40,6 +40,9 @@ notify = { version = "9", default-features = false }
 symphonia-opus = "0.1.3"
 symphonia-core-06 = { package = "symphonia-core", version = "0.6.1" }
 egui_dock = { version = "0.18", features = ["serde"] }
+clack-host = "0.2.0"
+clack-extensions = { version = "0.2.0", features = ["clack-host", "gui", "state", "audio-ports", "params", "log", "latency", "timer"] }
+base64 = "0.23"
 
 [features]
 # ASIO output. Needs Steinberg's ASIO SDK and LLVM at build time; see the

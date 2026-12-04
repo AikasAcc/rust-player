@@ -1,6 +1,8 @@
+use super::clap::{self, Host, Slot};
 use super::{OutputOptions, decoder::Source};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_TAPS: usize = 16_384;
 const MAX_BANDS: usize = 24;
@@ -14,18 +16,20 @@ pub enum Stage {
     Eq,
     Fir,
     Crossfeed,
+    Plugins,
     Limiter,
 }
 
 impl Stage {
     /// The order a new chain starts in. Equalizer, FIR and crossfeed keep
     /// the order they always had.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Leveler,
         Self::Channels,
         Self::Eq,
         Self::Fir,
         Self::Crossfeed,
+        Self::Plugins,
         Self::Limiter,
     ];
 
@@ -36,6 +40,7 @@ impl Stage {
             Self::Eq => "Parametric EQ",
             Self::Fir => "FIR convolution",
             Self::Crossfeed => "Stereo crossfeed",
+            Self::Plugins => "CLAP plugins",
             Self::Limiter => "Limiter",
         }
     }
@@ -78,6 +83,8 @@ pub struct Settings {
     pub limiter: bool,
     /// The highest peak the limiter lets through, in dBFS.
     pub limiter_ceiling: f32,
+    /// CLAP plugins, run one after another where the chain places them.
+    pub plugins: Vec<Slot>,
 }
 
 impl Default for Settings {
@@ -95,6 +102,7 @@ impl Default for Settings {
             leveler_target: -20.0,
             limiter: false,
             limiter_ceiling: -1.0,
+            plugins: Vec::new(),
         }
     }
 }
@@ -114,6 +122,7 @@ impl Settings {
             || self.channels != ChannelMode::Off
             || self.leveler
             || self.limiter
+            || self.plugins.iter().any(|slot| slot.enabled)
     }
 
     /// Every stage once, in the saved order; stages the saved order lacks
@@ -218,6 +227,7 @@ pub struct Active {
     pub channels: bool,
     pub leveler: bool,
     pub limiter: bool,
+    pub plugins: bool,
 }
 
 impl Active {
@@ -229,6 +239,7 @@ impl Active {
             Stage::Fir => self.fir,
             Stage::Crossfeed => self.crossfeed,
             Stage::Limiter => self.limiter,
+            Stage::Plugins => self.plugins,
         }
     }
 
@@ -482,6 +493,8 @@ pub(super) struct Processor {
     mode: ChannelMode,
     leveler: Leveler,
     limiter: Limiter,
+    plugins: Vec<Arc<Host>>,
+    rate: u32,
 }
 
 impl Processor {
@@ -511,6 +524,13 @@ impl Processor {
             ChannelMode::Mono if channels < 2 => ChannelMode::Off,
             mode => mode,
         };
+        // Loads the plugins, or only clears their past audio when they already
+        // run in this format. One that fails is skipped; the settings show why.
+        let plugins: Vec<_> = clap::rack()
+            .enabled(&settings.plugins)
+            .into_iter()
+            .filter(|host| host.prepare(rate, channels))
+            .collect();
         let active = Active {
             eq: !eq.is_empty() || preamp != 1.0,
             fir: fir.is_some(),
@@ -518,6 +538,7 @@ impl Processor {
             channels: mode != ChannelMode::Off,
             leveler: settings.leveler,
             limiter: settings.limiter,
+            plugins: !plugins.is_empty(),
         };
         let chain = settings
             .chain()
@@ -537,6 +558,8 @@ impl Processor {
                 mode,
                 leveler: Leveler::new(settings.leveler_target, rate),
                 limiter: Limiter::new(settings.limiter_ceiling, rate),
+                plugins,
+                rate,
             },
             warning,
         )
@@ -546,8 +569,27 @@ impl Processor {
         if !self.active.any() {
             return;
         }
+        // Plugins take whole blocks; the stages around them go frame by frame.
+        let chain = std::mem::take(&mut self.chain);
+        let mut parts = chain.split(|stage| *stage == Stage::Plugins);
+        if let Some(before) = parts.next() {
+            self.run_frames(before, samples);
+        }
+        if let Some(after) = parts.next() {
+            for plugin in &self.plugins {
+                plugin.process(samples, self.rate, self.channels);
+            }
+            self.run_frames(after, samples);
+        }
+        self.chain = chain;
+    }
+
+    fn run_frames(&mut self, stages: &[Stage], samples: &mut [f32]) {
+        if stages.is_empty() {
+            return;
+        }
         for frame in samples.chunks_exact_mut(self.channels) {
-            for &stage in &self.chain {
+            for &stage in stages {
                 match stage {
                     Stage::Eq => {
                         for (channel, sample) in frame.iter_mut().enumerate() {
@@ -573,6 +615,7 @@ impl Processor {
                     Stage::Channels => mix_channels(self.mode, frame),
                     Stage::Leveler => self.leveler.process(frame),
                     Stage::Limiter => self.limiter.process(frame),
+                    Stage::Plugins => {}
                 }
             }
         }
@@ -633,10 +676,16 @@ mod tests {
                 Stage::Leveler,
                 Stage::Channels,
                 Stage::Fir,
+                Stage::Plugins,
                 Stage::Limiter
             ]
         );
         assert!(!Settings::default().active());
+        let disabled = Settings {
+            plugins: vec![clap::Slot::default()],
+            ..Settings::default()
+        };
+        assert!(!disabled.active());
     }
 
     #[test]

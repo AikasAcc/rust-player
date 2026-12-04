@@ -1,6 +1,7 @@
 mod ape;
 #[cfg(feature = "asio")]
 mod asio;
+pub mod clap;
 mod convert;
 pub(crate) mod decoder;
 pub(crate) mod dsd;
