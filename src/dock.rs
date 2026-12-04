@@ -89,17 +89,17 @@ pub fn from_layout(layout: &Layout) -> DockState<Tab> {
     ]);
     let tree = state.main_surface_mut();
     let library = vec![Tab::new(Kind::Library, 0)];
-    // Each split returns the old node (keeping `fraction` of the room) and
-    // the new one beside it.
+    // Each split returns the old node and the new one beside it. The
+    // fraction is always the share of the left (or upper) of the two.
     let [center, sidebar] = match layout.sidebar {
-        Side::Left => tree.split_left(NodeIndex::root(), 0.85, library),
+        Side::Left => tree.split_left(NodeIndex::root(), 0.15, library),
         Side::Right => tree.split_right(NodeIndex::root(), 0.85, library),
     };
-    tree.split_below(sidebar, 0.3, vec![Tab::new(Kind::Playlists, 0)]);
+    tree.split_below(sidebar, 0.38, vec![Tab::new(Kind::Playlists, 0)]);
     if let Some(side) = layout.inspector.side() {
         let tabs = vec![Tab::new(Kind::Track, 0), Tab::new(Kind::Queue, 0)];
         let [_, inspector] = match side {
-            Side::Left => tree.split_left(center, 0.78, tabs),
+            Side::Left => tree.split_left(center, 0.22, tabs),
             Side::Right => tree.split_right(center, 0.78, tabs),
         };
         tree.split_below(inspector, 0.55, vec![Tab::new(Kind::Lyrics, 0)]);
@@ -235,6 +235,19 @@ mod tests {
         assert!(contains(&focus, Kind::Playlists));
         let mirrored = from_layout(&PRESETS[1].1);
         assert_eq!(kinds(&mirrored), kinds(&classic));
+        // The playlist area gets most of the width in either direction.
+        let fractions = |state: &DockState<Tab>| -> Vec<f32> {
+            state
+                .main_surface()
+                .iter()
+                .filter_map(|node| match node {
+                    egui_dock::Node::Horizontal(split) => Some(split.fraction),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(fractions(&classic), [0.15, 0.78]);
+        assert_eq!(fractions(&mirrored), [0.85, 0.22]);
     }
 
     #[test]
