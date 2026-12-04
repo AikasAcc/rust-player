@@ -1,5 +1,6 @@
 use crate::library::{Playlist, Sort, supported};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -24,28 +25,52 @@ pub fn import(path: &Path) -> io::Result<(Playlist, usize)> {
     let is_pls = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pls"));
-    let entries = if is_pls {
-        let mut entries: Vec<_> = text
-            .lines()
-            .filter_map(|line| {
-                let (key, value) = line.trim().split_once('=')?;
-                let key = key.trim().to_ascii_lowercase();
-                let number = key.strip_prefix("file")?.parse::<usize>().ok()?;
-                Some((number, value.trim()))
-            })
-            .collect();
-        entries.sort_by_key(|(number, _)| *number);
-        entries.into_iter().map(|(_, value)| value).collect()
+    // Each entry with the title the playlist gives it (used for streams).
+    let entries: Vec<(&str, &str)> = if is_pls {
+        let mut files = std::collections::BTreeMap::new();
+        let mut titles = HashMap::new();
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once('=') else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            if let Some(number) = key
+                .strip_prefix("file")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                files.insert(number, value.trim());
+            } else if let Some(number) = key
+                .strip_prefix("title")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                titles.insert(number, value.trim());
+            }
+        }
+        files
+            .into_iter()
+            .map(|(number, file)| (file, titles.get(&number).copied().unwrap_or_default()))
+            .collect()
     } else {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .collect::<Vec<_>>()
+        let mut entries = Vec::new();
+        let mut title = "";
+        for line in text.lines().map(str::trim) {
+            if let Some(info) = line.strip_prefix("#EXTINF") {
+                title = info.split_once(',').map_or("", |(_, title)| title.trim());
+            } else if !line.is_empty() && !line.starts_with('#') {
+                entries.push((line, std::mem::take(&mut title)));
+            }
+        }
+        entries
     };
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut tracks = Vec::new();
     let mut skipped = 0;
-    for entry in entries {
+    for (entry, title) in entries {
+        let unquoted = entry.trim_matches('"');
+        if crate::stream::is_stream(Path::new(unquoted)) {
+            tracks.push(crate::stream::entry(unquoted, title));
+            continue;
+        }
         if let Some(track) = local_track(base, entry) {
             if crate::cue::is_sheet(&track) {
                 match crate::cue::entries(&track) {
@@ -158,6 +183,13 @@ pub fn export(playlist: &Playlist, path: &Path, mode: PathMode) -> io::Result<()
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     writeln!(file, "#EXTM3U")?;
     for track in &playlist.tracks {
+        if crate::stream::is_stream(track) {
+            if let Some(name) = crate::stream::name(track) {
+                writeln!(file, "#EXTINF:-1,{name}")?;
+            }
+            writeln!(file, "{}", crate::stream::url(track))?;
+            continue;
+        }
         // A CUE virtual track is written as its sheet so a re-import expands
         // the whole disc instead of skipping an extensionless path.
         let source = crate::cue::reference(track).map_or(track.as_path(), |(sheet, _)| sheet);
@@ -184,19 +216,55 @@ mod tests {
     }
 
     #[test]
-    fn m3u_import_ignores_comments_and_skips_remote_entries() {
+    fn stream_entries_keep_their_titles_through_import_and_export() {
+        let directory = playlist(
+            "radio.pls",
+            b"[playlist]
+File1=http://a.example/live
+Title1=Station A
+File2=https://b.example/stream
+NumberOfEntries=2
+",
+        );
+        let (loaded, skipped) = import(&directory.path().join("radio.pls")).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            loaded.tracks,
+            vec![
+                PathBuf::from("http://a.example/live#Station A"),
+                PathBuf::from("https://b.example/stream")
+            ]
+        );
+        let saved = directory.path().join("radio.m3u8");
+        export(&loaded, &saved, PathMode::Relative).unwrap();
+        let text = fs::read_to_string(&saved).unwrap();
+        assert!(
+            text.contains(
+                "#EXTINF:-1,Station A
+http://a.example/live
+"
+            ),
+            "{text}"
+        );
+        let (again, _) = import(&saved).unwrap();
+        assert_eq!(again.tracks, loaded.tracks);
+    }
+
+    #[test]
+    fn m3u_import_ignores_comments_and_keeps_stream_entries() {
         let directory = playlist(
             "list.m3u8",
             b"\xEF\xBB\xBF#EXTM3U\n# a comment\nfirst.flac\n  second.wav  \nhttps://example.com/stream.mp3\n",
         );
         let (loaded, skipped) = import(&directory.path().join("list.m3u8")).unwrap();
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped, 0);
         assert_eq!(loaded.name, "list");
         assert_eq!(
             loaded.tracks,
             vec![
                 directory.path().join("first.flac"),
-                directory.path().join("second.wav")
+                directory.path().join("second.wav"),
+                PathBuf::from("https://example.com/stream.mp3"),
             ]
         );
     }

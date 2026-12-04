@@ -14,6 +14,9 @@ pub struct Loudness {
 /// Decode the whole file and measure loudness. CUE entries are measured as
 /// their own segment because `Source` already applies the CUE boundaries.
 pub fn measure(path: &Path) -> Result<Loudness, String> {
+    if crate::stream::is_stream(path) {
+        return Err(crate::stream::NO_END.into());
+    }
     let mut source = Source::open_with_options(path, OutputOptions::default())?;
     let rate = source.info.rate;
     let channels = usize::from(source.info.channels);

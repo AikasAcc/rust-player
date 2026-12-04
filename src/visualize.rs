@@ -167,6 +167,9 @@ const WAVEFORM_MAGIC: &[u8] = b"RPWF1\n";
 
 /// Decodes `path` and returns `WAVEFORM_POINTS` peak levels (0–255).
 pub fn waveform(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    if crate::stream::is_stream(path) {
+        return Err(crate::stream::NO_END.into());
+    }
     let mut source = Source::open_with_options(path, OutputOptions::default())?;
     let channels = usize::from(source.info.channels.max(1));
     // 10 ms blocks keep the intermediate list small even for long recordings.
@@ -284,6 +287,10 @@ impl Waveforms {
     /// Peaks for `path` once they are ready. The first call for a track
     /// starts a worker; a track that cannot be decoded simply has none.
     pub fn get(&mut self, path: &Path, ctx: &eframe::egui::Context) -> Option<Arc<[u8]>> {
+        if crate::stream::is_stream(path) {
+            self.forget();
+            return None;
+        }
         if self.track.as_deref() != Some(path) {
             self.forget();
             self.track = Some(path.to_path_buf());

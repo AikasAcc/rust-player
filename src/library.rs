@@ -162,6 +162,9 @@ impl TrackInfo {
         self.search_key.rsplit_once('\0').map(|(_, path)| path)
     }
     pub fn read(path: &Path) -> Self {
+        if crate::stream::is_stream(path) {
+            return crate::stream::info(path);
+        }
         if let Ok(Some(track)) = crate::cue::resolve(path) {
             return Self {
                 title: track.title,
@@ -1151,6 +1154,8 @@ pub fn collect(paths: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
                     _ => {}
                 }
             }
+        } else if crate::stream::is_stream(&path) {
+            tracks.push(path);
         } else if path.is_file() && supported(&path) {
             add_path(path, &mut tracks, &mut skipped);
         } else {
@@ -1201,6 +1206,9 @@ impl Media {
     /// read runs on a worker and replaces this once it finishes. CUE entries
     /// resolve to their audio file, matching [`Media::read`].
     pub fn placeholder(path: &Path) -> Self {
+        if crate::stream::is_stream(path) {
+            return Self::stream(path);
+        }
         let cue = crate::cue::resolve(path).ok().flatten();
         let audio = cue.as_ref().map_or(path, |track| track.audio.as_path());
         Self {
@@ -1209,7 +1217,25 @@ impl Media {
         }
     }
 
+    /// A radio station: its name, and the current song once the station sends one.
+    pub fn stream(path: &Path) -> Self {
+        let station = crate::stream::label(path);
+        let (artist, title) = crate::stream::now_playing(path)
+            .map(|text| crate::stream::split_title(&text))
+            .unwrap_or_else(|| (String::new(), station.clone()));
+        // Not a tagged title: Last.fm does not scrobble radio.
+        Self {
+            artist,
+            title,
+            album: station,
+            ..Self::default()
+        }
+    }
+
     pub fn read(path: &Path) -> Self {
+        if crate::stream::is_stream(path) {
+            return Self::stream(path);
+        }
         let cue = crate::cue::resolve(path).ok().flatten();
         let path = cue.as_ref().map_or(path, |track| track.audio.as_path());
         let mut media = Self {

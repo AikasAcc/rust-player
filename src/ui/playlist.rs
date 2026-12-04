@@ -532,6 +532,18 @@ impl Player {
                         } else {
                             String::new()
                         };
+                        // File tools skip radio streams; a stream alone shows none.
+                        let files: Vec<usize> = targets
+                            .iter()
+                            .copied()
+                            .filter(|&target| !crate::stream::is_stream(&playlist.tracks[target]))
+                            .collect();
+                        let file_suffix = if files.len() > 1 {
+                            format!(" · {} tracks", files.len())
+                        } else {
+                            String::new()
+                        };
+                        let row_is_stream = crate::stream::is_stream(path);
                         response.context_menu(|ui| {
                             if ui.button(format!("Add to Play Queue{suffix}")).clicked() {
                                 enqueue_many = Some(targets.clone());
@@ -541,54 +553,64 @@ impl Player {
                                 favorite_many = Some(targets.clone());
                                 ui.close();
                             }
-                            if ui.button(format!("Edit tags…{suffix}")).clicked() {
-                                tag_many = Some(targets.clone());
+                            if row_is_stream && ui.button("Copy stream address").clicked() {
+                                ui.ctx().copy_text(crate::stream::url(path).to_owned());
                                 ui.close();
                             }
-                            let idle = self.tag_job.is_none();
-                            if ui
-                                .add_enabled(
-                                    idle,
-                                    egui::Button::new(format!("Tags from MusicBrainz…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                musicbrainz_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            ui.add_enabled_ui(idle, |ui| {
-                                ui.menu_button("Cover", |ui| {
-                                    if ui.button(format!("Embed image…{suffix}")).clicked() {
-                                        cover_many = Some(targets.clone());
-                                        ui.close();
-                                    }
-                                    if ui.button("Save embedded cover to folder").clicked() {
-                                        extract_many = Some(targets.clone());
-                                        ui.close();
-                                    }
+                            if !files.is_empty() {
+                                let suffix = &file_suffix;
+                                let targets = &files;
+                                if ui.button(format!("Edit tags…{suffix}")).clicked() {
+                                    tag_many = Some(targets.clone());
+                                    ui.close();
+                                }
+                                let idle = self.tag_job.is_none();
+                                if ui
+                                    .add_enabled(
+                                        idle,
+                                        egui::Button::new(format!(
+                                            "Tags from MusicBrainz…{suffix}"
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    musicbrainz_many = Some(targets.clone());
+                                    ui.close();
+                                }
+                                ui.add_enabled_ui(idle, |ui| {
+                                    ui.menu_button("Cover", |ui| {
+                                        if ui.button(format!("Embed image…{suffix}")).clicked() {
+                                            cover_many = Some(targets.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Save embedded cover to folder").clicked() {
+                                            extract_many = Some(targets.clone());
+                                            ui.close();
+                                        }
+                                    });
                                 });
-                            });
-                            if ui
-                                .add_enabled(
-                                    self.rename_job.is_none(),
-                                    egui::Button::new(format!("Rename / move files…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                rename_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.convert_dialog
-                                        .as_ref()
-                                        .is_none_or(|dialog| !dialog.running()),
-                                    egui::Button::new(format!("Convert…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                convert_many = Some(targets.clone());
-                                ui.close();
+                                if ui
+                                    .add_enabled(
+                                        self.rename_job.is_none(),
+                                        egui::Button::new(format!("Rename / move files…{suffix}")),
+                                    )
+                                    .clicked()
+                                {
+                                    rename_many = Some(targets.clone());
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.convert_dialog
+                                            .as_ref()
+                                            .is_none_or(|dialog| !dialog.running()),
+                                        egui::Button::new(format!("Convert…{suffix}")),
+                                    )
+                                    .clicked()
+                                {
+                                    convert_many = Some(targets.clone());
+                                    ui.close();
+                                }
                             }
                             ui.separator();
                             if ui
@@ -601,11 +623,11 @@ impl Player {
                                 find_missing = true;
                                 ui.close();
                             }
-                            if ui.button("Properties").clicked() {
+                            if !row_is_stream && ui.button("Properties").clicked() {
                                 properties = Some(path.clone());
                                 ui.close();
                             }
-                            if ui.button("Open containing folder").clicked() {
+                            if !row_is_stream && ui.button("Open containing folder").clicked() {
                                 folder = Some(path.clone());
                                 ui.close();
                             }

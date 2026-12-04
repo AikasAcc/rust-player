@@ -71,6 +71,12 @@ impl Player {
                 (NextTarget::Playlist(cursor), *self.order.get(cursor)?)
             };
             let path = self.library.track_path(id)?.to_path_buf();
+            // A live stream never ends on its own, and opening one is network
+            // I/O that must not run on the audio thread.
+            let current = self.library.track_path(playing.id)?;
+            if crate::stream::is_stream(current) || crate::stream::is_stream(&path) {
+                return None;
+            }
             let same_album = self.continues_album(playing.id, id);
             let crossfade =
                 (crossfade > 0 && !same_album).then(|| Duration::from_secs(u64::from(crossfade)));

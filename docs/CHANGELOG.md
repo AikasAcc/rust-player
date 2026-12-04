@@ -11,6 +11,17 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## Unreleased
+
+**Internet radio**
+
+- **Added:** **Add… → Stream or radio address** plays internet radio and other HTTP(S) audio streams (MP3, AAC, Ogg Vorbis/Opus, FLAC). Give the station a name, or paste the address of a station playlist (`.m3u`, `.pls`); the first stream in it is used. Streams sit in playlists like songs.
+- **Added:** The song a station is playing (ICY `StreamTitle`) appears as title and artist in the player, the Windows media controls, Discord and plugins. The station name is shown as the album.
+- **Added:** M3U and PLS playlists keep stream entries and their titles on import and export. Before, addresses in imported playlists were skipped.
+- **Added:** When the connection drops, the player reconnects a few times before it gives up with a message.
+- **Changed:** Streams have no seekbar, waveform, gapless join or crossfade, and are not scrobbled to Last.fm or searched for lyrics. Tag editing, renaming, converting and ReplayGain measuring skip them.
+- **Not yet:** HLS streams (`.m3u8` with segments) and HE-AAC (AAC+) at full quality; HE-AAC stations play their basic AAC layer only.
+
 ## v0.10.0-rc1
 
 A preview of v0.10.0. It is marked as a pre-release on GitHub; the in-app updater of stable versions does not offer it.

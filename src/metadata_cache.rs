@@ -217,6 +217,9 @@ impl Cache {
                             .chunk_by(|a, b| a.parent() == b.parent())
                             .flat_map(|run| run.iter().copied().zip(stamps(run)))
                             .map(|(p, stamp)| {
+                                if crate::stream::is_stream(p) {
+                                    return (crate::stream::info(p), None);
+                                }
                                 if let Some(entry) = cache.get(p)
                                     && Some(&entry.stamp) == stamp.as_ref()
                                 {

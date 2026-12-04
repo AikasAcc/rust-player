@@ -1,5 +1,11 @@
 use super::OutputOptions;
-use std::{borrow::Cow, fs::File, io::ErrorKind, path::Path, time::Duration};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use symphonia::{
     core::{
         audio::{AudioBufferRef, SampleBuffer},
@@ -64,9 +70,13 @@ fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, String> {
     if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
         hint.with_extension(extension);
     }
+    probe(stream, &hint)
+}
+
+fn probe(stream: MediaSourceStream, hint: &Hint) -> Result<Box<dyn FormatReader>, String> {
     get_probe()
         .format(
-            &hint,
+            hint,
             stream,
             &FormatOptions {
                 enable_gapless: true,
@@ -242,7 +252,140 @@ impl SymphoniaSource {
     }
 }
 
+/// Sets up a Symphonia decoder for the first audio track of `reader` and
+/// decodes one packet to learn the real sample format.
+fn symphonia_source(
+    mut reader: Box<dyn FormatReader>,
+    verify_flac: bool,
+    gain: Option<f32>,
+) -> Result<(SymphoniaSource, SourceFormat, Option<Duration>), String> {
+    let track = audio_track(reader.as_ref()).ok_or("No supported audio track")?;
+    let id = track.id;
+    let params = track.codec_params.clone();
+    let verifying = verify_flac && params.codec == CODEC_TYPE_FLAC;
+    let mut decoder = super::opus::codecs()
+        .make(&params, &DecoderOptions { verify: verifying })
+        .map_err(|error| error.to_string())?;
+    // Inspect a decoded packet. Container bits and the decoder sample type can differ.
+    let (spec, kind) = loop {
+        let packet = reader.next_packet().map_err(|error| error.to_string())?;
+        if packet.track_id() != id {
+            continue;
+        }
+        let decoded = decoder.decode(&packet).map_err(|error| error.to_string())?;
+        if decoded.frames() == 0 {
+            continue;
+        }
+        let kind = SampleKind::decoded(&decoded, params.bits_per_sample);
+        break (*decoded.spec(), kind);
+    };
+    let rate = spec.rate;
+    if !(1..=768_000).contains(&rate) {
+        return Err("Unsupported source sample rate".into());
+    }
+    let channels = spec.channels.count() as u16;
+    if !(1..=32).contains(&channels) {
+        return Err("Unsupported source channel count".into());
+    }
+    let time_base = params.time_base.or_else(|| Some(TimeBase::new(1, rate)));
+    let pre_skip = if params.codec == CODEC_TYPE_OPUS {
+        u64::from(params.delay.unwrap_or(0))
+    } else {
+        0
+    };
+    let full_duration = params
+        .n_frames
+        .map(|frames| frames.saturating_sub(pre_skip))
+        .zip(time_base)
+        .and_then(|(frames, base)| duration(frames, base));
+    let info = SourceFormat {
+        codec: super::opus::codecs()
+            .get_codec(params.codec)
+            .map_or("Unknown", |desc| desc.short_name),
+        rate,
+        channels,
+        mask: spec.channels.bits(),
+        bits: params.bits_per_sample,
+        kind,
+        gain,
+    };
+    let source = SymphoniaSource {
+        reader,
+        decoder,
+        id,
+        time_base,
+        skipped_frames: 0,
+        initial_pending: true,
+        verifying,
+        start_ts: params.start_ts,
+        pre_skip,
+    };
+    Ok((source, info, full_duration))
+}
+
+/// A live HTTP stream. A dropped connection or a decoding error reconnects
+/// and continues, as long as the station keeps its audio format.
+struct StreamSource {
+    path: PathBuf,
+    source: SymphoniaSource,
+    reopened: u32,
+}
+
+impl StreamSource {
+    const REOPENS: u32 = 3;
+
+    fn connect(path: &Path) -> Result<(SymphoniaSource, SourceFormat), String> {
+        let opened = crate::stream::StreamReader::open(path)?;
+        let stream =
+            MediaSourceStream::new(Box::new(opened.reader), MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        if let Some(extension) = opened.hint {
+            hint.with_extension(extension);
+        }
+        let unsupported = |_| "The station does not send audio in a supported format.".to_string();
+        let format = probe(stream, &hint).map_err(unsupported)?;
+        let (source, info, _) = symphonia_source(format, false, None).map_err(unsupported)?;
+        opened
+            .probing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok((source, info))
+    }
+
+    fn next<T: ConvertibleSample>(
+        &mut self,
+        info: &SourceFormat,
+        scratch: &mut Option<SampleBuffer<T>>,
+    ) -> Result<Option<Vec<T>>, String> {
+        loop {
+            let error = match self.source.next(info, scratch) {
+                Ok(Some(samples)) => {
+                    self.reopened = 0;
+                    return Ok(Some(samples.to_vec()));
+                }
+                Ok(None) => "The station ended the stream.".to_string(),
+                Err(error) => error,
+            };
+            if self.reopened >= Self::REOPENS {
+                return Err(error);
+            }
+            self.reopened += 1;
+            std::thread::sleep(Duration::from_secs(u64::from(self.reopened)));
+            let Ok((source, format)) = Self::connect(&self.path) else {
+                continue;
+            };
+            if format.rate != info.rate
+                || format.channels != info.channels
+                || format.kind != info.kind
+            {
+                return Err("The station changed its audio format.".into());
+            }
+            self.source = source;
+        }
+    }
+}
+
 enum Inner {
+    Stream(Box<StreamSource>),
     Symphonia(SymphoniaSource),
     Ape(Box<super::ape::ApeSource>),
     Dsd(Box<super::dsd::DsdSource>),
@@ -255,6 +398,8 @@ pub struct Source {
     remaining_frames: Option<u64>,
     pub info: SourceFormat,
     pub duration: Option<Duration>,
+    /// An internet radio stream: no duration, no seeking.
+    pub live: bool,
 }
 
 impl Source {
@@ -264,93 +409,61 @@ impl Source {
     }
 
     pub fn open_with_options(path: &Path, options: OutputOptions) -> Result<Self, String> {
+        if crate::stream::is_stream(path) {
+            return Self::open_stream(path);
+        }
         let cue = crate::cue::resolve(path)?;
         let audio = cue.as_ref().map_or(path, |track| track.audio.as_path());
         let extension = audio.extension().and_then(|extension| extension.to_str());
-        let (inner, info, full_duration) = if extension
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("ape"))
-        {
-            let (source, format, duration) =
-                super::ape::ApeSource::open(audio, options.replay_gain.factor(audio))?;
-            (Inner::Ape(Box::new(source)), format, duration)
-        } else if extension.is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
-        }) {
-            let (source, format, duration) =
-                super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
-            (Inner::Dsd(Box::new(source)), format, duration)
-        } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wv")) {
-            let (source, format, duration) =
-                super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
-            (Inner::Wavpack(Box::new(source)), format, duration)
-        } else {
-            let mut reader = open_format(audio)?;
-            let track = audio_track(reader.as_ref()).ok_or("No supported audio track")?;
-            let id = track.id;
-            let params = track.codec_params.clone();
-            let verifying = options.verify_flac && params.codec == CODEC_TYPE_FLAC && cue.is_none();
-            let mut decoder = super::opus::codecs()
-                .make(&params, &DecoderOptions { verify: verifying })
-                .map_err(|error| error.to_string())?;
-            // Inspect a decoded packet. Container bits and the decoder sample type can differ.
-            let (spec, kind) = loop {
-                let packet = reader.next_packet().map_err(|error| error.to_string())?;
-                if packet.track_id() != id {
-                    continue;
-                }
-                let decoded = decoder.decode(&packet).map_err(|error| error.to_string())?;
-                if decoded.frames() == 0 {
-                    continue;
-                }
-                let kind = SampleKind::decoded(&decoded, params.bits_per_sample);
-                break (*decoded.spec(), kind);
-            };
-            let rate = spec.rate;
-            if !(1..=768_000).contains(&rate) {
-                return Err("Unsupported source sample rate".into());
-            }
-            let channels = spec.channels.count() as u16;
-            if !(1..=32).contains(&channels) {
-                return Err("Unsupported source channel count".into());
-            }
-            let time_base = params.time_base.or_else(|| Some(TimeBase::new(1, rate)));
-            let pre_skip = if params.codec == CODEC_TYPE_OPUS {
-                u64::from(params.delay.unwrap_or(0))
+        let (inner, info, full_duration) =
+            if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ape")) {
+                let (source, format, duration) =
+                    super::ape::ApeSource::open(audio, options.replay_gain.factor(audio))?;
+                (Inner::Ape(Box::new(source)), format, duration)
+            } else if extension.is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
+            }) {
+                let (source, format, duration) =
+                    super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
+                (Inner::Dsd(Box::new(source)), format, duration)
+            } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wv")) {
+                let (source, format, duration) =
+                    super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
+                (Inner::Wavpack(Box::new(source)), format, duration)
             } else {
-                0
+                let (source, info, duration) = symphonia_source(
+                    open_format(audio)?,
+                    options.verify_flac && cue.is_none(),
+                    options.replay_gain.factor(audio),
+                )?;
+                (Inner::Symphonia(source), info, duration)
             };
-            let full_duration = params
-                .n_frames
-                .map(|frames| frames.saturating_sub(pre_skip))
-                .zip(time_base)
-                .and_then(|(frames, base)| duration(frames, base));
-            let info = SourceFormat {
-                codec: super::opus::codecs()
-                    .get_codec(params.codec)
-                    .map_or("Unknown", |desc| desc.short_name),
-                rate,
-                channels,
-                mask: spec.channels.bits(),
-                bits: params.bits_per_sample,
-                kind,
-                gain: options.replay_gain.factor(audio),
-            };
-            (
-                Inner::Symphonia(SymphoniaSource {
-                    reader,
-                    decoder,
-                    id,
-                    time_base,
-                    skipped_frames: 0,
-                    initial_pending: true,
-                    verifying,
-                    start_ts: params.start_ts,
-                    pre_skip,
-                }),
-                info,
-                full_duration,
-            )
-        };
+        Self::finish(inner, info, full_duration, cue)
+    }
+
+    /// An internet radio stream. It has no duration and cannot seek.
+    fn open_stream(path: &Path) -> Result<Self, String> {
+        let (source, info) = StreamSource::connect(path)?;
+        Ok(Self {
+            inner: Inner::Stream(Box::new(StreamSource {
+                path: path.to_path_buf(),
+                source,
+                reopened: 0,
+            })),
+            offset: Duration::ZERO,
+            remaining_frames: None,
+            info,
+            duration: None,
+            live: true,
+        })
+    }
+
+    fn finish(
+        inner: Inner,
+        info: SourceFormat,
+        full_duration: Option<Duration>,
+        cue: Option<crate::cue::Track>,
+    ) -> Result<Self, String> {
         let offset = cue
             .as_ref()
             .map_or(Duration::ZERO, |track| crate::cue::duration(track.start));
@@ -377,6 +490,7 @@ impl Source {
                 .map(|(_, duration)| frames_for(duration, info.rate)),
             info,
             duration,
+            live: false,
         };
         // APE and WavPack take absolute sample positions; CUE offsets are
         // applied by the common `Source::seek` path.
@@ -395,6 +509,8 @@ impl Source {
         }
         let position = position.saturating_add(self.offset);
         match &mut self.inner {
+            Inner::Stream(_) if position.is_zero() => Ok(()),
+            Inner::Stream(_) => Err("A live stream cannot jump to another position.".into()),
             Inner::Symphonia(source) => source.seek(position, &self.info, cue),
             Inner::Ape(source) => source.seek(position),
             Inner::Dsd(source) => source.seek(position),
@@ -410,6 +526,7 @@ impl Source {
             return Ok(None);
         }
         let samples = match &mut self.inner {
+            Inner::Stream(source) => source.next(&self.info, scratch)?.map(Cow::Owned),
             Inner::Symphonia(source) => source.next(&self.info, scratch)?.map(Cow::Borrowed),
             Inner::Ape(source) => source.next()?.map(Cow::Owned),
             Inner::Dsd(source) => source.next()?.map(Cow::Owned),

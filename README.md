@@ -61,6 +61,8 @@ The decoder writes to a bounded ring buffer on a worker thread. The output callb
 
 ## Playlists and playback
 
+**Internet radio:** **Add… → Stream or radio address** adds a station by its stream address or its `.m3u`/`.pls` playlist address, with an optional name. The song the station is playing shows as title and artist. Streams cannot be seeked; the player reconnects after short dropouts. Nothing is recorded or saved to disk.
+
 The right panel switches between **Queue** and **Track**. Lyrics appear beneath the artwork and song details in **Track**. The playback bar keeps the current song, timeline, and volume in view. Use **Ctrl+K** to focus the playlist search in the toolbar.
 
 The queue shows the remaining tracks in the current playlist pass, including the actual shuffle order. Right-click a song and select **Add to Play Queue** to play it before the upcoming playlist tracks. In the queue, drag songs within their group or right-click to move or remove them. Edits to upcoming tracks apply to the current playback order. Explicit **Add to Play Queue** entries are saved in `queue.json` and restored on the next start; the automatic remaining-playlist pass is session-only and is not restored.

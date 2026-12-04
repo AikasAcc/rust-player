@@ -338,7 +338,11 @@ impl AudioTrack {
         ctx: &egui::Context,
     ) -> Result<Self, String> {
         let duration = source.duration;
-        let position = bounded_position(position, duration);
+        let position = if source.live {
+            Duration::ZERO
+        } else {
+            bounded_position(position, duration)
+        };
         let source_format = source.info.clone();
         let mut render_state = RenderState::new(position, volume, paused);
         render_state.options = request.options;

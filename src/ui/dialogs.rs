@@ -140,6 +140,9 @@ impl Player {
         if self.dialogs.discord_settings {
             self.discord_dialog(ctx);
         }
+        if self.dialogs.stream_entry.is_some() {
+            self.stream_dialog(ctx);
+        }
         if self.dialogs.activity_open {
             self.activity_dialog(ctx);
         }
@@ -435,6 +438,65 @@ impl Player {
             self.dialogs.cover_viewer = Some(viewer);
         }
     }
+    pub(crate) fn stream_dialog(&mut self, ctx: &egui::Context) {
+        let Some(entry) = &mut self.dialogs.stream_entry else {
+            return;
+        };
+        let mut open = true;
+        let mut add = None;
+        let mut cancel = false;
+        egui::Window::new("Add a stream")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Address of an internet radio station or audio stream");
+                let address = ui.add(
+                    egui::TextEdit::singleline(&mut entry.address)
+                        .hint_text("https://example.com/stream")
+                        .desired_width(340.0),
+                );
+                if address.changed() {
+                    entry.problem = None;
+                }
+                ui.label("Name (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut entry.name)
+                        .hint_text("Shown instead of the address")
+                        .desired_width(340.0),
+                );
+                ui.weak("Station playlists (.m3u, .pls) work too. The stream is added to the selected playlist; nothing is downloaded or saved to disk.");
+                if let Some(problem) = entry.problem {
+                    ui.colored_label(ui.visuals().warn_fg_color, problem);
+                }
+                ui.horizontal(|ui| {
+                    let ready = !entry.address.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Add and play")).clicked()
+                        || (ready && address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                    {
+                        add = Some(true);
+                    }
+                    if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
+                        add = Some(false);
+                    }
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if let Some(play) = add {
+            match self.add_stream(play, ctx) {
+                Ok(()) => open = false,
+                Err(problem) => {
+                    if let Some(entry) = &mut self.dialogs.stream_entry {
+                        entry.problem = Some(problem);
+                    }
+                }
+            }
+        }
+        if !open || cancel {
+            self.dialogs.stream_entry = None;
+        }
+    }
+
     pub(crate) fn discord_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.dialogs.discord_settings;
         let mut save = false;

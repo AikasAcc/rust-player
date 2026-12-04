@@ -343,7 +343,11 @@ impl Player {
 
     pub(crate) fn header_actions(&mut self, ui: &mut egui::Ui) {
         use HeaderAction::*;
-        const ADD: &[(&str, HeaderAction)] = &[("Audio files", Files), ("Folder", Folder)];
+        const ADD: &[(&str, HeaderAction)] = &[
+            ("Audio files", Files),
+            ("Folder", Folder),
+            ("Stream or radio address", Stream),
+        ];
         const TOOLS: &[(&str, HeaderAction)] = &[
             ("Undo playlist edit", Undo),
             ("Redo playlist edit", Redo),
@@ -397,6 +401,11 @@ impl Player {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     self.import(vec![folder], ui.ctx());
                 }
+            }
+            Some(Stream) => {
+                self.dialogs
+                    .stream_entry
+                    .get_or_insert_with(crate::StreamEntry::default);
             }
             Some(Theme) => self.open_theme_editor(),
             Some(Plugins) => self.dialogs.plugins_open = true,

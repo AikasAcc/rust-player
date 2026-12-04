@@ -36,6 +36,7 @@ mod rename;
 mod save_worker;
 mod search;
 mod settings;
+mod stream;
 mod tagging;
 mod taskbar;
 mod theme;
@@ -192,6 +193,7 @@ enum HeaderAction {
     Settings,
     Files,
     Folder,
+    Stream,
     Theme,
     Plugins,
     Discord,
@@ -852,6 +854,13 @@ struct FacetCache {
 }
 
 #[derive(Default)]
+struct StreamEntry {
+    address: String,
+    name: String,
+    problem: Option<&'static str>,
+}
+
+#[derive(Default)]
 struct Dialogs {
     playlist_dialog: Option<PlaylistDialog>,
     track_properties: Option<TrackProperties>,
@@ -862,6 +871,8 @@ struct Dialogs {
     settings_page: Option<settings::Page>,
     activity_tab: ActivityTab,
     discord_settings: bool,
+    /// The "Add stream" dialog: address, station name and the last problem.
+    stream_entry: Option<StreamEntry>,
     /// Missing tracks waiting for the listener to pick their file.
     relink_choices: std::collections::VecDeque<relink::Ambiguous>,
 }
@@ -948,6 +959,8 @@ struct Player {
     /// the first frame once the UI is ready.
     startup_files: Vec<PathBuf>,
     play_first_import: bool,
+    /// The last song title a radio station sent, to notice changes.
+    stream_title: Option<String>,
     file_assoc_status: String,
     playlist_imports: Vec<mpsc::Receiver<Vec<PlaylistImportResult>>>,
     playlist_exports: Vec<mpsc::Receiver<PlaylistExportResult>>,
@@ -1133,6 +1146,7 @@ impl Player {
             imports: Vec::new(),
             startup_files: Vec::new(),
             play_first_import: false,
+            stream_title: None,
             file_assoc_status: String::new(),
             playlist_imports: Vec::new(),
             playlist_exports: Vec::new(),
@@ -2393,6 +2407,13 @@ impl Player {
         let Some(playing) = &mut self.playing else {
             return;
         };
+        if self
+            .library
+            .track_path(playing.id)
+            .is_some_and(stream::is_stream)
+        {
+            return;
+        }
         if playing.lyrics_lookup.is_some() {
             return;
         }
@@ -2732,6 +2753,48 @@ impl Player {
         {
             self.lookup_lyrics(ctx);
         }
+    }
+
+    /// Picks up the song title a radio station sends and shows it like a
+    /// track change: in the player, the taskbar media controls, Discord and
+    /// plugins. Reading it is a lock on a small shared value, no I/O.
+    fn poll_stream_title(&mut self) {
+        let Some(playing) = &mut self.playing else {
+            self.stream_title = None;
+            return;
+        };
+        let Some(path) = self
+            .library
+            .track_path(playing.id)
+            .filter(|path| stream::is_stream(path))
+        else {
+            self.stream_title = None;
+            return;
+        };
+        let title = stream::now_playing(path);
+        if title == self.stream_title {
+            return;
+        }
+        let media = Media::stream(path);
+        self.stream_title = title;
+        playing.media.title = media.title;
+        playing.media.artist = media.artist;
+        playing.media.album = media.album;
+        self.plugins.track_changed(&playing.media);
+        if let Ok(media_keys) = &mut self.media_keys {
+            media_keys.track_changed();
+        }
+    }
+
+    /// Adds the stream typed into the "Add stream" dialog.
+    fn add_stream(&mut self, play: bool, ctx: &egui::Context) -> Result<(), &'static str> {
+        let Some(entry) = &self.dialogs.stream_entry else {
+            return Ok(());
+        };
+        let path = stream::parse(&entry.address, &entry.name)?;
+        self.play_first_import |= play;
+        self.import(vec![path], ctx);
+        Ok(())
     }
 
     /// Playback entry point. Locations are derived and may move, the ID is not.
@@ -3135,6 +3198,7 @@ impl eframe::App for Player {
         {
             self.advance_automatic(ctx);
         }
+        self.poll_stream_title();
         if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused())
             || self.dialogs.discord_settings
         {

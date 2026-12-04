@@ -531,6 +531,9 @@ fn convert_one(
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<(), String> {
+    if crate::stream::is_stream(source_path) {
+        return Err(crate::stream::NO_END.into());
+    }
     let mut source = Source::open_with_options(source_path, OutputOptions::default())?;
     let channels = source.info.channels;
     if channels > batch.preset.max_channels {
