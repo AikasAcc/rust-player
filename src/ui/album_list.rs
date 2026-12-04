@@ -11,6 +11,32 @@ enum Action {
 }
 
 impl Player {
+    /// Levels of the album list being drawn.
+    fn album_format(&self) -> &str {
+        self.album_format_override
+            .as_deref()
+            .unwrap_or(&self.library.album_list_format)
+    }
+
+    fn album_format_mut(&mut self) -> &mut String {
+        match &mut self.album_format_override {
+            Some(format) => format,
+            None => &mut self.library.album_list_format,
+        }
+    }
+
+    /// Draws a further album list of the free layout with its own state and
+    /// levels. Its state stands in for the shared one while it is drawn.
+    pub(crate) fn album_list_instance(&mut self, ui: &mut egui::Ui, id: u32, format: &mut String) {
+        let mut state = self.album_lists.remove(&id).unwrap_or_default();
+        std::mem::swap(&mut self.album_list, &mut state);
+        self.album_format_override = Some(std::mem::take(format));
+        self.album_list_view(ui);
+        *format = self.album_format_override.take().unwrap_or_default();
+        std::mem::swap(&mut self.album_list, &mut state);
+        self.album_lists.insert(id, state);
+    }
+
     /// Lists whose tracks make up the album list: ordinary playlists only,
     /// since Favorites and smart playlists repeat tracks found elsewhere.
     fn album_list_sources(&self) -> Vec<usize> {
@@ -52,7 +78,7 @@ impl Player {
             .wrapping_mul(1_000_003)
             .wrapping_add(total as u64)
             .wrapping_add((self.library.playlists.len() as u64) << 40);
-        let format = self.library.album_list_format.clone();
+        let format = self.album_format().to_owned();
         if self.album_list.built_for.as_ref() == Some(&(format.clone(), generation)) {
             return;
         }
@@ -78,186 +104,16 @@ impl Player {
     }
 
     pub(crate) fn album_list_panel(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| self.album_list_view(ui));
+    }
+
+    /// The album list tree with its view menu.
+    pub(crate) fn album_list_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         self.refresh_album_list(ctx);
         let mut actions = Vec::new();
         let mut format_changed = false;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Album list").strong().size(23.0));
-                    match &self.album_list.tree {
-                        Some(tree) => ui.weak(format!("{} tracks", tree.entries.len())),
-                        None => ui.weak("Reading tags…"),
-                    };
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    format_changed |= self.album_list_view_menu(ui);
-                });
-            });
-            if self.album_list.custom {
-                ui.horizontal(|ui| {
-                    ui.label("Levels");
-                    let edit = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.library.album_list_format)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(album_tree::DEFAULT_FORMAT),
-                        )
-                        .on_hover_text(
-                            "Title-format expressions separated by |. Each one is a level; \
-                             the last one labels the tracks.",
-                        );
-                    format_changed |= edit.lost_focus();
-                });
-            }
-            if let Some(error) = &self.album_list.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            ui.separator();
-            let Some(tree) = &self.album_list.tree else {
-                ui.spinner();
-                return;
-            };
-            if tree.entries.is_empty() {
-                ui.weak(
-                    "Add music to a playlist and it appears here, grouped by artist and album.",
-                );
-                return;
-            }
-            let rows = album_tree::rows(tree, &self.album_list.expanded);
-            let playlists: Vec<(usize, String)> = self
-                .library
-                .sidebar_playlists()
-                .into_iter()
-                .filter(|&list| {
-                    let playlist = &self.library.playlists[list];
-                    playlist.smart_query.is_none() && Some(list) != self.library.favorites
-                })
-                .map(|list| (list, self.library.playlists[list].name.clone()))
-                .collect();
-            let row_height = ui.spacing().interact_size.y;
-            let selected = self.album_list.selected.clone();
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                ui,
-                row_height,
-                rows.len(),
-                |ui, range| {
-                    for row in &rows[range] {
-                        let (depth, selection, label, count, open) = match row {
-                            Row::Group {
-                                depth,
-                                key,
-                                node,
-                                open,
-                            } => (
-                                *depth,
-                                Selection::Group(key.clone()),
-                                node.label.as_str(),
-                                Some(node.count),
-                                Some(*open),
-                            ),
-                            Row::Leaf {
-                                depth,
-                                label,
-                                entry,
-                            } => (*depth, Selection::Track(*entry), *label, None, None),
-                        };
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), row_height),
-                            egui::Sense::click(),
-                        );
-                        let visuals = ui.visuals();
-                        if selected.as_ref() == Some(&selection) {
-                            ui.painter()
-                                .rect_filled(rect, 3.0, visuals.selection.bg_fill);
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                3.0,
-                                visuals.widgets.hovered.weak_bg_fill,
-                            );
-                        }
-                        let x = rect.left() + 6.0 + depth as f32 * 16.0;
-                        let font = egui::TextStyle::Body.resolve(ui.style());
-                        let color = visuals.text_color();
-                        if let Some(open) = open {
-                            ui.painter().text(
-                                egui::pos2(x, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                if open { "▾" } else { "▸" },
-                                font.clone(),
-                                color,
-                            );
-                        }
-                        let count_text = count.map(|count| count.to_string());
-                        let count_width = count_text.as_ref().map_or(0.0, |text| {
-                            ui.painter()
-                                .text(
-                                    egui::pos2(rect.right() - 8.0, rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    text,
-                                    font.clone(),
-                                    visuals.weak_text_color(),
-                                )
-                                .width()
-                                + 16.0
-                        });
-                        let text_left = x + if open.is_some() { 16.0 } else { 4.0 };
-                        let width = (rect.right() - count_width - text_left).max(10.0);
-                        let galley =
-                            ui.painter()
-                                .layout(label.to_owned(), font, color, f32::INFINITY);
-                        let clip = egui::Rect::from_min_max(
-                            egui::pos2(text_left, rect.top()),
-                            egui::pos2(text_left + width, rect.bottom()),
-                        );
-                        ui.painter().with_clip_rect(clip).galley(
-                            egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
-                            galley.clone(),
-                            color,
-                        );
-                        let response = if galley.size().x > width {
-                            response.on_hover_text(label)
-                        } else {
-                            response
-                        };
-                        if response.double_clicked() {
-                            actions.push(Action::Play(selection.clone()));
-                        } else if response.clicked() {
-                            if let Selection::Group(key) = &selection {
-                                actions.push(Action::Toggle(key.clone()));
-                            }
-                            actions.push(Action::Select(selection.clone()));
-                        }
-                        response.context_menu(|ui| {
-                            if ui.button("Play").clicked() {
-                                actions.push(Action::Play(selection.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Add to queue").clicked() {
-                                actions.push(Action::Queue(selection.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Send to new playlist").clicked() {
-                                actions
-                                    .push(Action::NewPlaylist(selection.clone(), label.to_owned()));
-                                ui.close();
-                            }
-                            ui.menu_button("Add to playlist", |ui| {
-                                for (list, name) in &playlists {
-                                    if ui.button(name).clicked() {
-                                        actions.push(Action::AddTo(selection.clone(), *list));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                },
-            );
-        });
+        self.album_list_contents(ui, &mut actions, &mut format_changed);
         if format_changed {
             self.save();
         }
@@ -266,8 +122,185 @@ impl Player {
         }
     }
 
+    fn album_list_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Vec<Action>,
+        format_changed: &mut bool,
+    ) {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new("Album list").strong().size(23.0));
+                match &self.album_list.tree {
+                    Some(tree) => ui.weak(format!("{} tracks", tree.entries.len())),
+                    None => ui.weak("Reading tags…"),
+                };
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                *format_changed |= self.album_list_view_menu(ui);
+            });
+        });
+        if self.album_list.custom {
+            ui.horizontal(|ui| {
+                ui.label("Levels");
+                let edit = ui
+                    .add(
+                        egui::TextEdit::singleline(self.album_format_mut())
+                            .desired_width(f32::INFINITY)
+                            .hint_text(album_tree::DEFAULT_FORMAT),
+                    )
+                    .on_hover_text(
+                        "Title-format expressions separated by |. Each one is a level; \
+                         the last one labels the tracks.",
+                    );
+                *format_changed |= edit.lost_focus();
+            });
+        }
+        if let Some(error) = &self.album_list.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.separator();
+        let Some(tree) = &self.album_list.tree else {
+            ui.spinner();
+            return;
+        };
+        if tree.entries.is_empty() {
+            ui.weak("Add music to a playlist and it appears here, grouped by artist and album.");
+            return;
+        }
+        let rows = album_tree::rows(tree, &self.album_list.expanded);
+        let playlists: Vec<(usize, String)> = self
+            .library
+            .sidebar_playlists()
+            .into_iter()
+            .filter(|&list| {
+                let playlist = &self.library.playlists[list];
+                playlist.smart_query.is_none() && Some(list) != self.library.favorites
+            })
+            .map(|list| (list, self.library.playlists[list].name.clone()))
+            .collect();
+        let row_height = ui.spacing().interact_size.y;
+        let selected = self.album_list.selected.clone();
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            row_height,
+            rows.len(),
+            |ui, range| {
+                for row in &rows[range] {
+                    let (depth, selection, label, count, open) = match row {
+                        Row::Group {
+                            depth,
+                            key,
+                            node,
+                            open,
+                        } => (
+                            *depth,
+                            Selection::Group(key.clone()),
+                            node.label.as_str(),
+                            Some(node.count),
+                            Some(*open),
+                        ),
+                        Row::Leaf {
+                            depth,
+                            label,
+                            entry,
+                        } => (*depth, Selection::Track(*entry), *label, None, None),
+                    };
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), row_height),
+                        egui::Sense::click(),
+                    );
+                    let visuals = ui.visuals();
+                    if selected.as_ref() == Some(&selection) {
+                        ui.painter()
+                            .rect_filled(rect, 3.0, visuals.selection.bg_fill);
+                    } else if response.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+                    }
+                    let x = rect.left() + 6.0 + depth as f32 * 16.0;
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let color = visuals.text_color();
+                    if let Some(open) = open {
+                        ui.painter().text(
+                            egui::pos2(x, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            if open { "▾" } else { "▸" },
+                            font.clone(),
+                            color,
+                        );
+                    }
+                    let count_text = count.map(|count| count.to_string());
+                    let count_width = count_text.as_ref().map_or(0.0, |text| {
+                        ui.painter()
+                            .text(
+                                egui::pos2(rect.right() - 8.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                text,
+                                font.clone(),
+                                visuals.weak_text_color(),
+                            )
+                            .width()
+                            + 16.0
+                    });
+                    let text_left = x + if open.is_some() { 16.0 } else { 4.0 };
+                    let width = (rect.right() - count_width - text_left).max(10.0);
+                    let galley = ui
+                        .painter()
+                        .layout(label.to_owned(), font, color, f32::INFINITY);
+                    let clip = egui::Rect::from_min_max(
+                        egui::pos2(text_left, rect.top()),
+                        egui::pos2(text_left + width, rect.bottom()),
+                    );
+                    ui.painter().with_clip_rect(clip).galley(
+                        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+                        galley.clone(),
+                        color,
+                    );
+                    let response = if galley.size().x > width {
+                        response.on_hover_text(label)
+                    } else {
+                        response
+                    };
+                    if response.double_clicked() {
+                        actions.push(Action::Play(selection.clone()));
+                    } else if response.clicked() {
+                        if let Selection::Group(key) = &selection {
+                            actions.push(Action::Toggle(key.clone()));
+                        }
+                        actions.push(Action::Select(selection.clone()));
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Play").clicked() {
+                            actions.push(Action::Play(selection.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Add to queue").clicked() {
+                            actions.push(Action::Queue(selection.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Send to new playlist").clicked() {
+                            actions.push(Action::NewPlaylist(selection.clone(), label.to_owned()));
+                            ui.close();
+                        }
+                        ui.menu_button("Add to playlist", |ui| {
+                            for (list, name) in &playlists {
+                                if ui.button(name).clicked() {
+                                    actions.push(Action::AddTo(selection.clone(), *list));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+            },
+        );
+    }
+
     fn album_list_view_menu(&mut self, ui: &mut egui::Ui) -> bool {
-        let current = self.library.album_list_format.trim();
+        let current = self.album_format().trim();
         let current = if current.is_empty() {
             album_tree::DEFAULT_FORMAT
         } else {
@@ -284,7 +317,7 @@ impl Player {
             .show_ui(ui, |ui| {
                 for (name, format) in PRESETS {
                     if ui.selectable_label(label == *name, *name).clicked() {
-                        self.library.album_list_format = if *format == album_tree::DEFAULT_FORMAT {
+                        *self.album_format_mut() = if *format == album_tree::DEFAULT_FORMAT {
                             String::new()
                         } else {
                             (*format).to_owned()
@@ -295,8 +328,8 @@ impl Player {
                     }
                 }
                 if ui.selectable_label(label == "Custom", "Custom…").clicked() {
-                    if self.library.album_list_format.is_empty() {
-                        self.library.album_list_format = album_tree::DEFAULT_FORMAT.to_owned();
+                    if self.album_format().is_empty() {
+                        *self.album_format_mut() = album_tree::DEFAULT_FORMAT.to_owned();
                     }
                     self.album_list.custom = true;
                 }

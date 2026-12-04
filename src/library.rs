@@ -597,6 +597,9 @@ pub struct Library {
     pub crossfade_seconds: u8,
     /// Where the sidebar, the queue panel and the controls sit.
     pub layout: crate::layout::Layout,
+    /// Free layout of dockable panels; `None` keeps the fixed areas above.
+    #[serde(with = "crate::dock::saved")]
+    pub dock: Option<egui_dock::DockState<crate::dock::Tab>>,
     pub playlists: Vec<Playlist>,
     pub selected: usize,
     pub shuffle: bool,
@@ -653,6 +656,7 @@ impl Default for Library {
             waveform_seekbar: false,
             crossfade_seconds: 0,
             layout: Default::default(),
+            dock: None,
             playlists: vec![Playlist {
                 ids: Vec::new(),
                 name: "Default".into(),

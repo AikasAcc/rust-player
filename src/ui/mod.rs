@@ -1,6 +1,7 @@
 mod album_list;
 pub(crate) mod convert_dialog;
 mod dialogs;
+mod dock_view;
 mod header;
 mod inspector;
 mod lyrics_view;

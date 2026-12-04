@@ -89,7 +89,7 @@ To convert, select tracks and right-click → **Convert…**: choose FLAC, MP3, 
 
 To fix tags, right-click → **Edit tags…** (separate several artists or genres with `;`) or **Tags from MusicBrainz…**, which finds the album online, shows the new tags for every file and only writes after you confirm. **Cover → Embed image…** and **Cover → Save embedded cover to folder** add or export front covers.
 
-**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus.
+**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus. **Free layout** turns the panels (library, playlists, playlist, album list, queue, track, cover, lyrics, spectrum) into tabs you can drag into splits and stacks, also several of a kind; **Edit layout** unlocks moving, adding and closing them.
 
 **Settings → Playback → Crossfade** overlaps tracks by up to 10 seconds when one ends and the next starts on its own. Tracks of the same album are never faded into each other.
 

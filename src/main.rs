@@ -12,6 +12,7 @@ mod convert;
 mod cue;
 mod diagnostics;
 mod digest;
+mod dock;
 mod file_assoc;
 mod folder_watch;
 mod fonts;
@@ -966,6 +967,13 @@ struct Player {
     playlist_exports: Vec<mpsc::Receiver<PlaylistExportResult>>,
     views: HashMap<usize, PlaylistView>,
     album_list: album_tree::State,
+    /// Further album lists of the free layout by panel id, each with its own
+    /// levels; the shared one above follows Settings.
+    album_lists: HashMap<u32, album_tree::State>,
+    /// Levels of the album list being drawn when it is not the shared one.
+    album_format_override: Option<String>,
+    /// Edit mode and pending work of the free layout.
+    dock: dock::Session,
     folder_watch: folder_watch::FolderWatch,
     rename_dialog: Option<ui::rename_dialog::RenameDialog>,
     rename_job: Option<ui::rename_dialog::RenameJob>,
@@ -974,6 +982,8 @@ struct Player {
     spectrum: visualize::Spectrum,
     /// When the spectrum was last updated, to let its bars fall smoothly.
     spectrum_at: Option<Instant>,
+    /// The frame the spectrum was last analysed in; several views share it.
+    spectrum_pass: u64,
     waveforms: visualize::Waveforms,
     encoders: ui::convert_dialog::EncoderScan,
     /// The last rename, until it is undone.
@@ -1152,6 +1162,9 @@ impl Player {
             playlist_exports: Vec::new(),
             views: HashMap::new(),
             album_list: album_tree::State::default(),
+            album_lists: HashMap::new(),
+            album_format_override: None,
+            dock: Default::default(),
             folder_watch: folder_watch::FolderWatch::default(),
             rename_dialog: None,
             rename_job: None,
@@ -1159,6 +1172,7 @@ impl Player {
             musicbrainz: None,
             spectrum: Default::default(),
             spectrum_at: None,
+            spectrum_pass: u64::MAX,
             waveforms: visualize::Waveforms::new(waveform_folder),
             encoders: Default::default(),
             last_rename: None,
@@ -3141,7 +3155,7 @@ impl eframe::App for Player {
         self.update_audio(ctx);
         if let Some(playing) = &self.playing {
             // The decoder keeps audible samples only while the spectrum is on.
-            playing.sink.set_tap(self.library.spectrum);
+            playing.sink.set_tap(self.spectrum_wanted());
         }
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
@@ -3226,6 +3240,8 @@ impl eframe::App for Player {
 
         if self.lyrics_expanded {
             self.expanded_lyrics(ctx);
+        } else if self.library.dock.is_some() {
+            self.dock_area(ctx);
         } else {
             let requested_sort = self.sidebar(ctx);
             self.inspector(ctx);
@@ -3714,6 +3730,7 @@ fn cover_image(bytes: &[u8]) -> Option<image::RgbaImage> {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Layout,
     Lyrics,
     MiniPlayer,
     Stop,
@@ -3778,6 +3795,16 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
     };
     let line = |a, b| ui.painter().line_segment([center + a, center + b], stroke);
     match icon {
+        Icon::Layout => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, vec2(16.0, 12.0)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            line(vec2(-2.0, -6.0), vec2(-2.0, 6.0));
+            line(vec2(-2.0, 0.0), vec2(8.0, 0.0));
+        }
         Icon::Lyrics => {
             for (y, width) in [(-4.0, 6.0), (0.0, 3.0), (4.0, 5.0)] {
                 line(vec2(-6.0, y), vec2(width, y));

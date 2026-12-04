@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 
 ## Unreleased
 
+**Free layout**
+
+- **Added:** **Settings → Appearance → Free layout** turns the window's panels into tabs you can drag into splits and stacks: Library, Playlists, Playlist, Album list, Queue, Track, Cover, Lyrics and Spectrum. It starts from the layout preset you use.
+- **Added:** Several panels of a kind, for example two album lists. A further album list keeps its own levels.
+- **Added:** **Edit layout** (in Settings and as a button beside the lyrics button) is needed to move, add (**+**) or close panels, so they cannot be torn apart by accident. Splitters can always be resized. **Reset layout** returns to Classic.
+- **Changed:** Nothing, unless you turn the free layout on. The layout is saved with the library; turning it off brings back the fixed areas.
+
 **Internet radio**
 
 - **Added:** **Add… → Stream or radio address** plays internet radio and other HTTP(S) audio streams (MP3, AAC, Ogg Vorbis/Opus, FLAC). Give the station a name, or paste the address of a station playlist (`.m3u`, `.pls`); the first stream in it is used. Streams sit in playlists like songs.

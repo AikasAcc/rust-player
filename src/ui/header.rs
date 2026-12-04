@@ -262,6 +262,17 @@ impl Player {
             ) {
                 self.mini_player_open = !self.mini_player_open;
             }
+            if self.library.dock.is_some()
+                && icon(
+                    ui,
+                    Icon::Layout,
+                    "Edit layout: move, add and close panels",
+                    !self.lyrics_expanded,
+                    self.dock.editing,
+                )
+            {
+                self.dock.editing = !self.dock.editing;
+            }
             if icon(ui, Icon::Lyrics, "Show lyrics", true, self.lyrics_expanded) {
                 self.lyrics_expanded = !self.lyrics_expanded;
             }
@@ -298,20 +309,11 @@ impl Player {
         self.waveforms.get(&path, ctx)
     }
 
-    fn spectrum_view(&mut self, ui: &egui::Ui, rect: egui::Rect) {
-        let now = Instant::now();
-        let seconds = self
-            .spectrum_at
-            .replace(now)
-            .map_or(0.0, |at| (now - at).as_secs_f32().min(0.25));
-        let playing = self.playing.as_ref().filter(|p| !p.sink.is_paused());
-        match playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window)) {
-            Some(rate) => self.spectrum.analyse(rate, seconds),
-            None => self.spectrum.fall(seconds),
-        }
-        if playing.is_some() || !self.spectrum.is_silent() {
-            // About 30 frames a second, only while the bars move.
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+    pub(crate) fn spectrum_view(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if self.spectrum_pass != pass {
+            self.spectrum_pass = pass;
+            self.analyse_spectrum(ui.ctx());
         }
         let color = ui.visuals().selection.stroke.color;
         let slot = rect.width() / visualize::BANDS as f32;
@@ -324,6 +326,24 @@ impl Player {
                 egui::pos2(left + (slot - 1.0).max(1.0), rect.bottom()),
             );
             painter.rect_filled(bar, 0.0, color.gamma_multiply(0.35 + 0.65 * level));
+        }
+    }
+
+    /// Moves the bars on by the audio heard since the last frame.
+    fn analyse_spectrum(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let seconds = self
+            .spectrum_at
+            .replace(now)
+            .map_or(0.0, |at| (now - at).as_secs_f32().min(0.25));
+        let playing = self.playing.as_ref().filter(|p| !p.sink.is_paused());
+        match playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window)) {
+            Some(rate) => self.spectrum.analyse(rate, seconds),
+            None => self.spectrum.fall(seconds),
+        }
+        if playing.is_some() || !self.spectrum.is_silent() {
+            // About 30 frames a second, only while the bars move.
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
 

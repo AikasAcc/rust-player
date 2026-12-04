@@ -281,8 +281,39 @@ impl Player {
                 ui.radio_value(&mut layout.controls, Edge::Bottom, "Bottom");
                 ui.end_row();
             });
+        let preset_changed = before != self.library.layout;
+        if preset_changed && self.library.dock.is_some() {
+            // The presets stay starting points for the free layout.
+            self.set_free_layout(true);
+        }
+        let mut free = self.library.dock.is_some();
+        let mut free_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            free_changed = ui
+                .checkbox(&mut free, "Free layout")
+                .on_hover_text(
+                    "Arrange the panels yourself: drag tabs into splits and stacks,                      and open several album lists with their own levels.",
+                )
+                .changed();
+            if free {
+                ui.toggle_value(&mut self.dock.editing, "Edit layout")
+                    .on_hover_text("Move, add and close panels. Off keeps them in place.");
+                if ui
+                    .button("Reset layout")
+                    .on_hover_text("Back to the Classic layout")
+                    .clicked()
+                {
+                    self.library.layout = PRESETS[0].1;
+                    self.set_free_layout(true);
+                    free_changed = true;
+                }
+            }
+        });
+        if free_changed {
+            self.set_free_layout(free);
+        }
         ui.separator();
-        before != self.library.layout
+        preset_changed || free_changed
     }
 
     /// Title format for the title column and the custom playlist columns,
