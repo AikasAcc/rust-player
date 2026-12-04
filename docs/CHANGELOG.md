@@ -13,6 +13,15 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 
 ## Unreleased
 
+**DSP chain**
+
+- **Added:** **Settings → Audio → DSP** is now a chain: the effects run from top to bottom, and you drag a row (or use ↑ ↓) to change the order. Each effect has its own switch.
+- **Added:** **Volume leveler** (evens out loud and quiet tracks slowly, by up to 12 dB, and leaves silence alone), **Mono / channel swap** and a **Limiter** that keeps every peak under a ceiling you choose.
+- **Added:** DSP presets: save the whole chain under a name, load or delete it again.
+- **Changed:** The signal path lists the effects in their order. During bit-perfect playback it says that DSP is off.
+- **Changed:** Nothing for existing settings: the equalizer, FIR and crossfeed keep their order, and the new effects are off.
+- **Still not included:** CLAP or VST plugins.
+
 **ASIO output (build option)**
 
 - **Added:** Builds made with `cargo build --features asio` play through ASIO drivers: **Settings → Audio → Output mode → ASIO**, with the driver, output channels and buffer size. Original samples reach the driver unchanged when its rate and sample format allow it; the signal path shows it.

@@ -555,6 +555,8 @@ pub struct Library {
     #[serde(default)]
     pub asio: crate::audio::AsioSettings,
     pub audio_dsp: crate::audio::dsp::Settings,
+    #[serde(default)]
+    pub dsp_presets: Vec<crate::audio::dsp::Preset>,
     pub theme: crate::theme::Theme,
     #[serde(default)]
     library_desk_theme_seen: bool,
@@ -634,6 +636,7 @@ impl Default for Library {
             audio_output: crate::audio::OutputOptions::default(),
             asio: Default::default(),
             audio_dsp: crate::audio::dsp::Settings::default(),
+            dsp_presets: Vec::new(),
             background: Default::default(),
             named_themes: Vec::new(),
             selected_theme: None,

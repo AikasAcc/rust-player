@@ -5,7 +5,62 @@ use std::path::{Path, PathBuf};
 const MAX_TAPS: usize = 16_384;
 const MAX_BANDS: usize = 24;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// One effect of the chain. The resampler is not one of them: it always
+/// runs first, before the chain, when the output rate differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Stage {
+    Leveler,
+    Channels,
+    Eq,
+    Fir,
+    Crossfeed,
+    Limiter,
+}
+
+impl Stage {
+    /// The order a new chain starts in. Equalizer, FIR and crossfeed keep
+    /// the order they always had.
+    pub const ALL: [Self; 6] = [
+        Self::Leveler,
+        Self::Channels,
+        Self::Eq,
+        Self::Fir,
+        Self::Crossfeed,
+        Self::Limiter,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Leveler => "Volume leveler",
+            Self::Channels => "Mono / channel swap",
+            Self::Eq => "Parametric EQ",
+            Self::Fir => "FIR convolution",
+            Self::Crossfeed => "Stereo crossfeed",
+            Self::Limiter => "Limiter",
+        }
+    }
+}
+
+/// How the channels are combined before the later stages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelMode {
+    #[default]
+    Off,
+    Mono,
+    Swap,
+}
+
+impl ChannelMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Mono => "Mono",
+            Self::Swap => "Swap left and right",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub eq: bool,
@@ -14,6 +69,41 @@ pub struct Settings {
     pub fir: bool,
     pub impulse: Option<PathBuf>,
     pub crossfeed: bool,
+    /// The order the effects run in. Stages it lacks run last.
+    pub order: Vec<Stage>,
+    pub channels: ChannelMode,
+    pub leveler: bool,
+    /// The level the leveler aims for, as RMS in dBFS.
+    pub leveler_target: f32,
+    pub limiter: bool,
+    /// The highest peak the limiter lets through, in dBFS.
+    pub limiter_ceiling: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            eq: false,
+            bands: Vec::new(),
+            preamp: 0.0,
+            fir: false,
+            impulse: None,
+            crossfeed: false,
+            order: Stage::ALL.to_vec(),
+            channels: ChannelMode::Off,
+            leveler: false,
+            leveler_target: -20.0,
+            limiter: false,
+            limiter_ceiling: -1.0,
+        }
+    }
+}
+
+/// A named set of DSP settings, kept in the library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub settings: Settings,
 }
 
 impl Settings {
@@ -21,6 +111,21 @@ impl Settings {
         (self.eq && (!self.bands.is_empty() || self.preamp != 0.0))
             || (self.fir && self.impulse.is_some())
             || self.crossfeed
+            || self.channels != ChannelMode::Off
+            || self.leveler
+            || self.limiter
+    }
+
+    /// Every stage once, in the saved order; stages the saved order lacks
+    /// follow in the default order.
+    pub fn chain(&self) -> Vec<Stage> {
+        let mut chain: Vec<Stage> = Vec::with_capacity(Stage::ALL.len());
+        for stage in self.order.iter().chain(&Stage::ALL) {
+            if !chain.contains(stage) {
+                chain.push(*stage);
+            }
+        }
+        chain
     }
 
     pub fn import_eq(&mut self, file: &Path) -> Result<(), String> {
@@ -110,6 +215,111 @@ pub struct Active {
     pub eq: bool,
     pub fir: bool,
     pub crossfeed: bool,
+    pub channels: bool,
+    pub leveler: bool,
+    pub limiter: bool,
+}
+
+impl Active {
+    pub fn get(self, stage: Stage) -> bool {
+        match stage {
+            Stage::Leveler => self.leveler,
+            Stage::Channels => self.channels,
+            Stage::Eq => self.eq,
+            Stage::Fir => self.fir,
+            Stage::Crossfeed => self.crossfeed,
+            Stage::Limiter => self.limiter,
+        }
+    }
+
+    fn any(self) -> bool {
+        Stage::ALL.into_iter().any(|stage| self.get(stage))
+    }
+}
+
+/// Slowly brings the level towards a target, between -12 and +12 dB. It
+/// follows the RMS over a few seconds and leaves silence alone, so quiet
+/// passages are not pumped up.
+struct Leveler {
+    target: f32,
+    power: f32,
+    gain: f32,
+    follow: f32,
+    glide: f32,
+}
+
+impl Leveler {
+    const GATE: f32 = 1e-6; // -60 dBFS RMS
+
+    fn new(target_db: f32, rate: u32) -> Self {
+        let target = 10_f32.powf(target_db.clamp(-30.0, -10.0) / 10.0);
+        let coefficient = |seconds: f32| 1.0 - (-1.0 / (seconds * rate as f32)).exp();
+        Self {
+            target,
+            power: target,
+            gain: 1.0,
+            follow: coefficient(3.0),
+            glide: coefficient(1.0),
+        }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+        if power > Self::GATE {
+            self.power += (power - self.power) * self.follow;
+        }
+        let wanted = (self.target / self.power.max(Self::GATE))
+            .sqrt()
+            .clamp(0.25, 4.0);
+        self.gain += (wanted - self.gain) * self.glide;
+        for sample in frame {
+            *sample *= self.gain;
+        }
+    }
+}
+
+/// A brickwall limiter: the gain drops at once to keep every peak under
+/// the ceiling and recovers over about 50 ms.
+struct Limiter {
+    ceiling: f32,
+    gain: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new(ceiling_db: f32, rate: u32) -> Self {
+        Self {
+            ceiling: 10_f32.powf(ceiling_db.clamp(-12.0, 0.0) / 20.0),
+            gain: 1.0,
+            release: 1.0 - (-1.0 / (0.05 * rate as f32)).exp(),
+        }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        let peak = frame.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        self.gain += (1.0 - self.gain) * self.release;
+        if peak * self.gain > self.ceiling {
+            self.gain = self.ceiling / peak;
+        }
+        for sample in frame {
+            *sample *= self.gain;
+        }
+    }
+}
+
+fn mix_channels(mode: ChannelMode, frame: &mut [f32]) {
+    match mode {
+        ChannelMode::Off => {}
+        ChannelMode::Mono => {
+            let mean = frame.iter().sum::<f32>() / frame.len() as f32;
+            frame.fill(mean);
+        }
+        ChannelMode::Swap => {
+            if frame.len() >= 2 {
+                frame.swap(0, 1);
+            }
+        }
+    }
 }
 
 struct Biquad {
@@ -262,12 +472,16 @@ impl Fir {
 
 pub(super) struct Processor {
     pub active: Active,
+    chain: Vec<Stage>,
     channels: usize,
     preamp: f32,
     eq: Vec<Biquad>,
     fir: Option<Fir>,
     crossfeed: [f32; 2],
     low_pass: f32,
+    mode: ChannelMode,
+    leveler: Leveler,
+    limiter: Limiter,
 }
 
 impl Processor {
@@ -292,48 +506,74 @@ impl Processor {
             },
             None => (None, None),
         };
+        let mode = match settings.channels {
+            ChannelMode::Swap if channels != 2 => ChannelMode::Off,
+            ChannelMode::Mono if channels < 2 => ChannelMode::Off,
+            mode => mode,
+        };
         let active = Active {
             eq: !eq.is_empty() || preamp != 1.0,
             fir: fir.is_some(),
             crossfeed: settings.crossfeed && channels == 2,
+            channels: mode != ChannelMode::Off,
+            leveler: settings.leveler,
+            limiter: settings.limiter,
         };
+        let chain = settings
+            .chain()
+            .into_iter()
+            .filter(|stage| active.get(*stage))
+            .collect();
         (
             Self {
                 active,
+                chain,
                 channels,
                 preamp,
                 eq,
                 fir,
                 crossfeed: [0.0; 2],
                 low_pass: 1.0 - (-std::f32::consts::TAU * 700.0 / rate as f32).exp(),
+                mode,
+                leveler: Leveler::new(settings.leveler_target, rate),
+                limiter: Limiter::new(settings.limiter_ceiling, rate),
             },
             warning,
         )
     }
 
     pub fn process(&mut self, samples: &mut [f32]) {
-        if !(self.active.eq || self.active.fir || self.active.crossfeed) {
+        if !self.active.any() {
             return;
         }
         for frame in samples.chunks_exact_mut(self.channels) {
-            if self.active.eq {
-                for (channel, sample) in frame.iter_mut().enumerate() {
-                    let mut value = *sample * self.preamp;
-                    for filter in &mut self.eq {
-                        value = filter.process(channel, value);
+            for &stage in &self.chain {
+                match stage {
+                    Stage::Eq => {
+                        for (channel, sample) in frame.iter_mut().enumerate() {
+                            let mut value = *sample * self.preamp;
+                            for filter in &mut self.eq {
+                                value = filter.process(channel, value);
+                            }
+                            *sample = value;
+                        }
                     }
-                    *sample = value;
+                    Stage::Fir => {
+                        if let Some(fir) = &mut self.fir {
+                            fir.process(frame);
+                        }
+                    }
+                    Stage::Crossfeed => {
+                        for (low, sample) in self.crossfeed.iter_mut().zip(frame.iter()) {
+                            *low += (*sample - *low) * self.low_pass;
+                        }
+                        frame[0] = (frame[0] + 0.16 * self.crossfeed[1]) / 1.16;
+                        frame[1] = (frame[1] + 0.16 * self.crossfeed[0]) / 1.16;
+                    }
+                    Stage::Channels => mix_channels(self.mode, frame),
+                    Stage::Leveler => self.leveler.process(frame),
+                    Stage::Limiter => self.limiter.process(frame),
                 }
-            }
-            if let Some(fir) = &mut self.fir {
-                fir.process(frame);
-            }
-            if self.active.crossfeed {
-                for (low, sample) in self.crossfeed.iter_mut().zip(frame.iter()) {
-                    *low += (*sample - *low) * self.low_pass;
-                }
-                frame[0] = (frame[0] + 0.16 * self.crossfeed[1]) / 1.16;
-                frame[1] = (frame[1] + 0.16 * self.crossfeed[0]) / 1.16;
             }
         }
     }
@@ -374,6 +614,90 @@ mod tests {
         let mut frame = [0.5];
         fir.process(&mut frame);
         assert!(frame[0].is_finite());
+    }
+
+    #[test]
+    fn old_chains_gain_the_new_stages_in_place() {
+        let old: Settings = serde_json::from_str(r#"{"crossfeed":true}"#).unwrap();
+        assert_eq!(old.chain(), Stage::ALL);
+        assert!(old.active());
+        let moved = Settings {
+            order: vec![Stage::Crossfeed, Stage::Eq, Stage::Eq],
+            ..Settings::default()
+        };
+        assert_eq!(
+            moved.chain(),
+            [
+                Stage::Crossfeed,
+                Stage::Eq,
+                Stage::Leveler,
+                Stage::Channels,
+                Stage::Fir,
+                Stage::Limiter
+            ]
+        );
+        assert!(!Settings::default().active());
+    }
+
+    #[test]
+    fn effects_run_in_the_chosen_order() {
+        let frames = |settings: &Settings, input: &[f32]| {
+            let (mut processor, warning) = Processor::new(settings, 48_000, 2);
+            assert!(warning.is_none());
+            let mut samples = input.to_vec();
+            processor.process(&mut samples);
+            samples
+        };
+        let swap = Settings {
+            channels: ChannelMode::Swap,
+            ..Settings::default()
+        };
+        assert_eq!(frames(&swap, &[0.25, -0.5]), [-0.5, 0.25]);
+        let mono = Settings {
+            channels: ChannelMode::Mono,
+            ..Settings::default()
+        };
+        assert_eq!(frames(&mono, &[0.25, -0.75]), [-0.25, -0.25]);
+        // The limiter keeps every peak under its ceiling at once.
+        let limit = Settings {
+            limiter: true,
+            limiter_ceiling: -6.0,
+            ..Settings::default()
+        };
+        let loud: Vec<f32> = (0..4_800)
+            .flat_map(|i| [(i as f32 * 0.1).sin(); 2])
+            .collect();
+        let ceiling = 10_f32.powf(-6.0 / 20.0) + 1e-6;
+        assert!(frames(&limit, &loud).iter().all(|s| s.abs() <= ceiling));
+        // A gain stage before the limiter is caught by it; after it, not.
+        let eq = |order| Settings {
+            eq: true,
+            preamp: 6.0,
+            order,
+            ..limit.clone()
+        };
+        let before = frames(&eq(vec![Stage::Eq, Stage::Limiter]), &loud);
+        let after = frames(&eq(vec![Stage::Limiter, Stage::Eq]), &loud);
+        assert!(before.iter().all(|s| s.abs() <= ceiling));
+        assert!(after.iter().any(|s| s.abs() > ceiling));
+    }
+
+    #[test]
+    fn the_leveler_moves_towards_its_target_and_ignores_silence() {
+        let settings = Settings {
+            leveler: true,
+            leveler_target: -20.0,
+            ..Settings::default()
+        };
+        let (mut processor, _) = Processor::new(&settings, 1_000, 1);
+        // A quiet tone at about -40 dBFS RMS is raised by the full 12 dB.
+        let mut quiet: Vec<f32> = (0..20_000).map(|i| 0.014 * (i as f32).sin()).collect();
+        processor.process(&mut quiet);
+        assert!((processor.leveler.gain - 4.0).abs() < 0.05);
+        let mut silence = vec![0.0; 5_000];
+        processor.process(&mut silence);
+        assert!((processor.leveler.gain - 4.0).abs() < 0.05);
+        assert!(silence.iter().all(|s| *s == 0.0));
     }
 
     #[test]

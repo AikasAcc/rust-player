@@ -13,6 +13,7 @@ mod cue;
 mod diagnostics;
 mod digest;
 mod dock;
+mod dsp_ui;
 mod file_assoc;
 mod folder_watch;
 mod fonts;
@@ -900,6 +901,7 @@ struct Player {
     setup: audio_setup::Setup,
     audio_devices: Option<audio::DeviceMonitor>,
     asio_drivers: audio::AsioDrivers,
+    dsp_preset_name: String,
     audio_retry_after: Option<Instant>,
     gapless_generation: u64,
     audio_release: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -1104,6 +1106,7 @@ impl Player {
             setup,
             audio_devices: None,
             asio_drivers: Default::default(),
+            dsp_preset_name: String::new(),
             audio_retry_after: None,
             gapless_generation: 0,
             search_results: None,

@@ -276,43 +276,7 @@ impl Player {
         ui.checkbox(&mut options.verify_flac, "Verify FLAC MD5 during playback")
             .on_hover_text("Verification runs when playing a complete FLAC from the beginning.");
         let mut dsp = self.library.audio_dsp.clone();
-        egui::CollapsingHeader::new("DSP").show(ui, |ui| {
-            ui.checkbox(&mut dsp.eq, "Parametric EQ");
-            if ui.button("Import AutoEQ profile…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("AutoEQ preset", &["txt"])
-                    .pick_file()
-                && let Err(error) = dsp.import_eq(&path)
-            {
-                self.status = format!("Could not import the EQ profile: {error}");
-            }
-            if dsp.eq {
-                ui.add(
-                    egui::Slider::new(&mut dsp.preamp, -40.0..=20.0)
-                        .suffix(" dB")
-                        .text("EQ preamp"),
-                );
-                ui.weak(format!("{} imported bands", dsp.bands.len()));
-            }
-            ui.checkbox(&mut dsp.fir, "FIR convolution");
-            if ui.button("Choose WAV impulse…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("WAV", &["wav"])
-                    .pick_file()
-            {
-                dsp.impulse = Some(path);
-                dsp.fir = true;
-            }
-            if let Some(path) = &dsp.impulse {
-                ui.label(
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy(),
-                );
-            }
-            ui.checkbox(&mut dsp.crossfeed, "Stereo crossfeed");
-            ui.weak("Active DSP modifies the PCM samples.");
-        });
+        egui::CollapsingHeader::new("DSP").show(ui, |ui| self.dsp_chain(ui, &mut dsp));
         if selected != self.library.audio_device
             || options != self.library.audio_output
             || asio != self.library.asio
@@ -415,6 +379,54 @@ impl Player {
             "Active"
         };
 
+        let mut rows = vec![
+            ("Decoder", source.codec, decoded.as_str()),
+            ("ReplayGain", replay_gain.as_str(), processing.as_str()),
+            (
+                "Channel mapping",
+                channel_conversion,
+                if source.channels == output.channels {
+                    processing.as_str()
+                } else {
+                    mapped.as_str()
+                },
+            ),
+            (
+                "Sinc resampler",
+                if source.rate != output.rate {
+                    "Active"
+                } else {
+                    "Bypassed"
+                },
+                bypass_format.as_str(),
+            ),
+        ];
+        let direct = output.direct.is_some();
+        for stage in self.library.audio_dsp.chain() {
+            let status = if direct {
+                "Off · bit-perfect"
+            } else {
+                effect_status(output.effects.get(stage))
+            };
+            rows.push((stage.title(), status, bypass_format.as_str()));
+        }
+        rows.extend([
+            (
+                "Software volume",
+                software_volume.as_str(),
+                bypass_format.as_str(),
+            ),
+            ("TPDF dither", dither, device_pcm.as_str()),
+            ("Driver API", mode_label(output.mode), device_pcm.as_str()),
+            (
+                "Output device",
+                output.device.as_str(),
+                match output.mode {
+                    OutputMode::Asio => "ASIO driver",
+                    _ => "Windows endpoint",
+                },
+            ),
+        ]);
         egui::Grid::new("audio_signal_path")
             .num_columns(3)
             .striped(true)
@@ -423,58 +435,7 @@ impl Player {
                 ui.strong("Status");
                 ui.strong("PCM format");
                 ui.end_row();
-                for (stage, status, format) in [
-                    ("Decoder", source.codec, decoded.as_str()),
-                    ("ReplayGain", replay_gain.as_str(), processing.as_str()),
-                    (
-                        "Channel mapping",
-                        channel_conversion,
-                        if source.channels == output.channels {
-                            processing.as_str()
-                        } else {
-                            mapped.as_str()
-                        },
-                    ),
-                    (
-                        "Sinc resampler",
-                        if source.rate != output.rate {
-                            "Active"
-                        } else {
-                            "Bypassed"
-                        },
-                        bypass_format.as_str(),
-                    ),
-                    (
-                        "Equalizer",
-                        effect_status(output.effects.eq),
-                        bypass_format.as_str(),
-                    ),
-                    (
-                        "FIR convolution",
-                        effect_status(output.effects.fir),
-                        bypass_format.as_str(),
-                    ),
-                    (
-                        "Crossfeed",
-                        effect_status(output.effects.crossfeed),
-                        bypass_format.as_str(),
-                    ),
-                    (
-                        "Software volume",
-                        software_volume.as_str(),
-                        bypass_format.as_str(),
-                    ),
-                    ("TPDF dither", dither, device_pcm.as_str()),
-                    ("Driver API", mode_label(output.mode), device_pcm.as_str()),
-                    (
-                        "Output device",
-                        output.device.as_str(),
-                        match output.mode {
-                            OutputMode::Asio => "ASIO driver",
-                            _ => "Windows endpoint",
-                        },
-                    ),
-                ] {
+                for (stage, status, format) in rows {
                     ui.label(stage);
                     ui.label(status);
                     ui.label(format);
