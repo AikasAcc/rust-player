@@ -173,7 +173,7 @@ impl Player {
                     });
                     if ui.button(match check.recommended() {
                         OutputMode::Shared => "Use recommended Shared mode",
-                        OutputMode::Exclusive => "Use recommended Exclusive mode",
+                        OutputMode::Exclusive | OutputMode::Asio => "Use recommended Exclusive mode",
                     }).clicked() {
                         self.setup.mode = check.recommended();
                     }
@@ -190,6 +190,7 @@ impl Player {
                         {
                             let request = OutputRequest {
                                 device: self.setup.selected.clone(),
+                                asio: Default::default(),
                                 options: OutputOptions { mode: self.setup.mode, ..OutputOptions::default() },
                                 after: self.setup.release.clone().or_else(|| self.audio_release.clone()),
                                 dsp: Default::default(),

@@ -49,6 +49,7 @@ impl DeviceCheck {
                 .filter(|(_, depths)| depths.contains(&16))
                 .min_by_key(|(rate, _)| rate.abs_diff(self.shared_rate))
                 .map(|(rate, _)| *rate),
+            OutputMode::Asio => None,
         }
     }
 }

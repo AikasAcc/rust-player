@@ -552,6 +552,8 @@ pub struct Library {
     pub repeat: crate::gapless_ui::Repeat,
     pub audio_device: Option<String>,
     pub audio_output: crate::audio::OutputOptions,
+    #[serde(default)]
+    pub asio: crate::audio::AsioSettings,
     pub audio_dsp: crate::audio::dsp::Settings,
     pub theme: crate::theme::Theme,
     #[serde(default)]
@@ -630,6 +632,7 @@ impl Default for Library {
             repeat: crate::gapless_ui::Repeat::Off,
             audio_device: None,
             audio_output: crate::audio::OutputOptions::default(),
+            asio: Default::default(),
             audio_dsp: crate::audio::dsp::Settings::default(),
             background: Default::default(),
             named_themes: Vec::new(),

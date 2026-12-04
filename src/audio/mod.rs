@@ -1,4 +1,6 @@
 mod ape;
+#[cfg(feature = "asio")]
+mod asio;
 mod convert;
 pub(crate) mod decoder;
 pub(crate) mod dsd;
@@ -47,6 +49,81 @@ pub enum OutputMode {
     #[default]
     Shared,
     Exclusive,
+    /// Only plays in builds with the `asio` feature; others use Shared.
+    Asio,
+}
+
+/// Whether this build can play through ASIO.
+pub const ASIO_BUILT: bool = cfg!(feature = "asio");
+
+/// The ASIO driver and how it is opened. Kept in every build, so a library
+/// saved by an ASIO build loads anywhere.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct AsioSettings {
+    /// The driver's name; `None` takes the first one installed.
+    pub driver: Option<String>,
+    /// Output channels to open; `None` follows the track.
+    pub channels: Option<u16>,
+    /// Buffer size in frames; `None` keeps the driver's own.
+    pub buffer: Option<u32>,
+}
+
+/// An installed ASIO driver, as the settings list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsioDriver {
+    pub name: String,
+    pub channels: u16,
+    pub rates: Vec<u32>,
+    pub buffer: Option<(u32, u32)>,
+    pub sample: String,
+}
+
+/// The installed ASIO drivers. Loading a driver can take a while, so this
+/// runs on a thread of its own.
+#[derive(Default)]
+pub struct AsioDrivers {
+    pub list: Option<Result<Vec<AsioDriver>, String>>,
+    pending: Option<Receiver<Result<Vec<AsioDriver>, String>>>,
+}
+
+impl AsioDrivers {
+    pub fn refresh(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        let spawned = thread::Builder::new()
+            .name("asio-drivers".into())
+            .spawn(move || {
+                #[cfg(feature = "asio")]
+                let list = asio::drivers();
+                #[cfg(not(feature = "asio"))]
+                let list = Err("This build has no ASIO support".into());
+                let _ = sender.send(list);
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.pending = Some(receiver),
+            Err(error) => self.list = Some(Err(error.to_string())),
+        }
+    }
+
+    /// Takes a finished list; true while one is still being read.
+    pub fn poll(&mut self) -> bool {
+        if let Some(receiver) = &self.pending {
+            match receiver.try_recv() {
+                Ok(list) => {
+                    self.list = Some(list);
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.pending.is_some()
+    }
 }
 
 /// Sinc resampler effort. `High` preserves the previous 256-tap/Cubic
@@ -106,6 +183,7 @@ pub struct OutputOptions {
 
 pub struct OutputRequest {
     pub device: Option<String>,
+    pub asio: AsioSettings,
     pub options: OutputOptions,
     pub after: Option<Arc<AtomicBool>>,
     pub dsp: dsp::Settings,
@@ -372,6 +450,7 @@ impl AudioTrack {
                 let result = play(
                     source,
                     request.device.as_deref(),
+                    &request.asio,
                     request.options,
                     position,
                     &worker_state,
@@ -561,15 +640,34 @@ fn bounded_position(position: Duration, duration: Option<Duration>) -> Duration 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn play(
     source: Source,
     device: Option<&str>,
+    asio: &AsioSettings,
     options: OutputOptions,
     position: Duration,
     state: &Arc<RenderState>,
     report: &impl Fn(Event),
     repaint: impl Fn(),
 ) -> Result<(), String> {
+    if options.mode == OutputMode::Asio {
+        #[cfg(feature = "asio")]
+        match asio::Asio::open(asio, &source.info, options) {
+            Ok(backend) => return pump(backend, source, position, state, report, repaint),
+            Err(error) if options.fallback_shared => {
+                report(Event::Warning(format!("{error}. Using WASAPI Shared.")))
+            }
+            Err(error) => return Err(error),
+        }
+        #[cfg(not(feature = "asio"))]
+        {
+            let _ = asio;
+            report(Event::Warning(
+                "This build has no ASIO support. Using WASAPI Shared.".into(),
+            ));
+        }
+    }
     if options.mode == OutputMode::Exclusive {
         match Exclusive::prepare(device, &source.info, options, Arc::clone(state)) {
             Ok(backend) => return pump(backend, source, position, state, report, repaint),

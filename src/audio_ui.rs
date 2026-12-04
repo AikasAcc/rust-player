@@ -1,7 +1,8 @@
 use crate::{
     Player,
     audio::{
-        AudioTrack, OutputMode, OutputRequest, ResamplerQuality, replaygain::Mode as GainMode,
+        AsioSettings, AudioTrack, OutputMode, OutputRequest, ResamplerQuality,
+        replaygain::Mode as GainMode,
     },
     volume_slider,
 };
@@ -30,6 +31,7 @@ impl Player {
     pub(super) fn output_request(&self) -> OutputRequest {
         OutputRequest {
             device: self.library.audio_device.clone(),
+            asio: self.library.asio.clone(),
             options: crate::audio::OutputOptions {
                 effects_requested: self.library.audio_dsp.active(),
                 ..self.library.audio_output
@@ -80,11 +82,9 @@ impl Player {
             retry = changed
                 && desired.is_some_and(|id| {
                     playing.sink.failed
-                        || playing
-                            .sink
-                            .output
-                            .as_ref()
-                            .is_some_and(|output| output.id != id)
+                        || playing.sink.output.as_ref().is_some_and(|output| {
+                            output.mode != OutputMode::Asio && output.id != id
+                        })
                 });
             if playing.sink.output_lost() && desired.is_some() {
                 if self
@@ -198,18 +198,35 @@ impl Player {
                     OutputMode::Exclusive,
                     mode_label(OutputMode::Exclusive),
                 );
+                if crate::audio::ASIO_BUILT || options.mode == OutputMode::Asio {
+                    ui.selectable_value(
+                        &mut options.mode,
+                        OutputMode::Asio,
+                        mode_label(OutputMode::Asio),
+                    );
+                }
             });
-        if options.mode == OutputMode::Exclusive {
-            ui.checkbox(&mut options.convert_exclusive, "Allow Exclusive format conversion")
+        let mut asio = self.library.asio.clone();
+        if options.mode == OutputMode::Asio {
+            self.asio_settings(ui, &mut asio);
+        }
+        if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
+            let name = match options.mode {
+                OutputMode::Asio => "ASIO",
+                _ => "Exclusive",
+            };
+            ui.checkbox(&mut options.convert_exclusive, format!("Allow {name} format conversion"))
                 .on_hover_text("Try a supported device format if the original rate, channels, or sample format cannot be opened.");
             ui.checkbox(
                 &mut options.fallback_shared,
-                "Fall back to WASAPI Shared on an Exclusive error",
+                format!("Fall back to WASAPI Shared on an {name} error"),
             );
             ui.checkbox(
                 &mut options.software_gain,
-                "Enable software volume in Exclusive",
+                format!("Enable software volume in {name}"),
             );
+        }
+        if options.mode == OutputMode::Exclusive {
             ui.checkbox(
                 &mut options.transition_fades,
                 "Fade out on pause, seek, and stop",
@@ -298,10 +315,12 @@ impl Player {
         });
         if selected != self.library.audio_device
             || options != self.library.audio_output
+            || asio != self.library.asio
             || dsp != self.library.audio_dsp
         {
             self.library.audio_device = selected;
             self.library.audio_output = options;
+            self.library.asio = asio;
             self.library.audio_dsp = dsp;
             self.save();
             self.reopen_audio(ui.ctx(), true);
@@ -344,6 +363,8 @@ impl Player {
             "Bit-perfect PCM at the Windows driver input"
         } else if output.mode == OutputMode::Shared {
             "WASAPI Shared uses the Windows mixer"
+        } else if output.direct.is_none() && output.mode == OutputMode::Asio {
+            "ASIO playback with PCM processing"
         } else if output.direct.is_none() {
             "Exclusive playback with PCM processing"
         } else if output.transition_fades {
@@ -444,8 +465,15 @@ impl Player {
                         bypass_format.as_str(),
                     ),
                     ("TPDF dither", dither, device_pcm.as_str()),
-                    ("WASAPI", mode_label(output.mode), device_pcm.as_str()),
-                    ("Output device", output.device.as_str(), "Windows endpoint"),
+                    ("Driver API", mode_label(output.mode), device_pcm.as_str()),
+                    (
+                        "Output device",
+                        output.device.as_str(),
+                        match output.mode {
+                            OutputMode::Asio => "ASIO driver",
+                            _ => "Windows endpoint",
+                        },
+                    ),
                 ] {
                     ui.label(stage);
                     ui.label(status);
@@ -466,13 +494,144 @@ impl Player {
         if sink.priority_denied() {
             ui.weak("Windows denied real-time thread priority.");
         }
-        if self
-            .library
-            .audio_device
-            .as_ref()
-            .is_some_and(|id| id != &output.id)
+        if output.mode != OutputMode::Asio
+            && self
+                .library
+                .audio_device
+                .as_ref()
+                .is_some_and(|id| id != &output.id)
         {
             ui.weak("Using the Windows default while the saved device is unavailable.");
+        }
+    }
+}
+
+impl Player {
+    /// The ASIO driver, channels and buffer size. Drivers are listed on a
+    /// thread of their own, because each one is loaded to read it.
+    fn asio_settings(&mut self, ui: &mut egui::Ui, asio: &mut AsioSettings) {
+        if !crate::audio::ASIO_BUILT {
+            ui.weak("This build has no ASIO support, so WASAPI Shared plays instead. The README explains how to build with ASIO.");
+            return;
+        }
+        if self.asio_drivers.list.is_none() {
+            self.asio_drivers.refresh(ui.ctx());
+        }
+        let loading = self.asio_drivers.poll();
+        let mut drivers = match &self.asio_drivers.list {
+            Some(Ok(list)) => list.clone(),
+            _ => Vec::new(),
+        };
+        // An open ASIO stream keeps its driver loaded, and ASIO then cannot
+        // load the others to list them. The open one is still offered.
+        let active = self
+            .playing
+            .as_ref()
+            .and_then(|playing| playing.sink.output.as_ref())
+            .filter(|output| output.mode == OutputMode::Asio)
+            .map(|output| output.device.clone());
+        if let Some(name) = &active
+            && !drivers.iter().any(|driver| &driver.name == name)
+        {
+            drivers.insert(
+                0,
+                crate::audio::AsioDriver {
+                    name: name.clone(),
+                    channels: 0,
+                    rates: Vec::new(),
+                    buffer: None,
+                    sample: String::new(),
+                },
+            );
+        }
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label("ASIO driver")
+                .selected_text(asio.driver.as_deref().unwrap_or("First installed"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut asio.driver, None, "First installed");
+                    for driver in &drivers {
+                        ui.selectable_value(
+                            &mut asio.driver,
+                            Some(driver.name.clone()),
+                            &driver.name,
+                        );
+                    }
+                });
+            if ui
+                .add_enabled(!loading, egui::Button::new("Refresh"))
+                .clicked()
+            {
+                self.asio_drivers.refresh(ui.ctx());
+            }
+        });
+        match &self.asio_drivers.list {
+            _ if loading => {
+                ui.weak("Looking for ASIO drivers…");
+            }
+            Some(Err(error)) => {
+                ui.weak(format!("Could not list the ASIO drivers: {error}"));
+            }
+            Some(Ok(list)) if active.is_some() && list.len() < 2 => {
+                ui.weak("While a track is open through ASIO, other drivers cannot be listed. Stop playback and press Refresh to see them.");
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                ui.weak("No ASIO driver with outputs was found.");
+            }
+            _ => {}
+        }
+        let current = match &asio.driver {
+            Some(name) => drivers.iter().find(|driver| &driver.name == name),
+            None => drivers.first(),
+        };
+        let max_channels = current
+            .map(|driver| driver.channels)
+            .filter(|&channels| channels > 0)
+            .unwrap_or(8);
+        egui::ComboBox::from_label("Output channels")
+            .selected_text(
+                asio.channels
+                    .map_or("Follow the track".into(), |n| n.to_string()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut asio.channels, None, "Follow the track");
+                for channels in 1..=max_channels {
+                    ui.selectable_value(&mut asio.channels, Some(channels), channels.to_string());
+                }
+            });
+        let (min, max) = current
+            .and_then(|driver| driver.buffer)
+            .unwrap_or((32, 8192));
+        egui::ComboBox::from_label("Buffer size")
+            .selected_text(
+                asio.buffer
+                    .map_or("Driver default".into(), |n| format!("{n} frames")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut asio.buffer, None, "Driver default");
+                for frames in (5..=14).map(|shift| 1_u32 << shift) {
+                    if (min..=max).contains(&frames) {
+                        ui.selectable_value(
+                            &mut asio.buffer,
+                            Some(frames),
+                            format!("{frames} frames"),
+                        );
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Smaller buffers react faster but can drop out on a busy system.");
+        if let Some(driver) = current.filter(|driver| driver.channels > 0) {
+            let rates: Vec<String> = driver
+                .rates
+                .iter()
+                .map(|rate| format!("{}", f64::from(*rate) / 1000.0))
+                .collect();
+            ui.weak(format!(
+                "{} outputs · {} · {} kHz",
+                driver.channels,
+                driver.sample,
+                rates.join(", ")
+            ));
         }
     }
 }
@@ -489,6 +648,8 @@ fn mode_label(mode: OutputMode) -> &'static str {
     match mode {
         OutputMode::Shared => "WASAPI Shared",
         OutputMode::Exclusive => "WASAPI Exclusive",
+        OutputMode::Asio if crate::audio::ASIO_BUILT => "ASIO",
+        OutputMode::Asio => "ASIO (not in this build)",
     }
 }
 

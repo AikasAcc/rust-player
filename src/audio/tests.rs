@@ -627,3 +627,20 @@ fn crossfade_mix_keeps_channels_apart_and_appends_the_rest() {
     // A head shorter than the tail fades into silence.
     assert_eq!(gapless::crossfade(&tail, &[], 2).len(), tail.len());
 }
+
+#[test]
+fn asio_settings_load_in_every_build() {
+    let options: OutputOptions = serde_json::from_str(r#"{"mode":"Asio"}"#).unwrap();
+    assert_eq!(options.mode, OutputMode::Asio);
+    let asio: AsioSettings = serde_json::from_str(r#"{"driver":"Card","buffer":256}"#).unwrap();
+    assert_eq!(
+        asio,
+        AsioSettings {
+            driver: Some("Card".into()),
+            channels: None,
+            buffer: Some(256),
+        }
+    );
+    let old: AsioSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(old, AsioSettings::default());
+}

@@ -13,6 +13,12 @@ Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Playe
 
 ## Unreleased
 
+**ASIO output (build option)**
+
+- **Added:** Builds made with `cargo build --features asio` play through ASIO drivers: **Settings → Audio → Output mode → ASIO**, with the driver, output channels and buffer size. Original samples reach the driver unchanged when its rate and sample format allow it; the signal path shows it.
+- **Still not included:** ASIO in the release ZIP. Steinberg's ASIO SDK is licensed under GPLv3 or Steinberg's own agreement, which does not fit the MIT release. The README explains how to build it yourself.
+- **Changed:** Nothing in the release build. A library saved with ASIO chosen plays through WASAPI Shared there.
+
 **Free layout**
 
 - **Added:** **Settings → Appearance → Free layout** turns the window's panels into tabs you can drag into splits and stacks: Library, Playlists, Playlist, Album list, Queue, Track, Cover, Lyrics and Spectrum. It starts from the layout preset you use.

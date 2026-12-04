@@ -20,6 +20,12 @@ Windows. Their transitive dependencies are resolved in `Cargo.lock`. The
 under the BSD-3-Clause license; its upstream license text is collected with the
 other crate license texts during packaging.
 
+The optional `asio` feature, which release builds leave off, adds CPAL's ASIO
+host with asio-sys (Apache-2.0) and bindgen (BSD-3-Clause). asio-sys compiles
+Steinberg's ASIO SDK into the program. Steinberg offers that SDK under GPLv3 or
+under its own license agreement; a build with the feature is therefore subject
+to the SDK's terms as well and must not be distributed as MIT alone.
+
 Each dependency remains subject to its own terms. This notice does not replace
 the license texts distributed by the upstream projects. The release script
 generates `THIRD-PARTY-LICENSES.txt` from the local Cargo package sources used
