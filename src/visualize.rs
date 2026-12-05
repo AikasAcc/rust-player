@@ -220,6 +220,9 @@ fn cache_name(path: &Path) -> Option<String> {
         .ok()
         .flatten()
         .map_or_else(|| path.to_path_buf(), |track| track.audio);
+    // A file inside an archive changes with the archive.
+    let audio = crate::archive::split(&audio)
+        .map_or_else(|| audio.clone(), |(archive, _)| archive.to_path_buf());
     let meta = fs::metadata(audio).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     // FNV-1a; the file also stores the path, so a collision only costs a rescan.

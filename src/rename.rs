@@ -170,6 +170,13 @@ pub fn plan(
                     status: Status::Skipped("Track inside a CUE sheet".into()),
                 };
             }
+            if crate::archive::is_member(old) {
+                return Item {
+                    old: old.clone(),
+                    new: old.clone(),
+                    status: Status::Skipped("Track inside an archive".into()),
+                };
+            }
             let new = target(&script, options, old, info.as_ref());
             let status = if new == *old {
                 Status::Unchanged

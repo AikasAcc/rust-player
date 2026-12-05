@@ -11,6 +11,8 @@ pub fn exists(path: &Path) -> bool {
             .ok()
             .flatten()
             .is_some_and(|t| t.audio.is_file())
+    } else if let Some((archive, _)) = crate::archive::split(path) {
+        archive.is_file()
     } else {
         path.is_file()
     }

@@ -7,6 +7,7 @@ pub(crate) mod decoder;
 pub(crate) mod dsd;
 pub mod dsp;
 mod exclusive;
+pub mod ffmpeg;
 mod gapless;
 pub mod loudness;
 pub(crate) mod opus;

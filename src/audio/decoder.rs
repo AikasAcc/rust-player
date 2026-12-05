@@ -131,6 +131,9 @@ pub fn container_duration(path: &Path) -> Option<Duration> {
             .ok()
             .and_then(|(_, _, duration)| duration);
     }
+    if super::ffmpeg::handles(path) {
+        return super::ffmpeg::metadata(path).and_then(|probe| probe.duration);
+    }
     let reader = open_format(path).ok()?;
     let params = &audio_track(reader.as_ref())?.codec_params;
     let frames = params.n_frames.filter(|&frames| frames > 0)?;
@@ -390,6 +393,7 @@ enum Inner {
     Ape(Box<super::ape::ApeSource>),
     Dsd(Box<super::dsd::DsdSource>),
     Wavpack(Box<super::wavpack::WavpackSource>),
+    Ffmpeg(Box<super::ffmpeg::FfmpegSource>),
 }
 
 pub struct Source {
@@ -414,6 +418,9 @@ impl Source {
         }
         let cue = crate::cue::resolve(path)?;
         let audio = cue.as_ref().map_or(path, |track| track.audio.as_path());
+        // A file inside an archive plays from its extracted copy.
+        let local = crate::archive::local(audio)?;
+        let audio = local.as_path();
         let extension = audio.extension().and_then(|extension| extension.to_str());
         let (inner, info, full_duration) =
             if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ape")) {
@@ -430,13 +437,35 @@ impl Source {
                 let (source, format, duration) =
                     super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
                 (Inner::Wavpack(Box::new(source)), format, duration)
+            } else if super::ffmpeg::handles(audio) {
+                let (source, format, duration) =
+                    super::ffmpeg::FfmpegSource::open(audio, options.replay_gain.factor(audio))?;
+                (Inner::Ffmpeg(Box::new(source)), format, duration)
             } else {
-                let (source, info, duration) = symphonia_source(
-                    open_format(audio)?,
-                    options.verify_flac && cue.is_none(),
-                    options.replay_gain.factor(audio),
-                )?;
-                (Inner::Symphonia(source), info, duration)
+                let opened = open_format(audio).and_then(|reader| {
+                    symphonia_source(
+                        reader,
+                        options.verify_flac && cue.is_none(),
+                        options.replay_gain.factor(audio),
+                    )
+                });
+                match opened {
+                    Ok((source, info, duration)) => (Inner::Symphonia(source), info, duration),
+                    // A file the built-in decoders reject may still be one
+                    // FFmpeg reads, such as an unusual codec in a known container.
+                    Err(error) if super::ffmpeg::program().is_some() => {
+                        match super::ffmpeg::FfmpegSource::open(
+                            audio,
+                            options.replay_gain.factor(audio),
+                        ) {
+                            Ok((source, format, duration)) => {
+                                (Inner::Ffmpeg(Box::new(source)), format, duration)
+                            }
+                            Err(_) => return Err(error),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             };
         Self::finish(inner, info, full_duration, cue)
     }
@@ -515,6 +544,7 @@ impl Source {
             Inner::Ape(source) => source.seek(position),
             Inner::Dsd(source) => source.seek(position),
             Inner::Wavpack(source) => source.seek(position),
+            Inner::Ffmpeg(source) => source.seek(position),
         }
     }
 
@@ -531,6 +561,7 @@ impl Source {
             Inner::Ape(source) => source.next()?.map(Cow::Owned),
             Inner::Dsd(source) => source.next()?.map(Cow::Owned),
             Inner::Wavpack(source) => source.next()?.map(Cow::Owned),
+            Inner::Ffmpeg(source) => source.next()?.map(Cow::Owned),
         };
         let Some(mut samples) = samples else {
             return Ok(None);

@@ -342,6 +342,9 @@ pub fn stored(path: &Path) -> Option<Stored> {
 /// Writes `DYNAMIC RANGE` and, for an album, `ALBUM DYNAMIC RANGE`. Lofty's
 /// generic tag has no free-form keys, so each container is handled itself.
 pub fn write_tags(path: &Path, track: u8, album: Option<u8>) -> Result<(), String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     use lofty::{
         ape::{ApeFile, ApeItem, ApeTag},
         config::{ParseOptions, WriteOptions},

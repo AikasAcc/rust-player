@@ -16,7 +16,8 @@ Rhai, ttf-parser, raw-window-handle, the Windows crate, bs1770, ape-decoder,
 dsd-reader, dsd-pcm, id3, wavpack and symphonia-opus (MPL-2.0, with the
 Symphonia 0.6 core it is built on), notify (CC0-1.0), egui_dock (MIT),
 clack-host and clack-extensions (MIT OR Apache-2.0, the CLAP plugin host with
-clap-sys) and base64 (MIT OR Apache-2.0); winresource is a build dependency on
+clap-sys), base64 (MIT OR Apache-2.0), zip (MIT, for ZIP archives) and
+sevenz-rust2 with lzma-rust2 (Apache-2.0, for 7z archives); winresource is a build dependency on
 Windows. Their transitive dependencies are resolved in `Cargo.lock`. The
 `wavpack` crate builds the bundled reference libwavpack, which is distributed
 under the BSD-3-Clause license; its upstream license text is collected with the

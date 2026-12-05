@@ -123,7 +123,7 @@ impl Player {
         let Some((b, b_name)) = files.next().or_else(|| {
             let path = rfd::FileDialog::new()
                 .set_title("Choose the file to compare with")
-                .add_filter("Audio", crate::library::AUDIO)
+                .add_filter("Audio", &crate::library::dialog_extensions(false))
                 .pick_file()?;
             let name = path.file_name()?.to_string_lossy().into_owned();
             Some((path, name))

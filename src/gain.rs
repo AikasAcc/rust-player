@@ -19,6 +19,9 @@ pub struct Report {
 /// Measure a file and write track ReplayGain tags. This is an explicit user
 /// action: the file itself is only changed in its metadata, never moved.
 pub fn scan_and_write(path: &Path) -> Result<Report, String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     if crate::cue::reference(path).is_some() {
         return Err("Scan the source audio file instead of a CUE track".into());
     }

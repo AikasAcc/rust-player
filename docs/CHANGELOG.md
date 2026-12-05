@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**More formats**
+
+- **Added:** **Settings → Playback → Decode other formats with FFmpeg** plays Musepack, TAK, TTA, WMA, AC-3, DTS and other formats the player cannot decode itself, using an FFmpeg you installed (the one set for the converter, or on PATH). Seeking works; title, artist, album and duration come from `ffprobe`. Nothing is downloaded.
+- **Added:** **Settings → Playback → Play music inside ZIP and 7z archives**. Adding an archive adds the music inside it; tracks are extracted to a temporary folder before they play.
+- **Changed:** Nothing by default: both settings start off.
+- **Still not included:** Writing tags into files inside archives, encrypted archives, and 7z compression methods other than LZMA/LZMA2.
+
 **Small tools**
 
 - **Added:** Right-click → **Analyze → Dynamic range** measures the DR value of tracks and albums in the background, with progress and **Cancel**. The result shows up as `%dynamic range%` and `%album dynamic range%` (there is a **DR** column preset) and can be copied as a report.

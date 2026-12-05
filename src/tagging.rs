@@ -50,6 +50,9 @@ pub fn set_value(tag: &mut Tag, key: ItemKey, value: &str) {
 }
 
 fn open_for_writing(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     if crate::cue::reference(path).is_some() {
         return Err("Edit the source audio file instead of a CUE track".into());
     }
@@ -96,6 +99,7 @@ pub fn embedded_cover(path: &Path) -> Option<(Vec<u8>, &'static str)> {
         .ok()
         .flatten()
         .map_or_else(|| path.to_path_buf(), |track| track.audio);
+    let audio = crate::archive::local(&audio).ok()?;
     let file = lofty::read_from_path(audio).ok()?;
     let pictures = file.tags().iter().flat_map(|tag| tag.pictures());
     let picture = pictures
@@ -114,6 +118,9 @@ pub fn embedded_cover(path: &Path) -> Option<(Vec<u8>, &'static str)> {
 /// Saves the embedded cover as `cover.<ext>` next to the track. An existing
 /// file is never replaced; returns the written path.
 pub fn extract_cover(path: &Path) -> Result<std::path::PathBuf, String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     let (data, extension) = embedded_cover(path).ok_or("The file has no embedded cover")?;
     let audio = crate::cue::resolve(path)
         .ok()
@@ -159,6 +166,9 @@ pub struct BatchEdit<'a> {
 /// Write only the selected fields into the original file. CUE entries are
 /// virtual tracks and must be edited through their source audio file.
 pub fn write_batch(path: &Path, edit: BatchEdit<'_>) -> Result<(), String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     if crate::cue::reference(path).is_some() {
         return Err("Edit the source audio file instead of a CUE track".into());
     }
@@ -196,6 +206,9 @@ pub fn write_batch(path: &Path, edit: BatchEdit<'_>) -> Result<(), String> {
 /// value; the track number must stay a positive integer. CUE entries are
 /// virtual tracks, so their source audio file must be edited instead.
 pub fn write(path: &Path, edit: Edit<'_>) -> Result<(), String> {
+    if crate::archive::is_member(path) {
+        return Err("Files inside an archive are read-only".into());
+    }
     if crate::cue::reference(path).is_some() {
         return Err("Edit the source audio file instead of a CUE track".into());
     }

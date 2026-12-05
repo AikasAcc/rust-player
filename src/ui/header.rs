@@ -411,7 +411,7 @@ impl Player {
             }
             Some(Files) => {
                 if let Some(files) = rfd::FileDialog::new()
-                    .add_filter("Audio and CUE sheets", library::AUDIO)
+                    .add_filter("Audio and CUE sheets", &library::dialog_extensions(true))
                     .pick_files()
                 {
                     self.import(files, ui.ctx());

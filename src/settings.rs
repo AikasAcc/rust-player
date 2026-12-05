@@ -164,6 +164,7 @@ impl Player {
                     }
                     Page::Playback => {
                         changed |= self.gapless_settings(ui);
+                        changed |= self.format_settings(ui);
                         changed |= ui
                             .checkbox(
                                 &mut self.library.restore_last_track,
@@ -209,7 +210,16 @@ impl Player {
                                 changed |= self.window_shortcut_settings(ui);
                             });
                     }
-                    Page::Converter => changed |= self.converter_settings(ui),
+                    Page::Converter => {
+                        if self.converter_settings(ui) {
+                            changed = true;
+                            // The decoder uses the converter's FFmpeg path.
+                            crate::audio::ffmpeg::apply(
+                                self.library.ffmpeg_decoding,
+                                &self.library.converter,
+                            );
+                        }
+                    }
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);
                         changed |= ui
@@ -584,5 +594,61 @@ impl Player {
             theme_error: String::new(),
             copy_background: false,
         });
+    }
+}
+
+impl crate::Player {
+    /// Settings → Playback: formats beyond the built-in decoders.
+    fn format_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.add_space(8.0);
+        ui.strong("Formats");
+        if ui
+            .checkbox(
+                &mut self.library.ffmpeg_decoding,
+                "Decode other formats with FFmpeg (Musepack, TAK, TTA, WMA, AC-3, …)",
+            )
+            .on_hover_text(
+                "Uses the FFmpeg set under Settings → Converter, or the one on PATH. \
+                 Rust Player downloads nothing.",
+            )
+            .changed()
+        {
+            crate::audio::ffmpeg::apply(self.library.ffmpeg_decoding, &self.library.converter);
+            changed = true;
+        }
+        if self.library.ffmpeg_decoding {
+            match crate::audio::ffmpeg::program() {
+                Some(program) => {
+                    ui.weak(format!("Using {}", program.display()));
+                }
+                None if crate::audio::ffmpeg::enabled() => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "FFmpeg was not found. Set its path under Settings → Converter or add it to PATH.",
+                    );
+                }
+                None => {
+                    ui.weak("Looking for FFmpeg…");
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+        if ui
+            .checkbox(
+                &mut self.library.archives,
+                "Play music inside ZIP and 7z archives",
+            )
+            .on_hover_text(
+                "Adding an archive adds the music inside it. A track is extracted to a \
+                 temporary folder before it plays; files inside archives are read-only.",
+            )
+            .changed()
+        {
+            crate::archive::set_enabled(self.library.archives);
+            changed = true;
+        }
+        changed
     }
 }

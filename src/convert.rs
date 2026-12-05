@@ -818,7 +818,8 @@ fn copy_tags(
 fn source_tag(source: &Path, info: Option<&TrackInfo>) -> Option<lofty::tag::Tag> {
     use lofty::file::TaggedFileExt;
     if crate::cue::reference(source).is_none()
-        && let Ok(file) = lofty::read_from_path(source)
+        && let Ok(local) = crate::archive::local(source)
+        && let Ok(file) = lofty::read_from_path(local)
         && let Some(tag) = file.primary_tag().or_else(|| file.first_tag())
     {
         return Some(tag.clone());

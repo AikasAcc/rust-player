@@ -63,6 +63,19 @@ pub const AUDIO: &[&str] = &[
     "mka", "mkv", "opus", "webm", "ape", "dsf", "dff", "wv", "cue",
 ];
 
+/// Extensions for file dialogs: the built-in formats, plus FFmpeg's and
+/// archives when those are on.
+pub fn dialog_extensions(archives: bool) -> Vec<&'static str> {
+    let mut extensions = AUDIO.to_vec();
+    if crate::audio::ffmpeg::enabled() {
+        extensions.extend(crate::audio::ffmpeg::EXTENSIONS);
+    }
+    if archives && crate::archive::enabled() {
+        extensions.extend(crate::archive::KINDS);
+    }
+    extensions
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrackId(pub u64);
 
@@ -183,6 +196,9 @@ impl TrackInfo {
                 ..Self::default()
             };
         }
+        // A file inside an archive is read from its extracted copy.
+        let local = crate::archive::local(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = local.as_path();
         let mut info = Self {
             title: file_title(path),
             ..Self::default()
@@ -258,6 +274,22 @@ impl TrackInfo {
                 info.disc = tag.disk().filter(|&disc| disc > 0);
                 info.number = tag.track().filter(|&number| number > 0);
             }
+        } else if crate::audio::ffmpeg::handles(path)
+            && let Some(probe) = crate::audio::ffmpeg::metadata(path)
+        {
+            if let Some(title) = probe.tag(&["title"]) {
+                info.title = title.to_owned();
+            }
+            info.artist = probe.tag(&["artist"]).unwrap_or_default().to_owned();
+            info.album = probe.tag(&["album"]).unwrap_or_default().to_owned();
+            info.album_artist = probe
+                .tag(&["album_artist", "album artist", "WM/AlbumArtist"])
+                .map_or_else(|| info.artist.clone(), str::to_owned);
+            info.genre = probe.tag(&["genre"]).unwrap_or_default().to_owned();
+            info.year = probe.year();
+            info.disc = probe.number(&["disc", "discnumber"]);
+            info.number = probe.number(&["track", "tracknumber", "WM/TrackNumber"]);
+            info.duration = probe.duration;
         }
         if info.duration.is_none() {
             info.duration = crate::audio::container_duration(path);
@@ -598,6 +630,13 @@ pub struct Library {
     pub album_list_format: String,
     /// Converter presets and encoder paths.
     pub converter: crate::convert::Settings,
+    /// Decode formats the player lacks, such as Musepack, with the FFmpeg
+    /// set for the converter. Off by default.
+    #[serde(default)]
+    pub ffmpeg_decoding: bool,
+    /// Open ZIP and 7z archives and play the music inside. Off by default.
+    #[serde(default)]
+    pub archives: bool,
     /// Spectrum bars beside the volume control. Off by default.
     pub spectrum: bool,
     /// Draw the track's waveform in the seekbar. Off by default.
@@ -666,6 +705,8 @@ impl Default for Library {
             dynamic_range: HashMap::new(),
             album_list_format: String::new(),
             converter: Default::default(),
+            ffmpeg_decoding: false,
+            archives: false,
             spectrum: false,
             waveform_seekbar: false,
             crossfade_seconds: 0,
@@ -1184,6 +1225,13 @@ pub fn collect(paths: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
 }
 
 fn add_path(path: PathBuf, tracks: &mut Vec<PathBuf>, skipped: &mut usize) {
+    if crate::archive::is_archive(&path) {
+        match crate::archive::entries(&path) {
+            Ok(entries) => tracks.extend(entries),
+            Err(_) => *skipped += 1,
+        }
+        return;
+    }
     match crate::cue::entries_from_source(&path) {
         Ok(Some(entries)) => tracks.extend(entries),
         Ok(None) => tracks.push(path),
@@ -1193,6 +1241,8 @@ fn add_path(path: PathBuf, tracks: &mut Vec<PathBuf>, skipped: &mut usize) {
 
 pub fn supported(path: &Path) -> bool {
     crate::cue::reference(path).is_some()
+        || crate::audio::ffmpeg::handles(path)
+        || crate::archive::is_archive(path)
         || path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -1256,6 +1306,8 @@ impl Media {
         }
         let cue = crate::cue::resolve(path).ok().flatten();
         let path = cue.as_ref().map_or(path, |track| track.audio.as_path());
+        let local = crate::archive::local(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = local.as_path();
         let mut media = Self {
             title: file_title(path),
             ..Self::default()
@@ -1312,6 +1364,20 @@ impl Media {
                         .map(|picture| picture.data().to_vec());
                 }
             }
+        } else if crate::audio::ffmpeg::handles(path)
+            && let Some(probe) = crate::audio::ffmpeg::metadata(path)
+        {
+            if let Some(title) = probe.tag(&["title"]) {
+                media.title = title.to_owned();
+                media.tagged_title = true;
+            }
+            media.artist = probe.tag(&["artist"]).unwrap_or_default().to_owned();
+            media.album = probe.tag(&["album"]).unwrap_or_default().to_owned();
+            media.album_artist = probe
+                .tag(&["album_artist", "album artist", "WM/AlbumArtist"])
+                .unwrap_or_default()
+                .to_owned();
+            media.track_number = probe.number(&["track", "tracknumber", "WM/TrackNumber"]);
         }
         if media.cover.is_none()
             && let Some(dir) = path.parent()

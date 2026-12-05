@@ -46,6 +46,15 @@ impl Default for Stamp {
 
 impl Stamp {
     fn read(p: &Path) -> Option<Self> {
+        // A file inside an archive changes when the archive does.
+        if let Some((archive, _)) = crate::archive::split(p) {
+            let meta = fs::metadata(archive).ok()?;
+            return Some(Self {
+                modified: meta.modified().ok()?,
+                bytes: meta.len(),
+                cue: None,
+            });
+        }
         if let Some((sheet, _)) = crate::cue::reference(p) {
             let track = crate::cue::resolve(p).ok().flatten()?;
             let sheet_meta = fs::metadata(sheet).ok()?;

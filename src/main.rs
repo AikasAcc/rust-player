@@ -2,6 +2,7 @@
 
 mod album_tree;
 mod analysis;
+mod archive;
 mod artwork;
 mod audio;
 mod audio_setup;
@@ -977,6 +978,8 @@ impl Player {
                 (play_queue::PlayQueue::default(), true)
             }
         };
+        archive::set_enabled(library.archives);
+        audio::ffmpeg::apply(library.ffmpeg_decoding, &library.converter);
         let plugins = plugins::Host::load(&library.plugins);
         let lastfm = lastfm::Client::new(ctx, &library_path, &library);
         let setup = audio_setup::Setup::new(!library_path.exists() && !library.audio_setup_done);

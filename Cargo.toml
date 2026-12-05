@@ -43,6 +43,14 @@ egui_dock = { version = "0.18", features = ["serde"] }
 clack-host = "0.2.0"
 clack-extensions = { version = "0.2.0", features = ["clack-host", "gui", "state", "audio-ports", "params", "log", "latency", "timer"] }
 base64 = "0.23"
+# Music inside ZIP (MIT) and 7z (Apache-2.0) archives. Only reading:
+# Deflate for ZIP, LZMA/LZMA2 for 7z.
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false }
+
+[dev-dependencies]
+# The archive tests build a 7z file.
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "util"] }
 
 [features]
 # ASIO output. Needs Steinberg's ASIO SDK and LLVM at build time; see the
