@@ -116,6 +116,26 @@ It cannot carry DSD64-DoP, which needs a 176.4 kHz PCM transport
 | External and FLAC-embedded CUE | Adjacent entries | Titles, start and end positions match the sheet |
 | Device change while paused, then an import | Default settings | Short status fades after about three seconds; import progress stays visible until it finishes |
 
+## 6. Native DSD (DoP)
+
+DoP can only be judged on a DAC that shows when it receives DSD. Use **Settings → Audio**,
+mode **WASAPI Exclusive** (or ASIO), software volume, ReplayGain, effects and fades off,
+and **Send DSD as DoP** on.
+
+| Fixture | Check |
+| --- | --- |
+| DSD64 DSF, then DSD64 DFF | DAC shows DSD (or DSD64); **Signal path** says “Native DSD as DoP”, 176.4 kHz, 24-bit; music, no noise |
+| DSD128 DSF | DAC shows DSD128; output 352.8 kHz. A DAC without that rate falls back to PCM with a short message |
+| Seek to the middle, pause, resume, stop | No burst of noise, DAC stays in DSD mode or re-locks within a moment |
+| DSD track, then a PCM track, then DSD again (gapless on) | The PCM track plays normally; the DAC switches back to DSD |
+| Two DSD64 tracks of one album (gapless on) | No gap or click at the join |
+| CUE sheet over one DSF file | Tracks start at their marks and stop at the next |
+| Turn on software volume or ReplayGain while DoP is on | The Audio page says DoP is paused; the next DSD track plays as PCM, never as noise |
+| Switch to WASAPI Shared | DSD plays as PCM; never noise |
+
+If any row produces loud white noise, stop playback at once and turn the volume down
+before the next try: it means the samples were changed on the way.
+
 Keep a results row per run:
 
 | Windows build / driver | Device and negotiated format | Fixture | Method (Shared loopback / Exclusive tap / analogue / listening) | Under-runs | Result |

@@ -23,6 +23,7 @@ fn bit_perfect_options() -> crate::audio::OutputOptions {
         verify_flac: false,
         reject_downmix: true,
         resampler: ResamplerQuality::Maximum,
+        dop: false,
         effects_requested: false,
     }
 }
@@ -233,6 +234,21 @@ impl Player {
                 "Fade out on pause, seek, and stop",
             );
         }
+        if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
+            ui.checkbox(&mut options.dop, "Send DSD as DoP (for DACs that support it)")
+                .on_hover_text(
+                    "Plays DSF and DFF files natively on a DAC that understands DSD over PCM. \
+                     Only works without software volume, ReplayGain, effects, and fades. \
+                     If the device cannot take it bit-perfectly, DSD is converted to PCM as before.",
+                );
+            let with_effects = crate::audio::OutputOptions {
+                effects_requested: self.library.audio_dsp.active(),
+                ..options
+            };
+            if options.dop && !with_effects.dop_possible() {
+                ui.weak("DoP is paused while volume, ReplayGain, effects, or fades are on.");
+            }
+        }
         egui::ComboBox::from_label("ReplayGain")
             .selected_text(match options.replay_gain.mode {
                 GainMode::Off => "Off",
@@ -325,6 +341,8 @@ impl Player {
 
         let summary = if sink.failed || sink.output_lost() {
             self.status.as_str()
+        } else if sink.bit_perfect_now() && source.codec == crate::audio::dsd::DOP {
+            "Native DSD as DoP at the Windows driver input"
         } else if sink.bit_perfect_now() {
             "Bit-perfect PCM at the Windows driver input"
         } else if output.mode == OutputMode::Shared {

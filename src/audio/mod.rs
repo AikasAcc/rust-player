@@ -179,8 +179,22 @@ pub struct OutputOptions {
     pub verify_flac: bool,
     pub reject_downmix: bool,
     pub resampler: ResamplerQuality,
+    /// Sends DSD files as DoP to DACs that take it, in Exclusive or ASIO.
+    pub dop: bool,
     #[serde(skip)]
     pub effects_requested: bool,
+}
+
+impl OutputOptions {
+    /// DoP only works when nothing touches the samples on their way out.
+    pub fn dop_possible(self) -> bool {
+        self.dop
+            && (self.mode == OutputMode::Exclusive || (self.mode == OutputMode::Asio && ASIO_BUILT))
+            && !self.software_gain
+            && !self.replay_gain.enabled()
+            && !self.effects_requested
+            && !(self.mode == OutputMode::Exclusive && self.transition_fades)
+    }
 }
 
 pub struct OutputRequest {
@@ -368,6 +382,8 @@ impl RenderState {
 
 pub enum Event {
     Opened(OutputFormat),
+    /// The track now decodes differently, as when DoP falls back to PCM.
+    Decoding(SourceFormat),
     Transition(Transition),
     Warning(String),
     Error(String),
@@ -601,6 +617,7 @@ impl AudioTrack {
         for event in self.events.try_iter() {
             match event {
                 Event::Opened(format) => self.output = Some(format),
+                Event::Decoding(format) => self.source = format,
                 Event::Transition(transition) => {
                     self.source = transition.source.clone();
                     self.duration = transition.duration;
@@ -644,7 +661,7 @@ fn bounded_position(position: Duration, duration: Option<Duration>) -> Duration 
 
 #[allow(clippy::too_many_arguments)]
 fn play(
-    source: Source,
+    mut source: Source,
     device: Option<&str>,
     asio: &AsioSettings,
     options: OutputOptions,
@@ -656,7 +673,20 @@ fn play(
     if options.mode == OutputMode::Asio {
         #[cfg(feature = "asio")]
         match asio::Asio::open(asio, &source.info, options) {
+            Ok(backend) if source.is_dop() && backend.format().direct.is_none() => {
+                drop(backend);
+                source = dop_to_pcm(source, report)?;
+                return play(
+                    source, device, asio, options, position, state, report, repaint,
+                );
+            }
             Ok(backend) => return pump(backend, source, position, state, report, repaint),
+            Err(_) if source.is_dop() => {
+                source = dop_to_pcm(source, report)?;
+                return play(
+                    source, device, asio, options, position, state, report, repaint,
+                );
+            }
             Err(error) if options.fallback_shared => {
                 report(Event::Warning(format!("{error}. Using WASAPI Shared.")))
             }
@@ -672,15 +702,41 @@ fn play(
     }
     if options.mode == OutputMode::Exclusive {
         match Exclusive::prepare(device, &source.info, options, Arc::clone(state)) {
+            Ok(backend) if source.is_dop() && backend.format().direct.is_none() => {
+                drop(backend);
+                source = dop_to_pcm(source, report)?;
+                return play(
+                    source, device, asio, options, position, state, report, repaint,
+                );
+            }
             Ok(backend) => return pump(backend, source, position, state, report, repaint),
+            Err(_) if source.is_dop() => {
+                source = dop_to_pcm(source, report)?;
+                return play(
+                    source, device, asio, options, position, state, report, repaint,
+                );
+            }
             Err(error) if options.fallback_shared => {
                 report(Event::Warning(format!("{error}. Using WASAPI Shared.")))
             }
             Err(error) => return Err(error),
         }
     }
+    if source.is_dop() {
+        // DoP must never reach a mixer: it would play as loud noise.
+        source = dop_to_pcm(source, report)?;
+    }
     let backend = Shared::open(device).inspect_err(|_| state.output_lost.store(true, Relaxed))?;
     pump(backend, source, position, state, report, repaint)
+}
+
+fn dop_to_pcm(source: Source, report: &impl Fn(Event)) -> Result<Source, String> {
+    report(Event::Warning(
+        "The device cannot take DoP bit-perfectly. DSD is converted to PCM.".into(),
+    ));
+    let source = source.into_pcm()?;
+    report(Event::Decoding(source.info.clone()));
+    Ok(source)
 }
 
 fn pump<B: Backend>(
@@ -875,7 +931,11 @@ fn pump<B: Backend>(
                     .cloned()
                 {
                     match Source::open_with_options(&candidate.path, state.options) {
-                        Ok(next_source) if gapless::compatible(&source.info, &next_source.info) => {
+                        // DoP may only follow on an output that passes it untouched.
+                        Ok(next_source)
+                            if gapless::compatible(&source.info, &next_source.info)
+                                && (output.direct.is_some() || !next_source.is_dop()) =>
+                        {
                             prepared = Some((candidate, next_source));
                         }
                         Ok(_) => {}

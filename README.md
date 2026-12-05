@@ -37,7 +37,7 @@ If `library.json` cannot be read, Rust Player saves a copy as `library.invalid-*
 
 ## Audio output
 
-The player decodes MPEG audio (MP1/MP2/MP3), FLAC, WAV, Ogg Vorbis, AAC, M4A/ALAC, AIFF, Opus (`.opus`, and Opus inside WebM/MKA), Monkey's Audio (`.ape`), WavPack (`.wv`), and supported audio inside CAF, MKA and MKV. ADPCM inside WAV and CAF is supported as well; in MKV with video, Rust Player uses the first decodable audio track. WavPack integer and float files seek normally; hybrid files decode the `.wv` part without an optional `.wvc` correction file, and DSD stored inside WavPack is not handled. DSF and DFF files play as DSD-to-PCM conversion (up to 96 kHz), not as native DSD or DoP. CAF, AIFF and MKV containers can also hold encodings the player cannot decode.
+The player decodes MPEG audio (MP1/MP2/MP3), FLAC, WAV, Ogg Vorbis, AAC, M4A/ALAC, AIFF, Opus (`.opus`, and Opus inside WebM/MKA), Monkey's Audio (`.ape`), WavPack (`.wv`), and supported audio inside CAF, MKA and MKV. ADPCM inside WAV and CAF is supported as well; in MKV with video, Rust Player uses the first decodable audio track. WavPack integer and float files seek normally; hybrid files decode the `.wv` part without an optional `.wvc` correction file, and DSD stored inside WavPack is not handled. DSF and DFF files play as DSD-to-PCM conversion (up to 96 kHz); with **Settings → Audio → Send DSD as DoP** they go to a DoP-capable DAC natively instead (WASAPI Exclusive or ASIO, without software volume, ReplayGain, effects or fades). CAF, AIFF and MKV containers can also hold encodings the player cannot decode.
 
 **More formats through FFmpeg.** With **Settings → Playback → Decode other formats with FFmpeg**, Musepack (`.mpc`, `.mp+`, `.mpp`), TAK, TTA, WMA, AC-3/E-AC-3, DTS, OptimFROG, Shorten, Speex, RealAudio, AMR, AU and MLP/TrueHD files play through an FFmpeg you installed yourself; files the built-in decoders reject are tried with it as well. Rust Player uses the FFmpeg set under **Settings → Converter**, or the one on `PATH`, plus the `ffprobe` next to it for format, duration and tags. It downloads nothing. FFmpeg sends raw samples through a pipe; seeking starts it again at the new position. The setting is off by default.
 
@@ -203,8 +203,8 @@ Rust Player keeps a metadata cache beside those settings. It stores tags and CUE
 | Discord shows a placeholder | Enable artwork lookup or supply a public HTTPS cover URL or application asset. Check the lookup and RPC status in the Discord dialog. |
 | A background falls back to the theme color | Open **Theme Editor** to check the file path and decoder message. Background files are limited to 64 MiB. An animation can contain up to 600 frames and 48 MiB of decoded image data after resizing. |
 
-Native DSD/DoP, ASIO output, and video backgrounds are outside this build; DSF/DFF
-are decoded to PCM, and WavPack `.wv` files play with the limits described under
+Native DSD without DoP, ASIO output, and video backgrounds are outside this build; DSF/DFF
+are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
 See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-NEXT.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).

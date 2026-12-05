@@ -172,6 +172,141 @@ impl DsdSource {
     }
 }
 
+/// The codec name of a DoP source. Its samples must reach the DAC unchanged.
+pub const DOP: &str = "DoP";
+
+/// DSD over PCM (DoP 1.1): every 24-bit sample carries 16 DSD bits of one
+/// channel under a marker byte that alternates between 0x05 and 0xFA, at a
+/// sixteenth of the DSD rate. A DAC that knows DoP turns it back into DSD;
+/// any change to the samples on the way turns it into noise, so this source
+/// is only used for untouched (bit-perfect) Exclusive or ASIO output.
+pub(super) struct DopSource {
+    path: PathBuf,
+    iter: DsdIter,
+    channels: usize,
+    out_block: u32,
+    /// Interleaved bytes not yet packed (less than one DoP frame).
+    carry: Vec<u8>,
+    /// The marker of the next frame: 0x05 when false, 0xFA when true.
+    marker: bool,
+    rate: u32,
+    drained: bool,
+}
+
+/// Packs interleaved MSB-first DSD bytes (one byte per channel in turn)
+/// into DoP frames, left-aligned in 32-bit samples. Leaves an incomplete
+/// frame in `bytes`.
+pub(super) fn pack_dop(
+    bytes: &mut Vec<u8>,
+    channels: usize,
+    marker: &mut bool,
+    out: &mut Vec<i32>,
+) {
+    let frame = channels * 2;
+    let whole = bytes.len() / frame * frame;
+    for chunk in bytes[..whole].chunks_exact(frame) {
+        let mark: u32 = if *marker { 0xFA } else { 0x05 };
+        for channel in 0..channels {
+            let first = u32::from(chunk[channel]);
+            let second = u32::from(chunk[channels + channel]);
+            out.push(((mark << 24) | (first << 16) | (second << 8)) as i32);
+        }
+        *marker = !*marker;
+    }
+    bytes.drain(..whole);
+}
+
+impl DopSource {
+    pub(super) fn open(path: &Path) -> Result<(Self, SourceFormat, Option<Duration>), String> {
+        let (reader, rate, channels, duration) = open_container(path)?;
+        let input_block = reader.block_size().max(1);
+        let out_block = [4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
+            .into_iter()
+            .find(|&size| size <= input_block && input_block % size == 0)
+            .unwrap_or(1);
+        let iter = iterator(&reader, out_block)?;
+        let mask = if channels >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << channels) - 1
+        };
+        let info = SourceFormat {
+            codec: DOP,
+            rate: rate / 16,
+            channels: channels as u16,
+            mask,
+            bits: Some(24),
+            kind: SampleKind::Integer(24),
+            gain: None,
+        };
+        Ok((
+            Self {
+                path: path.to_path_buf(),
+                iter,
+                channels,
+                out_block,
+                carry: Vec::new(),
+                marker: false,
+                rate,
+                drained: false,
+            },
+            info,
+            duration,
+        ))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn next<T: ConvertibleSample>(&mut self) -> Result<Option<Vec<T>>, String> {
+        let mut out = Vec::new();
+        while out.is_empty() {
+            if self.drained {
+                return Ok(None);
+            }
+            let Some((_, buffers)) = self.iter.next() else {
+                self.drained = true;
+                break;
+            };
+            if let Some(bytes) = buffers.first() {
+                self.carry.extend_from_slice(bytes);
+                pack_dop(&mut self.carry, self.channels, &mut self.marker, &mut out);
+            }
+        }
+        if out.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(out.into_iter().map(T::from_sample).collect()))
+    }
+
+    pub(super) fn seek(&mut self, position: Duration) -> Result<(), String> {
+        let frames = frames_for(position, self.rate / 16);
+        let bytes_per_channel = frames.saturating_mul(2);
+        let block = u64::from(self.out_block);
+        let skip = bytes_per_channel / block;
+        let remainder = (bytes_per_channel % block) as usize;
+        let (reader, _, _, _) = open_container(&self.path)?;
+        let mut iter = iterator(&reader, self.out_block)?;
+        for _ in 0..skip {
+            if iter.next().is_none() {
+                break;
+            }
+        }
+        self.iter = iter;
+        self.carry.clear();
+        self.drained = false;
+        if remainder > 0
+            && let Some((_, buffers)) = self.iter.next()
+            && let Some(bytes) = buffers.first()
+        {
+            let drop = (remainder * self.channels).min(bytes.len());
+            self.carry.extend_from_slice(&bytes[drop..]);
+        }
+        Ok(())
+    }
+}
+
 /// The ID3 fields we can show for DSF/DFF files, which lofty cannot probe.
 #[derive(Default)]
 pub struct DsdMetadata {
@@ -214,6 +349,29 @@ pub fn metadata(path: &Path) -> Option<DsdMetadata> {
         disc: tag.disc().filter(|&disc| disc > 0),
         number: tag.track().filter(|&track| track > 0),
     })
+}
+
+#[cfg(test)]
+mod dop_tests {
+    use super::*;
+
+    #[test]
+    fn packs_dsd_bytes_into_dop_frames_with_alternating_markers() {
+        // Two channels: L bytes 0x11 0x22, R bytes 0x33 0x44, then half a frame.
+        let mut bytes = vec![0x11, 0x33, 0x22, 0x44, 0x55, 0x66];
+        let mut marker = false;
+        let mut out = Vec::new();
+        pack_dop(&mut bytes, 2, &mut marker, &mut out);
+        assert_eq!(out, [0x0511_2200, 0x0533_4400]);
+        assert_eq!(bytes, [0x55, 0x66]);
+        bytes.extend_from_slice(&[0x77, 0x88]);
+        pack_dop(&mut bytes, 2, &mut marker, &mut out);
+        assert_eq!(out[2] as u32, 0xFA55_7700);
+        assert_eq!(out[3] as u32, 0xFA66_8800);
+        assert!(bytes.is_empty());
+        // The low byte stays zero: valid 24-bit samples for direct output.
+        assert!(out.iter().all(|sample| sample & 0xFF == 0));
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +459,79 @@ mod tests {
                 .all(|sample| sample.is_finite() && sample.abs() < 0.05)
         );
         while source.next::<f32>().unwrap().is_some() {}
+    }
+
+    #[test]
+    fn dsf_plays_as_dop_only_for_untouched_exclusive_output() {
+        use super::super::{OutputMode, OutputOptions, decoder::Source};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dop.dsf");
+        write_dsf(&path, 2, None);
+        let options = OutputOptions {
+            mode: OutputMode::Exclusive,
+            dop: true,
+            ..OutputOptions::default()
+        };
+        let mut source = Source::open_with_options(&path, options).unwrap();
+        assert!(source.is_dop());
+        assert_eq!(source.info.rate, 2_822_400 / 16);
+        assert_eq!(source.info.kind, SampleKind::Integer(24));
+        let mut scratch = None;
+        let samples = source.next::<i32>(&mut scratch).unwrap().unwrap().to_vec();
+        // 0x69 stored LSB-first is 0x96 MSB-first; markers alternate per frame.
+        assert_eq!(samples[0] as u32, 0x0596_9600);
+        assert_eq!(samples[1] as u32, 0x0596_9600);
+        assert_eq!(samples[2] as u32, 0xFA96_9600);
+        let mut frames = samples.len() / 2;
+        while let Some(more) = source.next::<i32>(&mut scratch).unwrap() {
+            frames += more.len() / 2;
+        }
+        // Two blocks of 4096 bytes per channel, two bytes per DoP frame.
+        assert_eq!(frames, 4096);
+        source
+            .seek(Duration::from_secs_f64(2048.0 / 176_400.0))
+            .unwrap();
+        let rest = source.next::<i32>(&mut scratch).unwrap().unwrap().len();
+        assert_eq!(rest, 2048 * 2);
+
+        let pcm = source.into_pcm().unwrap();
+        assert!(!pcm.is_dop());
+        assert_eq!(pcm.info.kind, SampleKind::Float32);
+
+        for blocked in [
+            OutputOptions {
+                software_gain: true,
+                ..options
+            },
+            OutputOptions {
+                transition_fades: true,
+                ..options
+            },
+            OutputOptions {
+                effects_requested: true,
+                ..options
+            },
+            OutputOptions {
+                mode: OutputMode::Shared,
+                ..options
+            },
+            OutputOptions {
+                dop: false,
+                ..options
+            },
+        ] {
+            assert!(!Source::open_with_options(&path, blocked).unwrap().is_dop());
+        }
+        let asio = OutputOptions {
+            mode: OutputMode::Asio,
+            transition_fades: true,
+            ..options
+        };
+        // ASIO never fades; without ASIO in the build it plays through Shared.
+        assert_eq!(
+            Source::open_with_options(&path, asio).unwrap().is_dop(),
+            super::super::ASIO_BUILT
+        );
     }
 
     #[test]

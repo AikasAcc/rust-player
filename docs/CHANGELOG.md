@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Native DSD (DoP)**
+
+- **Added:** **Settings → Audio → Send DSD as DoP** plays DSF and DFF files natively on DACs that understand DSD over PCM, in WASAPI Exclusive or ASIO. DSD64 goes out as 176.4 kHz, DSD128 as 352.8 kHz, 24-bit, untouched.
+- **Added:** **Signal path** shows “Native DSD as DoP” while it plays.
+- **Changed:** Nothing by default. DoP only starts without software volume, ReplayGain, effects and Exclusive fades; if the device cannot open the DoP rate bit-perfectly, or the output is WASAPI Shared, the track is converted to PCM as before and a short message says so.
+- **Still not included:** Native DSD over ASIO (without DoP), DSD inside WavPack, and checking that a DAC really locked to DoP; that needs a DAC with a DSD indicator (see the [hardware checks](HARDWARE-VERIFICATION.md#6-native-dsd-dop)).
+
 **Media servers (UPnP/DLNA)**
 
 - **Added:** **Tools → Media servers…** finds UPnP/DLNA media servers on your local network (a NAS, MinimServer, Plex, Jellyfin, Windows Media Player sharing and others), lets you open their folders and plays or adds their tracks.

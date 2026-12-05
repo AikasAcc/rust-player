@@ -392,6 +392,7 @@ enum Inner {
     Symphonia(SymphoniaSource),
     Ape(Box<super::ape::ApeSource>),
     Dsd(Box<super::dsd::DsdSource>),
+    Dop(Box<super::dsd::DopSource>),
     Wavpack(Box<super::wavpack::WavpackSource>),
     Ffmpeg(Box<super::ffmpeg::FfmpegSource>),
 }
@@ -433,9 +434,14 @@ impl Source {
             } else if extension.is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
             }) {
-                let (source, format, duration) =
-                    super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
-                (Inner::Dsd(Box::new(source)), format, duration)
+                if options.dop_possible() {
+                    let (source, format, duration) = super::dsd::DopSource::open(audio)?;
+                    (Inner::Dop(Box::new(source)), format, duration)
+                } else {
+                    let (source, format, duration) =
+                        super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
+                    (Inner::Dsd(Box::new(source)), format, duration)
+                }
             } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wv")) {
                 let (source, format, duration) =
                     super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
@@ -473,7 +479,37 @@ impl Source {
         Self::finish(inner, info, full_duration, cue)
     }
 
-    /// An internet radio stream. It has no duration and cannot seek.
+    /// Whether this sends DSD as DoP, which only a bit-perfect output may play.
+    pub fn is_dop(&self) -> bool {
+        matches!(self.inner, Inner::Dop(_))
+    }
+
+    /// The same DSD file converted to PCM, at the same position, for outputs
+    /// that cannot pass DoP through untouched.
+    pub fn into_pcm(self) -> Result<Self, String> {
+        let Inner::Dop(dop) = self.inner else {
+            return Ok(self);
+        };
+        let (source, info, _) = super::dsd::DsdSource::open(dop.path(), None)?;
+        let cue = self.remaining_frames.is_some();
+        let mut source = Self {
+            inner: Inner::Dsd(Box::new(source)),
+            offset: self.offset,
+            remaining_frames: None,
+            info,
+            duration: self.duration,
+            live: false,
+        };
+        if cue {
+            source.remaining_frames = Some(0);
+        }
+        if cue || !source.offset.is_zero() {
+            // Puts a CUE track back at its start and counts its frames anew.
+            source.seek(Duration::ZERO)?;
+        }
+        Ok(source)
+    }
+
     /// A track on a media server: a file read over HTTP, with seeking.
     fn open_media(path: &Path) -> Result<Self, String> {
         let url = crate::stream::url(path);
@@ -566,6 +602,7 @@ impl Source {
             Inner::Symphonia(source) => source.seek(position, &self.info, cue),
             Inner::Ape(source) => source.seek(position),
             Inner::Dsd(source) => source.seek(position),
+            Inner::Dop(source) => source.seek(position),
             Inner::Wavpack(source) => source.seek(position),
             Inner::Ffmpeg(source) => source.seek(position),
         }
@@ -583,6 +620,7 @@ impl Source {
             Inner::Symphonia(source) => source.next(&self.info, scratch)?.map(Cow::Borrowed),
             Inner::Ape(source) => source.next()?.map(Cow::Owned),
             Inner::Dsd(source) => source.next()?.map(Cow::Owned),
+            Inner::Dop(source) => source.next()?.map(Cow::Owned),
             Inner::Wavpack(source) => source.next()?.map(Cow::Owned),
             Inner::Ffmpeg(source) => source.next()?.map(Cow::Owned),
         };
