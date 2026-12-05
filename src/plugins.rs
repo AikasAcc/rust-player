@@ -75,7 +75,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn to_map(&self) -> Map {
+    pub(crate) fn to_map(&self) -> Map {
         let info = self.info.clone().unwrap_or_default();
         let mut map = Map::new();
         let mut text = |key: &str, value: String| {
@@ -225,20 +225,29 @@ fn change(action: &str, fields: [(&str, ImmutableString); 3]) -> Map {
     map
 }
 
-fn engine() -> Engine {
+/// An engine with the time and memory limits every script runs under, and
+/// no way to print, read files or reach the network.
+pub(crate) fn limited_engine() -> Engine {
     let mut engine = Engine::new();
     engine
         .set_max_operations(200_000)
         .set_max_call_levels(12)
         .set_max_expr_depths(32, 32)
-        .set_max_string_size(16 * 1024)
+        .set_max_string_size(2 * 1024 * 1024)
         .set_max_array_size(MAX_TRACKS + 16)
-        .set_max_map_size(128)
+        // Rhai adds up the strings and map entries inside an array, so
+        // a list of changes or shapes needs room for many small maps.
+        .set_max_map_size(16 * (MAX_TRACKS + 16))
         .set_optimization_level(OptimizationLevel::None)
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
-    // Helpers only build values; nothing here reaches outside the script.
     engine.register_fn("api_version", || API_VERSION);
+    engine
+}
+
+fn engine() -> Engine {
+    let mut engine = limited_engine();
+    // Helpers only build values; nothing here reaches outside the script.
     engine.register_fn(
         "set_tag",
         |path: ImmutableString, field: ImmutableString, value: ImmutableString| {
@@ -658,19 +667,23 @@ fn read_info(engine: &Engine, entry: &mut Entry) {
     }
 }
 
-fn compile(engine: &Engine, config: &PluginConfig) -> Result<AST, String> {
+/// Reads a script of at most 64 KB, saved as UTF-8.
+pub(crate) fn read_source(path: &Path) -> Result<String, String> {
     let mut bytes = Vec::new();
-    File::open(&config.path)
+    File::open(path)
         .and_then(|file| file.take(MAX_SCRIPT_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("Could not read plugin: {error}"))?;
+        .map_err(|error| format!("Could not read script: {error}"))?;
     if bytes.len() as u64 > MAX_SCRIPT_BYTES {
-        return Err("Plugin exceeds 64 KB".into());
+        return Err("Script exceeds 64 KB".into());
     }
     let source =
-        std::str::from_utf8(&bytes).map_err(|_| "Plugin must be saved as UTF-8".to_owned())?;
-    let ast = engine
-        .compile(source.trim_start_matches('\u{feff}'))
-        .map_err(|error| error.to_string())?;
+        String::from_utf8(bytes).map_err(|_| "Script must be saved as UTF-8".to_owned())?;
+    Ok(source.trim_start_matches('\u{feff}').to_owned())
+}
+
+fn compile(engine: &Engine, config: &PluginConfig) -> Result<AST, String> {
+    let source = read_source(&config.path)?;
+    let ast = engine.compile(&source).map_err(|error| error.to_string())?;
     if !ast.iter_functions().any(|function| {
         (function.name == ENTRY_POINT && function.params.len() == 3)
             || (function.name == "plugin_info" && function.params.is_empty())
@@ -838,6 +851,28 @@ mod tests {
         assert_eq!(reply.changes.len(), 2);
         let reply = host.run_command(0, "Count tracks", &[], list());
         assert_eq!(reply.status.as_deref(), Some("Mix: 1 tracks, 2 minutes"));
+    }
+
+    #[test]
+    fn a_plugin_can_change_many_tracks_at_once() {
+        let many: Vec<Track> = (0..500)
+            .map(|index| Track {
+                path: PathBuf::from(format!("Music/{index}.flac")),
+                ..Track::default()
+            })
+            .collect();
+        let (_folder, mut host) = host(PICKER, true);
+        let reply = host.run_menu(
+            0,
+            "Mark as picked",
+            &many,
+            Playlist {
+                name: "Mix",
+                tracks: &many,
+            },
+        );
+        assert_eq!(reply.status.as_deref(), Some("Mark as picked on 500"));
+        assert_eq!(reply.changes.len(), 1_000);
     }
 
     #[test]

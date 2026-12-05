@@ -12,6 +12,7 @@ mod playlist;
 mod plugin_actions;
 pub(crate) mod rename_dialog;
 pub(crate) mod rip_dialog;
+mod script_view;
 mod sidebar;
 pub(crate) mod tag_tools;
 pub(crate) mod tools;

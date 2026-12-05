@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Script panels**
+
+- **Added:** A new panel for the free layout, **Script panel**, whose content a Rhai script draws: text, rectangles, lines and the cover, with click handlers that play, pause, skip or seek. Similar to JScript Panel in foobar2000.
+- **Added:** An example panel, `examples/now-playing-panel.rhai`, in the source code: cover, title, rating, time and a progress bar you can click.
+- **Changed:** Panel scripts run under the plugin limits, are read on a worker thread and cannot change tags, playlists or files. Nothing changes unless you add a script panel.
+- **Fixed:** Plugin menu entries could fail with "Size of object map too large" when used on more than about 20 tracks.
+
 **Plugin API v2**
 
 - **Added:** Plugins can describe themselves in `plugin_info()` (API version 2) and get new hooks: a track change with all its tags, rating and play count, playback started/paused/stopped, their own entries in the track context menu under **Plugins**, and commands with a key inside the window.

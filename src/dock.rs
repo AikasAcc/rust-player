@@ -18,10 +18,12 @@ pub enum Kind {
     Cover,
     Lyrics,
     Spectrum,
+    /// Drawn by a Rhai script.
+    Script,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Library,
         Self::Playlists,
         Self::Playlist,
@@ -31,6 +33,7 @@ impl Kind {
         Self::Cover,
         Self::Lyrics,
         Self::Spectrum,
+        Self::Script,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +47,7 @@ impl Kind {
             Self::Cover => "Cover",
             Self::Lyrics => "Lyrics",
             Self::Spectrum => "Spectrum",
+            Self::Script => "Script panel",
         }
     }
 }
@@ -58,6 +62,9 @@ pub struct Tab {
     /// whose levels are set in its view menu and kept in Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// The script a script panel runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<std::path::PathBuf>,
 }
 
 impl Tab {
@@ -66,6 +73,7 @@ impl Tab {
             kind,
             id,
             format: None,
+            script: None,
         }
     }
 }
@@ -259,6 +267,7 @@ mod tests {
             kind: Kind::AlbumList,
             id,
             format: Some("%genre%|%album%".into()),
+            script: None,
         });
         // Saved inside the library, before it was ever drawn.
         #[derive(Serialize, Deserialize)]

@@ -106,7 +106,7 @@ To fix tags, right-click → **Edit tags…** (separate several artists or genre
 
 **Tools → Rip audio CD…** reads an audio CD, finds it on MusicBrainz by its disc ID, lets you correct the names, and saves the tracks with any converter format into the folder and file name pattern you choose. Each track is compared with AccurateRip; for that, enter your drive's read offset (as listed by AccurateRip) in the window once. Tracks are read to a temporary file first and removed after saving.
 
-**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus. **Free layout** turns the panels (library, playlists, playlist, album list, queue, track, cover, lyrics, spectrum) into tabs you can drag into splits and stacks, also several of a kind; **Edit layout** unlocks moving, adding and closing them.
+**Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus. **Free layout** turns the panels (library, playlists, playlist, album list, queue, track, cover, lyrics, spectrum, script panel) into tabs you can drag into splits and stacks, also several of a kind; **Edit layout** unlocks moving, adding and closing them.
 
 **Settings → Playback → Crossfade** overlaps tracks by up to 10 seconds when one ends and the next starts on its own. Tracks of the same album are never faded into each other.
 
@@ -172,6 +172,15 @@ The v1 plugin hook is `fn on_track(title, artist, album)`. It receives three str
 - Both may return a status line or `#{ status: "...", changes: [...] }`. Changes are built with `set_tag(path, field, value)` (title, artist, album, album artist, genre, date, tracknumber, discnumber, comment, composer), `add_to_playlist(name, path)` (a new playlist is created if needed) and `remove_from_playlist(name, path)`.
 
 Changes are applied only if the plugin asks for `permissions: ["changes"]` and you tick **Allow it to change tags and playlists** under its name in **Plugins**; this is off for every plugin. A plugin can only change tracks it was shown, smart playlists are left alone, and tags are written on a worker thread. Built-in keys win over plugin keys.
+
+**Script panels** are panels of the free layout that a Rhai script draws, like JScript Panel in foobar2000. In **Edit layout**, click **+**, choose **Script panel** and pick a `.rhai` file; [now-playing-panel.rhai](examples/now-playing-panel.rhai) is an example. Right-click the panel to reload the script or choose another.
+
+- `fn on_paint(width, height, now)` returns a list of shapes: `text(x, y, "...")` or `text(x, y, "...", #{ size, color, align })`, `rect(x, y, w, h, color)` (with an optional corner radius), `outline(x, y, w, h, color)`, `line(x1, y1, x2, y2, color)` and `cover(x, y, w, h)` for the playing track's artwork. Coordinates are whole pixels from the panel's top left corner. Colors are `"#rrggbb"`, `"#rrggbbaa"`, `[r, g, b, a]` or a theme color: `"text"`, `"weak"`, `"strong"`, `"accent"`, `"background"`.
+- `now` is `#{ state, position, length, track }`: `"playing"`, `"paused"` or `"stopped"`, seconds, and the track map plugins get (or `()`). The panel paints again when one of these or its size changes.
+- `fn on_click(x, y, now)` may return `"play_pause"`, `"next"`, `"previous"`, `"stop"`, `"mute"`, `"favorite"`, `"shuffle"` or `seek(seconds)`.
+- `this` is a map the script keeps between calls, for its own state.
+
+Panel scripts have the same limits as plugins (at most 2,000 shapes per paint) and cannot change tags, playlists or files. A script error is shown inside the panel.
 
 ## Discord Rich Presence
 

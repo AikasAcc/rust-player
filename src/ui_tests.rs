@@ -881,3 +881,96 @@ fn plugin_menu_entries_and_keys_change_tags_and_playlists_when_allowed() {
     test.settle();
     assert_eq!(test.player().status, "picker: Count: 2 tracks, 1 selected");
 }
+
+#[test]
+fn a_script_panel_draws_the_playing_track_and_its_clicks_control_playback() {
+    use crate::dock::{Kind, Tab};
+    let _audio = audio_lock();
+    let folder = tempfile::tempdir().unwrap();
+    let song = folder.path().join("song.wav");
+    std::fs::write(&song, test_servers::wav(30.0)).unwrap();
+    tagging::write_fields(
+        &song,
+        &[
+            (lofty::tag::ItemKey::TrackTitle, "Waterloo".into()),
+            (lofty::tag::ItemKey::TrackArtist, "ABBA".into()),
+        ],
+    )
+    .unwrap();
+    let script = folder.path().join("panel.rhai");
+    std::fs::write(
+        &script,
+        r#"
+        fn on_paint(width, height, now) {
+            if now.track == () { return [text(8, 8, "Silence", #{ color: "weak" })]; }
+            [
+                cover(0, 0, 64, 64),
+                text(72, 8, now.track.artist + " - " + now.track.title),
+                text(72, 30, now.state + ", clicked " + if this.clicks == () { 0 } else { this.clicks }),
+                rect(0, height - 4, width * now.position / now.length, 4, "accent"),
+            ]
+        }
+        fn on_click(x, y, now) {
+            this.clicks = if this.clicks == () { 1 } else { this.clicks + 1 };
+            "play_pause"
+        }
+        "#,
+    )
+    .unwrap();
+    let panel = script.clone();
+    let mut test = TestPlayer::with_library(move |library| {
+        let mut state = egui_dock::DockState::new(vec![Tab {
+            script: Some(panel),
+            ..Tab::new(Kind::Script, 0)
+        }]);
+        state.main_surface_mut().split_right(
+            egui_dock::NodeIndex::root(),
+            0.5,
+            vec![Tab::new(Kind::Playlist, 0), Tab::new(Kind::Script, 1)],
+        );
+        library.dock = Some(state);
+    });
+    test.wait_for("the script to be read", |player| {
+        !player.script_panels.loading(0)
+    });
+    assert!(test.has_text("Silence"));
+    test.play(vec![song]);
+    test.wait_for("the panel to show the track", |player| {
+        player.playing.is_some()
+    });
+    test.settle();
+    assert!(
+        test.has_text("ABBA - Waterloo"),
+        "the panel draws the track"
+    );
+    assert!(test.has_text("playing, clicked 0"));
+    test.harness
+        .get_by_label_contains("ABBA - Waterloo")
+        .click();
+    test.settle();
+    assert!(
+        test.player()
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.sink.is_paused()),
+        "a click ran the script's play_pause"
+    );
+    assert!(test.has_text("paused, clicked 1"));
+    // A new script panel asks for its script first.
+    let tab = test
+        .player()
+        .library
+        .dock
+        .as_mut()
+        .unwrap()
+        .find_tab_from(|tab| tab.kind == Kind::Script && tab.id == 1)
+        .unwrap();
+    test.player()
+        .library
+        .dock
+        .as_mut()
+        .unwrap()
+        .set_active_tab(tab);
+    test.settle();
+    assert!(test.has("Choose script…"));
+}

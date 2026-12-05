@@ -43,6 +43,7 @@ mod presence;
 mod relink;
 mod rename;
 mod save_worker;
+mod script_panel;
 mod search;
 mod settings;
 mod shortcuts;
@@ -1023,6 +1024,7 @@ struct Player {
     /// Further album lists of the free layout by panel id, each with its own
     /// levels; the shared one above follows Settings.
     album_lists: HashMap<u32, album_tree::State>,
+    script_panels: script_panel::Panels,
     /// Levels of the album list being drawn when it is not the shared one.
     album_format_override: Option<String>,
     /// Edit mode and pending work of the free layout.
@@ -1238,6 +1240,7 @@ impl Player {
             views: HashMap::new(),
             album_list: album_tree::State::default(),
             album_lists: HashMap::new(),
+            script_panels: script_panel::Panels::new(),
             album_format_override: None,
             dock: Default::default(),
             folder_watch: folder_watch::FolderWatch::default(),

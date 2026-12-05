@@ -18,6 +18,10 @@ impl TabViewer for Viewer<'_> {
         match tab.kind {
             Kind::Queue if count > 0 => format!("Queue {count}").into(),
             Kind::AlbumList if tab.format.is_some() => format!("Album list {}", tab.id + 1).into(),
+            Kind::Script => match tab.script.as_ref().and_then(|path| path.file_stem()) {
+                Some(name) => name.to_string_lossy().into_owned().into(),
+                None => Kind::Script.title().into(),
+            },
             kind => kind.title().into(),
         }
     }
@@ -107,6 +111,7 @@ impl Viewer<'_> {
                 ui.allocate_rect(rect, egui::Sense::hover());
                 player.spectrum_view(ui, rect.shrink(4.0));
             }
+            Kind::Script => player.script_panel(ui, tab.id, &mut tab.script),
         }
     }
 }
@@ -173,6 +178,11 @@ impl Player {
                 tab.kind == Kind::AlbumList && tab.id == *id && tab.format.is_some()
             })
         });
+        self.script_panels.retain(|id| {
+            state
+                .iter_all_tabs()
+                .any(|(_, tab)| tab.kind == Kind::Script && tab.id == id && tab.script.is_some())
+        });
         self.store_dock(state);
     }
 
@@ -221,5 +231,6 @@ fn new_tab(state: &DockState<Tab>, kind: Kind) -> Tab {
         kind,
         id: dock::next_id(state, kind),
         format: (kind == Kind::AlbumList && shared_album_list).then(String::new),
+        script: None,
     }
 }
