@@ -206,10 +206,18 @@ pub struct Track {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+pub struct Disc {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Medium {
     pub position: u32,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Disc IDs of CDs with this medium; filled by [`by_disc`].
+    #[serde(default)]
+    pub discs: Vec<Disc>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -289,6 +297,35 @@ pub fn release(id: &str) -> Result<Release, String> {
             ("fmt", "json"),
         ],
     )
+}
+
+#[derive(Deserialize)]
+struct DiscAnswer {
+    #[serde(default)]
+    releases: Vec<Release>,
+}
+
+/// Releases with this CD: by its disc ID, or by a similar table of
+/// contents when the ID is not in MusicBrainz yet.
+pub fn by_disc(id: &str, toc: &str) -> Result<Vec<Release>, String> {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return Err("Invalid disc id".into());
+    }
+    match get_json::<DiscAnswer>(
+        &format!("{API}/discid/{id}"),
+        &[
+            ("toc", toc),
+            ("inc", "recordings+artist-credits+release-groups+genres"),
+            ("fmt", "json"),
+        ],
+    ) {
+        Ok(answer) => Ok(answer.releases),
+        Err(error) if error.contains("404") => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Downloads a front cover found by [`Release::cover`].
@@ -619,5 +656,21 @@ mod tests {
         assert!(!hits.is_empty());
         let release = release(&hits[0].id).unwrap();
         assert!(release.media.iter().map(|m| m.tracks.len()).sum::<usize>() >= 10);
+    }
+
+    /// Talks to musicbrainz.org: `cargo test -- --ignored musicbrainz`.
+    #[test]
+    #[ignore]
+    fn musicbrainz_finds_a_cd_by_disc_id() {
+        let id = "1zOfzhFgYPD05pEMZa8j5o.dR.g-";
+        let releases = by_disc(id, "").unwrap();
+        assert!(!releases.is_empty());
+        let medium = releases[0]
+            .media
+            .iter()
+            .find(|medium| medium.discs.iter().any(|disc| disc.id == id))
+            .expect("the medium lists the disc");
+        assert_eq!(medium.tracks.len(), 12);
+        assert!(!medium.tracks[0].recording.id.is_empty());
     }
 }

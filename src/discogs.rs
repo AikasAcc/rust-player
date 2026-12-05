@@ -306,6 +306,7 @@ fn convert(found: DiscogsRelease) -> Release {
                 media.push(Medium {
                     position: disc,
                     tracks: Vec::new(),
+                    discs: Vec::new(),
                 });
                 media.last_mut().expect("just pushed")
             }

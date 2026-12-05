@@ -640,6 +640,9 @@ pub struct Library {
     /// Chromaprint's `fpcalc.exe` for AcoustID; found automatically when unset.
     #[serde(default)]
     pub fpcalc_path: Option<PathBuf>,
+    /// The CD drive's read offset in samples, for AccurateRip.
+    #[serde(default)]
+    pub rip_offset: i32,
     /// Spectrum bars beside the volume control. Off by default.
     pub spectrum: bool,
     /// Draw the track's waveform in the seekbar. Off by default.
@@ -711,6 +714,7 @@ impl Default for Library {
             ffmpeg_decoding: false,
             archives: false,
             fpcalc_path: None,
+            rip_offset: 0,
             spectrum: false,
             waveform_seekbar: false,
             crossfade_seconds: 0,

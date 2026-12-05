@@ -13,6 +13,14 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**CD ripping**
+
+- **Added:** **Tools → Rip audio CD…** reads an audio CD and saves the tracks with any converter format (FLAC, MP3, Opus, AAC or WAV), named and tagged by your file name pattern.
+- **Added:** The disc is looked up on MusicBrainz by its disc ID; album, artists, titles, date, genres and MusicBrainz IDs are filled in and can be changed before ripping. Unknown discs can be named by hand.
+- **Added:** Every track is checked against AccurateRip and marked "Accurate (confidence N)", "Not accurate" or "Not in AccurateRip". Set your drive's **Read offset** (from the AccurateRip drive list) once in the window so the check can match.
+- **Changed:** Nothing by default: the player only touches the drive when you open the window.
+- **Still not included:** Secure ripping with repeated reads, gap detection and hidden track one audio, CD-Text, and ripping a whole disc to one image with a CUE sheet.
+
 **More tag sources**
 
 - **Added:** Right-click → **Look up tags online…** (before: **Tags from MusicBrainz…**) can now also search **Discogs**. Discogs releases fill in title, artists, album, numbers, date, genres and styles, label and catalog number, and the front cover if you want it. You see every new tag before anything is written.

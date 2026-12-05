@@ -11,6 +11,7 @@ mod audio_ui;
 mod background;
 #[cfg(test)]
 mod benchmarks;
+mod cd;
 mod convert;
 mod credentials;
 mod cue;
@@ -210,6 +211,7 @@ enum HeaderAction {
     Undo,
     Redo,
     Lyrics,
+    RipCd,
 }
 
 #[cfg(test)]
@@ -905,6 +907,7 @@ struct Player {
     tool_dialog: Option<ui::tools::ToolDialog>,
     abx: Option<ui::abx::Abx>,
     musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
+    rip: Option<ui::rip_dialog::RipDialog>,
     /// Discogs token and AcoustID key.
     tag_keys: tag_sources::Keys,
     spectrum: visualize::Spectrum,
@@ -1107,6 +1110,7 @@ impl Player {
             tool_dialog: None,
             abx: None,
             musicbrainz: None,
+            rip: None,
             tag_keys: tag_sources::Keys::load(ctx),
             spectrum: Default::default(),
             spectrum_at: None,
@@ -3200,6 +3204,7 @@ impl eframe::App for Player {
         self.tool_dialog(ctx);
         self.abx_dialog(ctx);
         self.musicbrainz_dialog(ctx);
+        self.rip_dialog(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);
         }
