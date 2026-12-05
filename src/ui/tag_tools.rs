@@ -35,6 +35,20 @@ enum Identify {
 }
 
 impl MusicBrainzDialog {
+    /// How many releases the search found, once it is done.
+    #[cfg(test)]
+    pub fn test_hits(&self) -> Option<usize> {
+        match &self.hits {
+            Some(Ok(hits)) => Some(hits.len()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_release_loaded(&self) -> bool {
+        matches!(self.release, Some(Ok(_)))
+    }
+
     fn search(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let (artist, album) = (self.artist.clone(), self.album.clone());

@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Testing without a window**
+
+- **Fixed:** Internet radio stations and tracks from media servers did not play: the player looked for them on disk and reported "Missing file". A library check could also mark them as missing.
+- **Changed:** Playlist rows now have a name (number and title) for screen readers. The address and name fields of **Add… → Stream or radio address** are labelled too.
+- **Added (for developers):** `cargo test` runs the whole player without a window and checks real user steps: DoP and its PCM fallback, radio, media servers, CD ripping with AccurateRip, Discogs tag lookup, and the transport buttons. The tests play into a pretend device, use pretend servers on this PC only, and never touch your library, your passwords or the internet. See [Headless UI tests](TESTING.md#headless-ui-tests).
+- **Still not included:** Picture comparisons of the window (snapshot tests); the tests check names, values and what the player did.
+
 **Native DSD (DoP)**
 
 - **Added:** **Settings → Audio → Send DSD as DoP** plays DSF and DFF files natively on DACs that understand DSD over PCM, in WASAPI Exclusive or ASIO. DSD64 goes out as 176.4 kHz, DSD128 as 352.8 kHz, 24-bit, untouched.

@@ -375,7 +375,7 @@ mod dop_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -410,7 +410,7 @@ mod tests {
     }
 
     /// Minimal DSF: stereo DSD64, planar blocks of 4096 bytes, 0x69 silence.
-    fn write_dsf(path: &Path, blocks: usize, tag: Option<&[u8]>) {
+    pub(crate) fn write_dsf(path: &Path, blocks: usize, tag: Option<&[u8]>) {
         let bytes_per_channel = blocks * 4096;
         let data = bytes_per_channel * 2;
         let tag_len = tag.map_or(0, <[u8]>::len);

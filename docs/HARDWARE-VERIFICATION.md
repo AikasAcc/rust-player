@@ -118,7 +118,10 @@ It cannot carry DSD64-DoP, which needs a 176.4 kHz PCM transport
 
 ## 6. Native DSD (DoP)
 
-DoP can only be judged on a DAC that shows when it receives DSD. Use **Settings → Audio**,
+The [headless UI tests](TESTING.md#headless-ui-tests) already check, without hardware, that the
+player sends correct DoP words (markers and bit order) to a bit-perfect device and falls back to
+PCM otherwise. Whether a real DAC locks to DoP can only be judged on a DAC that shows when it
+receives DSD. Use **Settings → Audio**,
 mode **WASAPI Exclusive** (or ASIO), software volume, ReplayGain, effects and fades off,
 and **Send DSD as DoP** on.
 

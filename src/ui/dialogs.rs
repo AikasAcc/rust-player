@@ -450,21 +450,24 @@ impl Player {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label("Address of an internet radio station or audio stream");
-                let address = ui.add(
-                    egui::TextEdit::singleline(&mut entry.address)
-                        .hint_text("https://example.com/stream")
-                        .desired_width(340.0),
-                );
+                let label = ui.label("Address of an internet radio station or audio stream");
+                let address = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut entry.address)
+                            .hint_text("https://example.com/stream")
+                            .desired_width(340.0),
+                    )
+                    .labelled_by(label.id);
                 if address.changed() {
                     entry.problem = None;
                 }
-                ui.label("Name (optional)");
+                let label = ui.label("Name (optional)");
                 ui.add(
                     egui::TextEdit::singleline(&mut entry.name)
                         .hint_text("Shown instead of the address")
                         .desired_width(340.0),
-                );
+                )
+                .labelled_by(label.id);
                 ui.weak("Station playlists (.m3u, .pls) work too. The stream is added to the selected playlist; nothing is downloaded or saved to disk.");
                 if let Some(problem) = entry.problem {
                     ui.colored_label(ui.visuals().warn_fg_color, problem);

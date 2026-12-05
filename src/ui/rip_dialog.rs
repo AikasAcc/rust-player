@@ -50,6 +50,10 @@ struct Running {
 
 type Scan = (Vec<char>, Option<(char, Result<Toc, String>)>);
 
+/// (title, result) per row, the album, and the final message.
+#[cfg(test)]
+pub type TestView = (Vec<(String, Option<String>)>, String, Option<String>);
+
 pub(crate) struct RipDialog {
     drives: Vec<char>,
     drive: Option<char>,
@@ -102,6 +106,25 @@ fn release_label(release: &Release) -> String {
 }
 
 impl RipDialog {
+    /// Titles and results of the rows, the album name and the final
+    /// message, for the headless UI tests.
+    #[cfg(test)]
+    pub fn test_view(&self) -> TestView {
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| {
+                let result = match &row.state {
+                    State::Done(text) | State::Failed(text) => Some(text.clone()),
+                    _ => None,
+                };
+                (row.title.clone(), result)
+            })
+            .collect();
+        let finished = self.run.as_ref().and_then(|run| run.finished.clone());
+        (rows, self.album.clone(), finished)
+    }
+
     fn scan(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let wanted = self.drive;

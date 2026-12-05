@@ -29,8 +29,14 @@ pub(crate) fn https_agent() -> ureq::Agent {
 pub(crate) fn https_agent_with_timeout(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+    // The headless UI tests must not reach the internet: in their sandbox
+    // every request goes to a closed local port and fails at once.
+    let offline = crate::credentials::sandboxed()
+        .then(|| ureq::Proxy::new("http://127.0.0.1:9").ok())
+        .flatten();
     ureq::Agent::config_builder()
         .https_only(true)
+        .proxy(offline)
         .timeout_global(Some(timeout))
         .tls_config(
             TlsConfig::builder()

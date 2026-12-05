@@ -1,6 +1,8 @@
 mod ape;
 #[cfg(feature = "asio")]
 mod asio;
+#[cfg(test)]
+pub(crate) mod capture;
 pub mod clap;
 mod convert;
 pub(crate) mod decoder;
@@ -661,6 +663,36 @@ fn bounded_position(position: Duration, duration: Option<Duration>) -> Duration 
 
 #[allow(clippy::too_many_arguments)]
 fn play(
+    #[cfg_attr(not(test), allow(unused_mut))] mut source: Source,
+    device: Option<&str>,
+    asio: &AsioSettings,
+    options: OutputOptions,
+    position: Duration,
+    state: &Arc<RenderState>,
+    report: &impl Fn(Event),
+    repaint: impl Fn(),
+) -> Result<(), String> {
+    // Tests never reach a real device; they play into the pretend one.
+    #[cfg(test)]
+    {
+        let _ = (device, asio);
+        let backend = capture::Capture::open(&source.info, options);
+        if source.is_dop() && backend.format().direct.is_none() {
+            source = dop_to_pcm(source, report)?;
+            let backend = capture::Capture::open(&source.info, options);
+            return pump(backend, source, position, state, report, repaint);
+        }
+        pump(backend, source, position, state, report, repaint)
+    }
+    #[cfg(not(test))]
+    play_on_device(
+        source, device, asio, options, position, state, report, repaint,
+    )
+}
+
+#[cfg_attr(test, allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn play_on_device(
     mut source: Source,
     device: Option<&str>,
     asio: &AsioSettings,

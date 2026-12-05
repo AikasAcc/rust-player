@@ -567,7 +567,7 @@ impl symphonia::core::io::MediaSource for StreamReader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -658,7 +658,7 @@ mod tests {
 
     /// A one-connection ICY server sending a 16-bit stereo WAV stream with
     /// a song title in its metadata.
-    fn icy_server(interval: usize) -> String {
+    pub(crate) fn icy_server(interval: usize) -> String {
         use std::{io::Write, net::TcpListener};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/live#Test FM", listener.local_addr().unwrap());

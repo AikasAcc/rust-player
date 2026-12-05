@@ -46,6 +46,24 @@ fn agent() -> ureq::Agent {
 /// Asks the network for media servers for `wait`, then reads each one's
 /// description. Servers that do not answer are left out.
 pub fn discover(wait: Duration) -> Result<Vec<Server>, String> {
+    // Test builds never send a search into the network; they find only the
+    // pretend servers that a test registered.
+    #[cfg(test)]
+    let locations = {
+        let _ = wait;
+        TEST_LOCATIONS.lock().unwrap().clone()
+    };
+    #[cfg(not(test))]
+    let locations = search(wait)?;
+    Ok(servers_at(&locations))
+}
+
+#[cfg(test)]
+pub static TEST_LOCATIONS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The description URLs of the servers that answer within `wait`.
+#[cfg_attr(test, allow(dead_code))]
+fn search(wait: Duration) -> Result<Vec<String>, String> {
     let socket = UdpSocket::bind("0.0.0.0:0")
         .map_err(|error| format!("Cannot search the network: {error}"))?;
     socket
@@ -77,6 +95,10 @@ pub fn discover(wait: Duration) -> Result<Vec<Server>, String> {
             locations.push(location);
         }
     }
+    Ok(locations)
+}
+
+fn servers_at(locations: &[String]) -> Vec<Server> {
     let agent = agent();
     let mut servers: Vec<Server> = locations
         .iter()
@@ -95,7 +117,7 @@ pub fn discover(wait: Duration) -> Result<Vec<Server>, String> {
         .collect();
     servers.sort_by_key(|server| server.name.to_lowercase());
     servers.dedup_by(|a, b| a.control == b.control);
-    Ok(servers)
+    servers
 }
 
 /// The LOCATION of an SSDP answer, kept only when it points at the device

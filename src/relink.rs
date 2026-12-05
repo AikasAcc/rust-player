@@ -6,7 +6,11 @@ use std::{
 };
 
 pub fn exists(path: &Path) -> bool {
-    if cue::reference(path).is_some() {
+    if crate::stream::is_stream(path) {
+        // Radio and media server entries live on the network; opening them
+        // tells whether they are there.
+        true
+    } else if cue::reference(path).is_some() {
         cue::resolve(path)
             .ok()
             .flatten()

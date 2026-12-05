@@ -2,6 +2,18 @@
 
 Run the [Windows build and playback regression checks](AUDIO-TESTING.md) on Windows 10 and 11. Record the Windows build, device and driver version, source format, negotiated output format and underruns. For sample-level loopback captures and a clear boundary between software and hardware claims, use the [hardware verification workflow](HARDWARE-VERIFICATION.md).
 
+## Headless UI tests
+
+`cargo test` also runs the whole player without a window (`src/ui_tests.rs`, built on `egui_kittest`). The tests find buttons by their visible name, click and type like a user, and check what the player did. They do not take over the desktop, the mouse or the keyboard, so the PC stays usable while they run. Run only these tests with `cargo test ui_tests`.
+
+Each test player starts in its own temporary folder and never touches the real library. In test builds:
+
+- every playback goes to a pretend output device (`src/audio/capture.rs`) instead of WASAPI or ASIO. Nothing is audible, and the device keeps the words it received, so a test can check bit-perfect output such as DoP markers without a DAC;
+- Windows Credential Manager is switched off, and requests to internet services (MusicBrainz, Discogs, AcoustID, AccurateRip, lyrics, artwork, updates) fail unless a test registered an answer (`src/test_servers.rs`);
+- the media server search finds only pretend UPnP servers on 127.0.0.1, and the CD ripper sees only a pretend drive T: with a known disc.
+
+Covered so far: start-up, the DoP setting and its hints, DoP and its PCM fallback through the real playback path, internet radio, browsing and playing a media server, ripping a CD with MusicBrainz names and AccurateRip checks, a Discogs tag lookup that writes tags, and the transport buttons and search. Real hardware (a DAC's DSD indicator, a physical drive) still needs the [hardware checks](HARDWARE-VERIFICATION.md).
+
 ## Manual release checklist
 
 - [ ] Start on a clean profile and with an existing library. Check saved volume, playback position, playlist order and theme settings after restarting.

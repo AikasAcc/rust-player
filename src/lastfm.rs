@@ -778,6 +778,9 @@ fn worker(
 }
 
 fn read_account() -> Result<Option<Account>, String> {
+    if crate::credentials::sandboxed() {
+        return Ok(None);
+    }
     let mut credential = std::ptr::null_mut();
     // Credential Manager owns the credential and its blob until CredFree.
     match unsafe { CredReadW(CREDENTIAL, CRED_TYPE_GENERIC, 0, &mut credential) } {
@@ -806,6 +809,9 @@ fn read_account() -> Result<Option<Account>, String> {
 }
 
 fn write_account(account: &Account) -> Result<(), String> {
+    if crate::credentials::sandboxed() {
+        return Err("Credential Manager is off in this test run.".into());
+    }
     let mut blob =
         serde_json::to_vec(account).map_err(|_| "Could not encode the Last.fm connection.")?;
     let mut target: Vec<u16> = "Rust Player/Last.fm".encode_utf16().chain([0]).collect();
@@ -823,6 +829,9 @@ fn write_account(account: &Account) -> Result<(), String> {
 }
 
 fn delete_account() -> Result<(), String> {
+    if crate::credentials::sandboxed() {
+        return Err("Credential Manager is off in this test run.".into());
+    }
     // This target is specific to Rust Player, within the current Windows user's credentials.
     match unsafe { CredDeleteW(CREDENTIAL, CRED_TYPE_GENERIC, 0) } {
         Ok(()) => Ok(()),

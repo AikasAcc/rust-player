@@ -1,0 +1,584 @@
+//! Headless UI tests: the whole player runs inside `egui_kittest`, without a
+//! window. Tests find controls by their visible name (through AccessKit),
+//! click them and check what the player did. The listener's desktop, mouse,
+//! library and Credential Manager are never touched: each player starts in
+//! its own temporary folder, and Credential Manager is switched off.
+
+use crate::*;
+use egui_kittest::{Harness, kittest::Queryable};
+
+pub(crate) struct TestPlayer {
+    _folder: tempfile::TempDir,
+    pub harness: Harness<'static, Option<Player>>,
+}
+
+impl TestPlayer {
+    /// A fresh player with an empty library, past the first-run setup.
+    pub fn new() -> Self {
+        Self::with_library(|_| {})
+    }
+
+    /// A fresh player whose library is prepared by `prepare` first.
+    pub fn with_library(prepare: impl FnOnce(&mut Library)) -> Self {
+        credentials::sandbox();
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let mut library = Library::default();
+        library.audio_setup_done = true;
+        library.check_for_updates = false;
+        prepare(&mut library);
+        std::fs::write(
+            folder.path().join("library.json"),
+            serde_json::to_vec(&library).expect("library as JSON"),
+        )
+        .expect("write library");
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1120.0, 680.0))
+            .build_state(
+                |ctx, player: &mut Option<Player>| {
+                    if let Some(player) = player {
+                        player.frame(ctx);
+                    }
+                },
+                None,
+            );
+        // The same start-up as `main`, on the harness's own context, so
+        // textures and repaints belong to it.
+        let ctx = harness.ctx.clone();
+        let player = Player::open(&ctx, folder.path(), None);
+        apply_ui_chrome(&ctx, player.library.theme);
+        ctx.set_fonts(fonts::defaults());
+        *harness.state_mut() = Some(player);
+        let mut test = Self {
+            _folder: folder,
+            harness,
+        };
+        test.settle();
+        test
+    }
+
+    /// Runs frames until the player is idle. Spinners and timers may keep
+    /// asking for repaints, so this stops after a fixed number of frames.
+    pub fn settle(&mut self) {
+        self.harness.run_steps(6);
+    }
+
+    pub fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.settle();
+    }
+
+    /// Opens the drop-down list next to the text `label`.
+    pub fn open_combo(&mut self, label: &str) {
+        self.harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+            .click();
+        self.settle();
+    }
+
+    /// Focuses the text field named `label` and types `text` into it.
+    pub fn type_into(&mut self, label: &str, text: &str) {
+        let role = egui::accesskit::Role::TextInput;
+        self.harness.get_by_role_and_label(role, label).focus();
+        self.harness.step();
+        self.harness
+            .get_by_role_and_label(role, label)
+            .type_text(text);
+        self.settle();
+    }
+
+    pub fn has(&self, label: &str) -> bool {
+        self.harness.query_by_label(label).is_some()
+    }
+
+    pub fn has_text(&self, part: &str) -> bool {
+        self.harness.query_by_label_contains(part).is_some()
+    }
+
+    /// Runs frames until `done` holds; background work gets real time.
+    pub fn wait_for(&mut self, what: &str, mut done: impl FnMut(&mut Player) -> bool) {
+        let start = Instant::now();
+        // The status line clears itself after a while; keep what it said.
+        let mut said = Vec::<String>::new();
+        while !done(self.player()) {
+            let status = &self.player().status;
+            if !status.is_empty() && said.last() != Some(status) {
+                said.push(status.clone());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out waiting for {what}; status messages: {said:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            self.harness.step();
+        }
+        self.settle();
+    }
+
+    /// Imports `paths` into the open playlist and plays the first one.
+    pub fn play(&mut self, paths: Vec<PathBuf>) {
+        let ctx = self.harness.ctx.clone();
+        let player = self.player();
+        player.play_first_import = true;
+        player.import(paths, &ctx);
+        self.wait_for("playback to start", |player| player.playing.is_some());
+    }
+
+    pub fn player(&mut self) -> &mut Player {
+        self.harness.state_mut().as_mut().expect("player started")
+    }
+}
+
+#[test]
+fn starts_without_a_window_and_shows_the_main_controls() {
+    let test = TestPlayer::new();
+    assert!(test.has("Settings"));
+    assert!(test.has("Tools"));
+}
+
+#[test]
+fn dop_setting_appears_only_for_exclusive_output_and_explains_when_it_pauses() {
+    let mut test = TestPlayer::new();
+    test.click("Settings");
+    test.click("Audio");
+    assert!(test.has_text("Output mode"));
+    assert!(!test.has_text("Send DSD as DoP"));
+
+    test.open_combo("Output mode");
+    test.click("WASAPI Exclusive");
+    assert_eq!(
+        test.player().library.audio_output.mode,
+        audio::OutputMode::Exclusive
+    );
+    assert!(test.has_text("Send DSD as DoP"));
+    assert!(!test.player().library.audio_output.dop, "DoP starts off");
+
+    test.click("Send DSD as DoP (for DACs that support it)");
+    assert!(test.player().library.audio_output.dop);
+
+    let fades = test.player().library.audio_output.transition_fades;
+    let gain = test.player().library.audio_output.software_gain;
+    assert_eq!(
+        test.has_text("DoP is paused"),
+        fades || gain,
+        "the hint shows exactly when fades or software volume block DoP"
+    );
+    if fades {
+        test.click("Fade out on pause, seek, and stop");
+    }
+    if gain {
+        test.click("Enable software volume in Exclusive");
+    }
+    assert!(!test.has_text("DoP is paused"));
+    test.click("Enable software volume in Exclusive");
+    assert!(test.has_text("DoP is paused"));
+}
+
+/// Tests that play audio share the pretend output device.
+static AUDIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn audio_lock() -> std::sync::MutexGuard<'static, ()> {
+    AUDIO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn recording() -> std::sync::Arc<audio::capture::Recording> {
+    audio::capture::DEVICE
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("something was played")
+}
+
+fn wait_for_words(test: &mut TestPlayer, count: usize) -> Vec<u32> {
+    test.wait_for("audio at the test device", |_| {
+        recording().words.lock().unwrap().len() >= count
+    });
+    recording().words.lock().unwrap().clone()
+}
+
+#[test]
+fn dsd_reaches_a_dop_dac_bit_perfectly_through_the_real_ui_path() {
+    let _audio = audio_lock();
+    audio::capture::DEVICE
+        .bit_perfect
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("dop.dsf");
+    // About three seconds, so it still plays while the test looks.
+    audio::dsd::tests::write_dsf(&file, 260, None);
+    let mut test = TestPlayer::with_library(|library| {
+        library.audio_output.mode = audio::OutputMode::Exclusive;
+        library.audio_output.dop = true;
+        library.audio_output.software_gain = false;
+        library.audio_output.transition_fades = false;
+    });
+    test.play(vec![file]);
+    let words = wait_for_words(&mut test, 8);
+    let format = recording().format.lock().unwrap().clone().unwrap();
+    assert_eq!(format.rate, 176_400);
+    assert_eq!(format.direct, Some(audio::decoder::SampleKind::Integer(24)));
+    assert_eq!(
+        &words[..4],
+        &[0x0596_9600, 0x0596_9600, 0xFA96_9600, 0xFA96_9600]
+    );
+    test.click("Settings");
+    test.click("Audio");
+    assert!(test.has_text("Native DSD as DoP"), "signal path names DoP");
+}
+
+#[test]
+fn dsd_falls_back_to_pcm_when_the_device_is_not_bit_perfect() {
+    let _audio = audio_lock();
+    audio::capture::DEVICE
+        .bit_perfect
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("pcm.dsf");
+    audio::dsd::tests::write_dsf(&file, 2, None);
+    let mut test = TestPlayer::with_library(|library| {
+        library.audio_output.mode = audio::OutputMode::Exclusive;
+        library.audio_output.dop = true;
+        library.audio_output.software_gain = false;
+        library.audio_output.transition_fades = false;
+    });
+    test.play(vec![file]);
+    let words = wait_for_words(&mut test, 8);
+    let format = recording().format.lock().unwrap().clone().unwrap();
+    assert_eq!(format.direct, None, "PCM, not DoP");
+    assert!(
+        words.iter().all(|&word| f32::from_bits(word).abs() <= 1.0),
+        "the words are PCM floats, never DoP markers"
+    );
+    assert!(
+        test.player().status.contains("converted to PCM"),
+        "the listener is told why: {:?}",
+        test.player().status
+    );
+}
+
+#[test]
+fn media_servers_window_finds_browses_and_plays_a_server() {
+    let _audio = audio_lock();
+    let location = test_servers::media_server(
+        "Test NAS",
+        vec![
+            ("First Song", test_servers::wav(3.0)),
+            ("Second Song", test_servers::wav(3.0)),
+        ],
+    );
+    *upnp::TEST_LOCATIONS.lock().unwrap() = vec![location];
+    let mut test = TestPlayer::new();
+    test.click("Tools");
+    test.click("Media servers…");
+    // A single server opens at its top folder by itself.
+    test.wait_for("the server's top folder", |player| {
+        player
+            .media_servers
+            .as_ref()
+            .is_some_and(|window| window.listing_ready())
+    });
+    assert!(test.has("Test NAS"));
+    test.click("▸ Albums  (2)");
+    test.wait_for("the album folder", |player| {
+        player
+            .media_servers
+            .as_ref()
+            .is_some_and(|window| window.listing_ready())
+    });
+    assert!(test.has_text("First Song — Test Band"));
+    assert!(test.has_text("Second Song — Test Band"));
+    test.click("Play 2 tracks");
+    test.wait_for("playback from the server", |player| {
+        player.playing.is_some()
+    });
+    let words = wait_for_words(&mut test, 1_000);
+    assert!(words.iter().any(|&word| f32::from_bits(word) != 0.0));
+    let library = &test.player().library;
+    assert_eq!(
+        library.playlists[library.selected].tracks.len(),
+        2,
+        "both tracks are in the playlist"
+    );
+}
+
+#[test]
+fn a_radio_stream_added_by_address_plays_and_shows_its_song() {
+    let _audio = audio_lock();
+    let address = stream::tests::icy_server(4096);
+    let address = address.split_once('#').unwrap().0.to_owned();
+    let mut test = TestPlayer::new();
+    test.click("Add…");
+    test.click("Stream or radio address");
+    test.type_into(
+        "Address of an internet radio station or audio stream",
+        &address,
+    );
+    test.click("Add and play");
+    test.wait_for("the stream to play", |player| player.playing.is_some());
+    let words = wait_for_words(&mut test, 1_000);
+    assert!(words.iter().any(|&word| f32::from_bits(word) != 0.0));
+    test.wait_for("the song title", |player| {
+        player
+            .stream_title
+            .as_deref()
+            .is_some_and(|title| title.contains("Some Song"))
+    });
+    assert!(test.has_text("Some Song"), "the song is shown");
+}
+
+#[test]
+fn rips_a_cd_with_musicbrainz_names_and_accuraterip_checks() {
+    use cd::{Toc, TocTrack};
+    let toc = Toc {
+        tracks: vec![
+            TocTrack {
+                number: 1,
+                start: 0,
+                audio: true,
+            },
+            TocTrack {
+                number: 2,
+                start: 300,
+                audio: true,
+            },
+        ],
+        leadout: 600,
+    };
+    // What a correct rip of the pretend disc checks out to.
+    let crcs: Vec<u32> = [1u8, 2]
+        .iter()
+        .map(|&number| {
+            let mut drive = cd::test_drive::Drive(toc.clone());
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let ripped = cd::rip_track(
+                &mut drive,
+                &toc,
+                number,
+                0,
+                number == 1,
+                number == 2,
+                &mut std::io::sink(),
+                &cancel,
+                |_| {},
+            )
+            .unwrap();
+            ripped.crc.v1
+        })
+        .collect();
+    let mut answer = vec![2u8];
+    answer.extend_from_slice(&[0; 12]);
+    for crc in &crcs {
+        answer.push(7);
+        answer.extend_from_slice(&crc.to_le_bytes());
+        answer.extend_from_slice(&[0; 4]);
+    }
+    test_servers::answer_web(&toc.accuraterip_url(), answer);
+    test_servers::answer_web(
+        "https://musicbrainz.org/ws/2/discid/",
+        format!(
+            r#"{{"releases": [{{
+                "id": "rel-1", "title": "Pretend Album", "date": "2001",
+                "artist-credit": [{{"name": "Pretend Band", "joinphrase": ""}}],
+                "media": [{{"position": 1, "discs": [{{"id": "{}"}}], "tracks": [
+                    {{"id": "t1", "position": 1, "title": "Opening", "recording": {{"id": "r1"}}}},
+                    {{"id": "t2", "position": 2, "title": "Closing", "recording": {{"id": "r2"}}}}
+                ]}}]
+            }}]}}"#,
+            toc.musicbrainz_id()
+        ),
+    );
+    *cd::test_drive::DISC.lock().unwrap() = Some(toc);
+    let music = tempfile::tempdir().unwrap();
+    let destination = music.path().to_path_buf();
+    let mut test = TestPlayer::with_library(|library| {
+        library.converter.preset = "wav".into();
+        library.converter.destination = Some(destination);
+    });
+    test.click("Tools");
+    test.click("Rip audio CD…");
+    test.wait_for("the MusicBrainz names", |player| {
+        player
+            .rip
+            .as_ref()
+            .is_some_and(|dialog| dialog.test_view().1 == "Pretend Album")
+    });
+    let titles: Vec<_> = test.player().rip.as_ref().unwrap().test_view().0;
+    assert_eq!(titles[0].0, "Opening");
+    assert_eq!(titles[1].0, "Closing");
+    test.click("Rip 2 tracks");
+    test.wait_for("the rip to finish", |player| {
+        player
+            .rip
+            .as_ref()
+            .is_some_and(|dialog| dialog.test_view().2.is_some())
+    });
+    let (rows, _, finished) = test.player().rip.as_ref().unwrap().test_view();
+    for (title, result) in &rows {
+        assert_eq!(
+            result.as_deref(),
+            Some("Accurate (confidence 7)"),
+            "{title}; finished: {finished:?}"
+        );
+    }
+    let saved: Vec<_> = walkdir::WalkDir::new(music.path())
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "wav"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(saved.len(), 2, "two WAV files: {saved:?}");
+    assert!(saved.iter().any(|name| name.contains("Opening")));
+}
+
+#[test]
+fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
+    test_servers::answer_web(
+        "https://api.discogs.com/database/search",
+        r#"{"results": [{"id": 77, "title": "Pretend Band - Shelf Life", "year": "2004",
+            "country": "DE", "format": ["CD"], "label": ["Test Label"], "catno": "TL 1"}]}"#,
+    );
+    test_servers::answer_web(
+        "https://api.discogs.com/releases/77",
+        r#"{"id": 77, "title": "Shelf Life", "year": 2004, "released": "2004-05-01",
+            "artists": [{"name": "Pretend Band", "anv": "", "join": ""}],
+            "genres": ["Rock"], "styles": [], "labels": [{"name": "Test Label", "catno": "TL 1"}],
+            "tracklist": [
+                {"position": "1", "type_": "track", "title": "Dust"},
+                {"position": "2", "type_": "track", "title": "Rain"}
+            ]}"#,
+    );
+    let folder = tempfile::tempdir().unwrap();
+    // Untitled files that know only their track number, as many rips do.
+    let files: Vec<PathBuf> = ["01 one.wav", "02 two.wav"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, test_servers::wav(1.0)).unwrap();
+            tagging::write_fields(
+                &path,
+                &[(lofty::tag::ItemKey::TrackNumber, (index + 1).to_string())],
+            )
+            .unwrap();
+            path
+        })
+        .collect();
+    let mut test = TestPlayer::new();
+    let ctx = test.harness.ctx.clone();
+    test.player().import(files.clone(), &ctx);
+    test.wait_for("the import", |player| {
+        player.tag_keys.poll();
+        player.imports.is_empty() && player.tag_keys.loaded()
+    });
+    test.player().tag_keys.discogs = "test-token".into();
+    test.harness.get_by_label_contains("01 one").click();
+    test.settle();
+    test.harness
+        .get_by_label_contains("02 two")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    test.settle();
+    test.harness
+        .get_by_label_contains("02 two")
+        .click_secondary();
+    test.settle();
+    test.harness
+        .get_by_label_contains("Look up tags online…")
+        .click();
+    test.settle();
+    test.click("Discogs");
+    test.wait_for("the Discogs search", |player| {
+        player
+            .musicbrainz
+            .as_ref()
+            .is_some_and(|dialog| dialog.test_hits() == Some(1))
+    });
+    test.harness.get_by_label_contains("Shelf Life").click();
+    test.settle();
+    test.wait_for("the Discogs release", |player| {
+        player
+            .musicbrainz
+            .as_ref()
+            .is_some_and(|dialog| dialog.test_release_loaded())
+    });
+    test.click("Write tags to 2 files");
+    test.wait_for("the tags to be written", |player| {
+        player.musicbrainz.is_none() && player.tag_job.is_none()
+    });
+    let first = library::TrackInfo::read(&files[0]);
+    let second = library::TrackInfo::read(&files[1]);
+    assert_eq!(first.title, "Dust");
+    assert_eq!(second.title, "Rain");
+    assert_eq!(first.album, "Shelf Life");
+    assert_eq!(first.artist, "Pretend Band");
+}
+
+#[test]
+fn transport_buttons_and_search_work_on_a_playlist() {
+    let _audio = audio_lock();
+    let folder = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = ["alpha.wav", "beta.wav", "gamma.wav"]
+        .iter()
+        .map(|name| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, test_servers::wav(3.0)).unwrap();
+            path
+        })
+        .collect();
+    let mut test = TestPlayer::new();
+    let ctx = test.harness.ctx.clone();
+    test.player().import(files, &ctx);
+    test.wait_for("the import", |player| player.imports.is_empty());
+    let playing_name = |player: &mut Player| {
+        player.playing.as_ref().and_then(|playing| {
+            player
+                .library
+                .track_path(playing.id)
+                .and_then(|path| path.file_stem())
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+    };
+
+    test.click("Play (Space)");
+    test.wait_for("the first track", |player| {
+        playing_name(player).as_deref() == Some("alpha")
+    });
+    wait_for_words(&mut test, 1_000);
+
+    test.click("Pause (Space)");
+    assert!(test.player().playing.as_ref().unwrap().sink.is_paused());
+    test.click("Play (Space)");
+    assert!(!test.player().playing.as_ref().unwrap().sink.is_paused());
+
+    test.click("Next track (N)");
+    test.wait_for("the second track", |player| {
+        playing_name(player).as_deref() == Some("beta")
+    });
+
+    test.click("Stop (S)");
+    test.wait_for("playback to stop", |player| player.playing.is_none());
+
+    // Ctrl+K jumps to the search box; typing narrows the playlist.
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    test.settle();
+    test.harness.event(egui::Event::Text("gamma".into()));
+    test.settle();
+    assert_eq!(test.player().track_search, "gamma");
+    // The search runs shortly after the last key press.
+    test.wait_for("the search", |player| {
+        player
+            .search_results
+            .as_ref()
+            .is_some_and(|results| results.count == 1)
+    });
+    assert!(
+        test.harness.query_by_label("gamma").is_some(),
+        "the match stays"
+    );
+    assert!(
+        test.harness.query_by_label("alpha").is_none(),
+        "others are hidden"
+    );
+}

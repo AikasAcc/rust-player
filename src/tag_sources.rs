@@ -21,6 +21,12 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// True once the stored keys have been read.
+    #[cfg(test)]
+    pub fn loaded(&self) -> bool {
+        self.loading.is_none()
+    }
+
     pub fn load(ctx: &egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();

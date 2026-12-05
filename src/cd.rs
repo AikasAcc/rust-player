@@ -376,6 +376,14 @@ pub fn verify(pressings: &[Vec<(u32, u32)>], index: usize, crc: &ArCrc) -> Verdi
 
 /// Fetches the AccurateRip results for the disc; `None` when it is unknown.
 pub fn accuraterip(toc: &Toc) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(test)]
+    return Ok(crate::test_servers::web(&toc.accuraterip_url()).ok());
+    #[cfg(not(test))]
+    accuraterip_online(toc)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn accuraterip_online(toc: &Toc) -> Result<Option<Vec<u8>>, String> {
     let agent = crate::artwork::https_agent_with_timeout(std::time::Duration::from_secs(15));
     match agent
         .get(&toc.accuraterip_url())
@@ -488,6 +496,7 @@ fn base64(data: &[u8]) -> String {
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 mod drive {
     use super::{SECTOR_BYTES, Sectors, Toc, parse_toc};
     use windows::{
@@ -610,8 +619,68 @@ mod drive {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub use drive::{Drive, drives};
+#[cfg(test)]
+pub use test_drive::{Drive, drives};
+
+/// A pretend drive for tests: drive T: holds the disc a test put in, and
+/// every sample is a known function of its position. Test builds never open
+/// a real drive.
+#[cfg(test)]
+pub mod test_drive {
+    use super::{SECTOR_BYTES, Sectors, Toc};
+    use std::sync::Mutex;
+
+    pub static DISC: Mutex<Option<Toc>> = Mutex::new(None);
+
+    /// The left and right sample at stereo frame `frame` of the disc.
+    pub fn sample(frame: u64) -> (i16, i16) {
+        let left = ((frame * 7) % 20_000) as i16 - 10_000;
+        (left, left / 2)
+    }
+
+    pub fn drives() -> Vec<char> {
+        if DISC.lock().unwrap().is_some() {
+            vec!['T']
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub struct Drive(pub Toc);
+
+    impl Drive {
+        pub fn open(letter: char) -> Result<Self, String> {
+            match (letter, DISC.lock().unwrap().clone()) {
+                ('T', Some(toc)) => Ok(Self(toc)),
+                _ => Err(format!("Cannot open drive {letter}: no disc")),
+            }
+        }
+
+        pub fn toc(&self) -> Result<Toc, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    impl Sectors for Drive {
+        fn read(&mut self, lba: u32, count: u32, out: &mut [u8]) -> Result<(), String> {
+            let frames_per_sector = (SECTOR_BYTES / 4) as u64;
+            let first = u64::from(lba) * frames_per_sector;
+            for (index, frame) in out[..count as usize * SECTOR_BYTES]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let (left, right) = sample(first + index as u64);
+                frame[..2].copy_from_slice(&left.to_le_bytes());
+                frame[2..].copy_from_slice(&right.to_le_bytes());
+            }
+            Ok(())
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

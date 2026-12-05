@@ -171,6 +171,19 @@ pub fn lookup(key: &str, print: &Print) -> Result<Found, String> {
     if key.is_empty() {
         return Err("AcoustID needs your API key. Add it under Settings → Integrations.".into());
     }
+    #[cfg(test)]
+    {
+        let _ = print;
+        crate::test_servers::web(API).and_then(|bytes| {
+            read(serde_json::from_slice(&bytes).map_err(|error| format!("AcoustID: {error}"))?)
+        })
+    }
+    #[cfg(not(test))]
+    lookup_online(key, print)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn lookup_online(key: &str, print: &Print) -> Result<Found, String> {
     throttle();
     let agent = crate::artwork::https_agent_with_timeout(Duration::from_secs(20));
     let duration = (print.duration.round() as u64).to_string();

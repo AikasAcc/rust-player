@@ -12,12 +12,31 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
+static SANDBOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keeps this process away from Credential Manager (reads find nothing and
+/// writes fail) and from the internet (see `artwork::https_agent`). The
+/// headless UI tests turn this on before starting a player.
+#[cfg(test)]
+pub fn sandbox() {
+    SANDBOX.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn sandboxed() -> bool {
+    SANDBOX.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const SANDBOX_ERROR: &str = "Credential Manager is off in this test run.";
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
 /// The stored text, or `None` when nothing is stored under `target`.
 pub fn read(target: &str) -> Result<Option<String>, String> {
+    if sandboxed() {
+        return Ok(None);
+    }
     let name = wide(target);
     let mut credential = std::ptr::null_mut();
     // Credential Manager owns the credential and its blob until CredFree.
@@ -41,6 +60,9 @@ pub fn read(target: &str) -> Result<Option<String>, String> {
 }
 
 pub fn write(target: &str, value: &str) -> Result<(), String> {
+    if sandboxed() {
+        return Err(SANDBOX_ERROR.into());
+    }
     let mut name = wide(target);
     let mut blob = value.as_bytes().to_vec();
     let credential = CREDENTIALW {
@@ -57,6 +79,9 @@ pub fn write(target: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn delete(target: &str) -> Result<(), String> {
+    if sandboxed() {
+        return Err(SANDBOX_ERROR.into());
+    }
     let name = wide(target);
     match unsafe { CredDeleteW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, 0) } {
         Ok(()) => Ok(()),

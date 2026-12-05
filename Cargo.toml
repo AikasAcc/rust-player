@@ -49,6 +49,10 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27.0", default-features = false }
 
 [dev-dependencies]
+# Headless UI tests. kittest turns on egui's AccessKit support, and
+# egui-winit must then be built with it too; release builds are unchanged.
+egui_kittest = { version = "0.33", default-features = false }
+egui-winit = { version = "0.33", default-features = false, features = ["accesskit"] }
 # The archive tests build a 7z file.
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "util"] }
 

@@ -50,6 +50,8 @@ mod stream;
 mod tag_sources;
 mod tagging;
 mod taskbar;
+#[cfg(test)]
+mod test_servers;
 mod theme;
 mod thumbnails;
 mod title_format;
@@ -57,6 +59,8 @@ mod title_format;
 mod track_id_tests;
 mod track_open;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod update;
 mod upnp;
 mod visualize;
@@ -949,9 +953,15 @@ fn invalidate_favorites_cache(
 impl Player {
     fn new(ctx: &egui::Context) -> Self {
         let data = paths::data_dir();
-        let library_path = data.folder.join("library.json");
+        Self::open(ctx, &data.folder, data.problem.clone())
+    }
+
+    /// Starts a player on the data in `folder`. The headless UI tests use a
+    /// temporary folder here, so they never touch the listener's library.
+    fn open(ctx: &egui::Context, folder: &std::path::Path, problem: Option<String>) -> Self {
+        let library_path = folder.join("library.json");
         let (library, library_needs_backup, mut status) = match Library::load(&library_path) {
-            Ok(library) => (library, false, data.problem.clone().unwrap_or_default()),
+            Ok(library) => (library, false, problem.unwrap_or_default()),
             Err(error) => (
                 Library::default(),
                 true,
@@ -998,7 +1008,7 @@ impl Player {
         let setup = audio_setup::Setup::new(!library_path.exists() && !library.audio_setup_done);
         let waveform_folder = library_path.with_file_name("waveforms");
         let mut updater = update::State::default();
-        if library.check_for_updates {
+        if library.check_for_updates && !credentials::sandboxed() {
             updater.check(ctx, env!("CARGO_PKG_VERSION"));
         }
         let mut backup = save_worker::BackupTracker::default();
@@ -3079,6 +3089,17 @@ impl Player {
 
 impl eframe::App for Player {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.exit();
+    }
+}
+
+impl Player {
+    /// One frame of the whole window; the headless UI tests call it directly.
+    fn frame(&mut self, ctx: &egui::Context) {
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
         self.setup.update(ctx);
         self.lastfm.poll(ctx);
@@ -3231,7 +3252,7 @@ impl eframe::App for Player {
         }
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn exit(&mut self) {
         self.observe_lastfm();
         if self.volume_changed {
             self.save();
@@ -3526,6 +3547,24 @@ fn playlist_columns(
         Sense::click()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    if !flags.header {
+        // The row is painted, not built from widgets; name it for screen
+        // readers (and the headless UI tests) after its number and title.
+        let name = [text[1], text[2]]
+            .iter()
+            .filter(|part| !part.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                flags.selected,
+                &name,
+            )
+        });
+    }
     let painter = ui.painter();
     if flags.active || flags.selected || response.hovered() && !flags.header {
         let fill = if flags.selected && !flags.active {

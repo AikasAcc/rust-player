@@ -42,6 +42,23 @@ fn get_json<T: serde::de::DeserializeOwned>(
             "Discogs needs your personal token. Add it under Settings → Integrations.".into(),
         );
     }
+    #[cfg(test)]
+    {
+        let _ = query;
+        crate::test_servers::web(url).and_then(|bytes| {
+            serde_json::from_slice(&bytes).map_err(|error| format!("Discogs: {error}"))
+        })
+    }
+    #[cfg(not(test))]
+    get_json_online(url, query, token)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn get_json_online<T: serde::de::DeserializeOwned>(
+    url: &str,
+    query: &[(&str, &str)],
+    token: &str,
+) -> Result<T, String> {
     let agent = crate::artwork::https_agent_with_timeout(Duration::from_secs(15));
     let mut attempt = 0;
     loop {

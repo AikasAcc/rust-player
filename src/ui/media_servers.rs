@@ -19,6 +19,12 @@ pub(crate) struct MediaServers {
 }
 
 impl MediaServers {
+    /// True when the open folder has been listed (or failed to list).
+    #[cfg(test)]
+    pub fn listing_ready(&self) -> bool {
+        self.browse_rx.is_none() && self.entries.is_some()
+    }
+
     fn search(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
