@@ -26,6 +26,7 @@ mod fonts;
 mod gain;
 mod gapless_ui;
 mod hotkeys;
+mod http_file;
 mod lastfm;
 mod layout;
 mod library;
@@ -57,6 +58,7 @@ mod track_id_tests;
 mod track_open;
 mod ui;
 mod update;
+mod upnp;
 mod visualize;
 mod window_chrome;
 
@@ -212,6 +214,7 @@ enum HeaderAction {
     Redo,
     Lyrics,
     RipCd,
+    MediaServers,
 }
 
 #[cfg(test)]
@@ -908,6 +911,7 @@ struct Player {
     abx: Option<ui::abx::Abx>,
     musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
     rip: Option<ui::rip_dialog::RipDialog>,
+    media_servers: Option<ui::media_servers::MediaServers>,
     /// Discogs token and AcoustID key.
     tag_keys: tag_sources::Keys,
     spectrum: visualize::Spectrum,
@@ -1111,6 +1115,7 @@ impl Player {
             abx: None,
             musicbrainz: None,
             rip: None,
+            media_servers: None,
             tag_keys: tag_sources::Keys::load(ctx),
             spectrum: Default::default(),
             spectrum_at: None,
@@ -3205,6 +3210,7 @@ impl eframe::App for Player {
         self.abx_dialog(ctx);
         self.musicbrainz_dialog(ctx);
         self.rip_dialog(ctx);
+        self.media_servers_window(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);
         }

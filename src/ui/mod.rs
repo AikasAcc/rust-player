@@ -6,6 +6,7 @@ mod dock_view;
 mod header;
 mod inspector;
 mod lyrics_view;
+pub(crate) mod media_servers;
 mod mini_player;
 mod playlist;
 pub(crate) mod rename_dialog;

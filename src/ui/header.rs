@@ -373,6 +373,7 @@ impl Player {
             ("Redo playlist edit", Redo),
             ("Undo last rename", UndoRename),
             ("Large lyrics view", Lyrics),
+            ("Media servers…", MediaServers),
             ("Rip audio CD…", RipCd),
             ("Theme editor", Theme),
             ("Plugins", Plugins),
@@ -439,6 +440,7 @@ impl Player {
             Some(UndoRename) => self.undo_last_rename(ui.ctx()),
             Some(Lyrics) => self.lyrics_expanded = true,
             Some(RipCd) => self.open_rip_dialog(ui.ctx()),
+            Some(MediaServers) => self.open_media_servers(ui.ctx()),
             None => {}
         }
     }

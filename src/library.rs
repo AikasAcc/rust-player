@@ -1295,6 +1295,14 @@ impl Media {
 
     /// A radio station: its name, and the current song once the station sends one.
     pub fn stream(path: &Path) -> Self {
+        if let Some(track) = crate::stream::media(path) {
+            return Self {
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                ..Self::default()
+            };
+        }
         let station = crate::stream::label(path);
         let (artist, title) = crate::stream::now_playing(path)
             .map(|text| crate::stream::split_title(&text))

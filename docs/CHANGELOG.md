@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Media servers (UPnP/DLNA)**
+
+- **Added:** **Tools → Media servers…** finds UPnP/DLNA media servers on your local network (a NAS, MinimServer, Plex, Jellyfin, Windows Media Player sharing and others), lets you open their folders and plays or adds their tracks.
+- **Added:** Tracks from a media server keep their title, artist, album, number and length in the playlist, and you can seek in them.
+- **Changed:** Nothing by default: the network is only searched while the window is open. Rust Player stays a controller; it opens no port and does not share your music.
+- **Still not included:** Acting as a renderer or as a server for other devices, cover art from the server, and converting or analysing tracks from a server.
+
 **CD ripping**
 
 - **Added:** **Tools → Rip audio CD…** reads an audio CD and saves the tracks with any converter format (FLAC, MP3, Opus, AAC or WAV), named and tagged by your file name pattern.

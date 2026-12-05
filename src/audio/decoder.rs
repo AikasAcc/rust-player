@@ -413,6 +413,9 @@ impl Source {
     }
 
     pub fn open_with_options(path: &Path, options: OutputOptions) -> Result<Self, String> {
+        if crate::stream::is_media(path) {
+            return Self::open_media(path);
+        }
         if crate::stream::is_stream(path) {
             return Self::open_stream(path);
         }
@@ -471,6 +474,26 @@ impl Source {
     }
 
     /// An internet radio stream. It has no duration and cannot seek.
+    /// A track on a media server: a file read over HTTP, with seeking.
+    fn open_media(path: &Path) -> Result<Self, String> {
+        let url = crate::stream::url(path);
+        let file = crate::http_file::HttpFile::open(url)?;
+        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        if let Some(extension) = url
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.split('?').next())
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension)
+        {
+            hint.with_extension(extension);
+        }
+        let reader = probe(stream, &hint)?;
+        let (source, info, duration) = symphonia_source(reader, false, None)?;
+        Self::finish(Inner::Symphonia(source), info, duration, None)
+    }
+
     fn open_stream(path: &Path) -> Result<Self, String> {
         let (source, info) = StreamSource::connect(path)?;
         Ok(Self {

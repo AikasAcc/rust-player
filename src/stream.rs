@@ -55,11 +55,68 @@ pub fn url(path: &Path) -> &str {
     text.split_once('#').map_or(text, |(url, _)| url)
 }
 
-/// The station name stored with the entry, if any.
+/// The station name stored with the entry, if any; the title for a track
+/// from a media server.
 pub fn name(path: &Path) -> Option<&str> {
     let text = path.as_os_str().to_str()?;
     let (_, name) = text.split_once('#')?;
+    let name = match name.strip_prefix(MEDIA) {
+        Some(fields) => fields.split('|').next().unwrap_or_default(),
+        None => name,
+    };
     Some(name.trim()).filter(|name| !name.is_empty())
+}
+
+/// Marks a track from a media server: a file with an end, not radio.
+const MEDIA: &str = "upnp|";
+
+/// What a media server says about one of its tracks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaTrack {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: Option<Duration>,
+    pub number: Option<u32>,
+}
+
+/// A playlist entry for a media server track: its address, then the tags
+/// after `#upnp|`, so the playlist shows them without asking the server.
+pub fn media_entry(url: &str, track: &MediaTrack) -> PathBuf {
+    let clean = |text: &str| text.trim().replace(['|', '\r', '\n'], " ");
+    let url = url.trim();
+    let url = url.split_once('#').map_or(url, |(url, _)| url);
+    PathBuf::from(format!(
+        "{url}#{MEDIA}{}|{}|{}|{}|{}",
+        clean(&track.title),
+        clean(&track.artist),
+        clean(&track.album),
+        track
+            .duration
+            .map_or_else(String::new, |duration| duration.as_millis().to_string()),
+        track
+            .number
+            .map_or_else(String::new, |number| number.to_string()),
+    ))
+}
+
+/// The tags of a media server track; `None` for radio.
+pub fn media(path: &Path) -> Option<MediaTrack> {
+    let text = path.as_os_str().to_str()?;
+    let (_, fragment) = text.split_once('#')?;
+    let mut fields = fragment.strip_prefix(MEDIA)?.split('|');
+    let mut next = || fields.next().unwrap_or_default().trim().to_owned();
+    Some(MediaTrack {
+        title: next(),
+        artist: next(),
+        album: next(),
+        duration: next().parse().ok().map(Duration::from_millis),
+        number: next().parse().ok(),
+    })
+}
+
+pub fn is_media(path: &Path) -> bool {
+    media(path).is_some()
 }
 
 /// A playlist entry for `url`, with `name` as its station name.
@@ -99,6 +156,16 @@ pub fn label(path: &Path) -> String {
 
 /// Track metadata for a stream entry. No disk or network access.
 pub fn info(path: &Path) -> crate::library::TrackInfo {
+    if let Some(track) = media(path) {
+        return crate::library::TrackInfo {
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            number: track.number,
+            duration: track.duration,
+            ..Default::default()
+        };
+    }
     crate::library::TrackInfo {
         title: label(path),
         album: "Internet radio".into(),
@@ -502,6 +569,29 @@ impl symphonia::core::io::MediaSource for StreamReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_entries_carry_their_tags() {
+        let track = MediaTrack {
+            title: "A|B".into(),
+            artist: "Band".into(),
+            album: "Album".into(),
+            duration: Some(Duration::from_millis(61_500)),
+            number: Some(3),
+        };
+        let entry = media_entry("http://192.168.1.5:8200/MediaItems/7.flac", &track);
+        assert!(is_stream(&entry));
+        assert_eq!(url(&entry), "http://192.168.1.5:8200/MediaItems/7.flac");
+        assert_eq!(name(&entry), Some("A B"));
+        let back = media(&entry).unwrap();
+        assert_eq!(back.artist, "Band");
+        assert_eq!(back.duration, Some(Duration::from_millis(61_500)));
+        assert_eq!(back.number, Some(3));
+        assert_eq!(info(&entry).album, "Album");
+        assert!(!is_media(Path::new(
+            "https://radio.example/live#Example FM"
+        )));
+    }
 
     #[test]
     fn entries_keep_the_station_name_out_of_the_address() {
