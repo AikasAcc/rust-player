@@ -13,6 +13,16 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Ratings and play statistics**
+
+- **Added:** Right-click tracks → **Rating** gives them one to five stars or clears the rating. It works for several selected tracks at once.
+- **Added:** Rust Player now notes the date each track is added to the library. Tracks added before this update have no date.
+- **Added:** New fields `%rating%` and `%added%` for columns and formats, next to `%play_count%`, `%first_played%` and `%last_played%`. New function `$repeat(text,n)`, and two column presets: **Rating** (stars) and **Added**.
+- **Added:** Search and smart playlists understand `rating` and `added`, for example `rating GREATER 3 SORT DESCENDING BY rating` or `added DURING LAST 2 WEEKS`. Smart playlists that use ratings update themselves when you rate a track.
+- **Added:** Ratings already stored in the files (POPM in MP3, RATING in FLAC and Ogg, from Windows Media Player, MusicBee or foobar2000) are read and shown until you rate the track yourself.
+- **Added:** **Settings → Playback → Also write ratings into the files' tags**, off by default. With it on, a rating is also written into the file on a worker thread.
+- **Changed:** Nothing else. Ratings and dates are saved in `listening.json` with the play counts and follow files you rename in Rust Player. **Most played songs** still lists only tracks that were played.
+
 **Queries and autoplaylists**
 
 - **Added:** Search and smart playlists understand foobar2000-style conditions, written in capital letters: `HAS`, `IS`, `GREATER`, `LESS`, `EQUAL`, `AFTER`, `BEFORE`, `SINCE`, `MISSING`, `PRESENT` and `DURING LAST 2 WEEKS`, combined with `AND`, `OR`, `NOT` and brackets. Example: `artist HAS beatles AND (date AFTER 1965 OR playcount GREATER 3)`.
@@ -20,7 +30,7 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 - **Added:** Fields include title, artist, album, album artist, genre, date, track and disc number, length (`length LESS 3:00`), path, file name, play count, first played and last played.
 - **Changed:** Smart playlists now update themselves in the background: when tracks are added or their tags change, after a counted play when the query uses play statistics, and every ten minutes for `DURING LAST` queries. The window no longer waits for this on large libraries.
 - **Changed:** Nothing else: the simple search (`beatles help`, `artist:beatles -live`) works exactly as before. Lower-case words such as "is" or "has" stay normal search words.
-- **Still not included:** Ratings and the date a track was added (planned next), tag fields Rust Player does not read yet (they count as missing), and title formatting inside queries.
+- **Still not included:** Tag fields Rust Player does not read yet (they count as missing), and title formatting inside queries.
 
 **Testing without a window**
 

@@ -120,8 +120,9 @@ as `$if2(%album artist%,%artist%)` or `$upper(%ext%)` transform the text. Each
 expression shows a live preview; **Format syntax** lists all fields and functions.
 Click a column header to sort by it (again to reverse) and drag the left edge of your
 own columns to resize them. The same page sets the group headers (for example by
-genre or folder) and an optional window title. Fields such as `%play_count%` and
-`%last_played%` come from your local listening history.
+genre or folder) and an optional window title. Fields such as `%play_count%`,
+`%last_played%`, `%added%` and `%rating%` come from your local listening history;
+the **Rating** column preset shows stars with `$repeat(★,%rating%)`.
 
 Hover the Rust Player icon on the Windows taskbar to use **Previous**, **Play/Pause**, **Next**, and **Shuffle** in the thumbnail preview.
 
@@ -132,6 +133,8 @@ Right-click a track to remove it from the playlist. In **Date added** order, the
 Moved files are marked as missing. Use **Find missing files…** above the track list and pick a folder to search; each missing track is matched by file name. When several files share that name, the old title, artist and album tags decide. If the tags still fit more than one file, a dialog shows the candidates with their tags and lets you choose one, skip the track, or skip all remaining ones. Nothing is guessed, and only playlist entries change; audio files stay where they are.
 
 Press the heart in the playback controls to add or remove the current track from **Favorites**. Every track row also has its own heart between the number and the title, so you can toggle favorites directly in any playlist. Use **Listening activity** to see your latest 1,000 play starts, most played songs, and most played artists. Play counts and history are stored locally. Pausing and resuming the same loaded track in the same session keeps its existing play count.
+
+Right-click tracks and choose **Rating** to give them one to five stars, or **No rating**. Ratings, play counts, first and last play and the date a track was added are kept in `listening.json` and follow renamed files. Ratings already in the files' tags (POPM, RATING) are shown until you rate a track yourself. **Settings → Playback → Also write ratings into the files' tags** (off by default) also writes your ratings into the files: POPM like Windows Media Player for MP3, a RATING field from 0 to 100 for FLAC and Ogg. Search and smart playlists understand `rating GREATER 3`, `rating MISSING` and `added DURING LAST 30 DAYS`.
 
 ## Lyrics search
 

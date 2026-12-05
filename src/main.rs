@@ -2135,6 +2135,13 @@ impl Player {
                     let first_new = playlist.tracks.len();
                     playlist.tracks.extend(tracks);
                     self.library.rebuild_locations();
+                    let new_tracks = &self.library.playlists[list].tracks[first_new..];
+                    if self
+                        .listening
+                        .mark_added(new_tracks.iter().map(PathBuf::as_path), listening::now())
+                    {
+                        self.save_listening();
+                    }
                     let first_id = if play {
                         self.library.playlists[list].ids.get(first_new).copied()
                     } else {

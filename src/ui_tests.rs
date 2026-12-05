@@ -736,3 +736,64 @@ fn query_language_filters_and_sorts_search_and_smart_playlists() {
         player.library.playlists[smart].tracks == [files[2].clone()]
     });
 }
+
+#[test]
+fn ratings_from_the_context_menu_reach_queries_and_optionally_the_tags() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = tagged_songs(
+        folder.path(),
+        &[
+            ("a.wav", "Yesterday", "The Beatles", "1965"),
+            ("b.wav", "Waterloo", "ABBA", "1974"),
+            ("c.wav", "Imagine", "John Lennon", "1971"),
+        ],
+    );
+    let mut test = TestPlayer::new();
+    let ctx = test.harness.ctx.clone();
+    test.player().import(files.clone(), &ctx);
+    test.wait_for("the import and its tags", |player| {
+        let list = player.library.selected;
+        player.imports.is_empty()
+            && player
+                .views
+                .get(&list)
+                .is_some_and(|view| view.tracks.len() == 3)
+    });
+    // The import notes the date added.
+    assert!(test.player().listening.stats(&files[0]).added > 0);
+
+    let rate = |test: &mut TestPlayer, title: &str, stars: &str| {
+        test.harness.get_by_label_contains(title).click();
+        test.settle();
+        test.harness.get_by_label_contains(title).click_secondary();
+        test.settle();
+        // A submenu button's name ends with its arrow.
+        test.harness.get_by_label_contains("Rating").click();
+        test.settle();
+        test.click(stars);
+    };
+    rate(&mut test, "Yesterday", "★★★★☆");
+    assert_eq!(test.player().listening.stats(&files[0]).rating, Some(4));
+    // Ratings stay out of the files unless that is switched on.
+    assert_eq!(library::TrackInfo::read(&files[0]).rating, None);
+
+    test.player().library.rating_tags = true;
+    rate(&mut test, "Imagine", "★★☆☆☆");
+    test.wait_for("the rating in the tag", |player| player.tag_job.is_none());
+    assert_eq!(test.player().listening.stats(&files[2]).rating, Some(2));
+    assert_eq!(library::TrackInfo::read(&files[2]).rating, Some(2));
+
+    // Only the four-star track has more than three stars.
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    test.settle();
+    test.harness
+        .event(egui::Event::Text("rating GREATER 3".into()));
+    test.settle();
+    test.wait_for("the rating search", |player| {
+        player
+            .search_results
+            .as_ref()
+            .is_some_and(|results| results.count == 1)
+    });
+}

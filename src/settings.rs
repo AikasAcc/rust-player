@@ -514,13 +514,13 @@ impl Player {
                  $ifequal(a,b,then,else)  $ifgreater(a,b,then,else)\n\
                  $upper(x)  $lower(x)  $caps(x)  $trim(x)  $len(x)\n\
                  $left(x,n)  $right(x,n)  $num(x,n)  $pad(x,n)  $pad_right(x,n)\n\
-                 $replace(x,from,to,…)  $add  $sub  $mul  $div  $mod",
+                 $replace(x,from,to,…)  $repeat(x,n)  $add  $sub  $mul  $div  $mod",
             );
             ui.weak(
                 "Fields: title, artist, album artist, album, genre, date, tracknumber, \
                  discnumber, length, length_seconds, filename, filename_ext, ext, \
-                 directory, path, play_count, first_played, last_played (UTC dates), \
-                 favorite",
+                 directory, path, play_count, first_played, last_played, added (UTC dates), \
+                 rating, favorite",
             );
         });
         if regroup {
@@ -651,6 +651,18 @@ impl crate::Player {
             crate::archive::set_enabled(self.library.archives);
             changed = true;
         }
+        changed |= ui
+            .checkbox(
+                &mut self.library.rating_tags,
+                "Also write ratings into the files' tags",
+            )
+            .on_hover_text(
+                "Ratings are always kept in Rust Player. With this on they are also \
+                 written into the file: POPM like Windows Media Player for MP3, a RATING \
+                 field from 0 to 100 for FLAC and Ogg. Ratings already in tags are read \
+                 either way.",
+            )
+            .changed();
         changed
     }
 }

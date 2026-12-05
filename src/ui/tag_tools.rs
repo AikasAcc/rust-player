@@ -581,6 +581,71 @@ impl Player {
         );
     }
 
+    /// Rates the selected tracks with 1 to 5 stars; 0 clears the rating. The
+    /// rating is kept with the listening statistics and, when chosen in
+    /// Settings, also written into the files' tags on a worker thread.
+    pub(crate) fn rate_tracks(
+        &mut self,
+        list: usize,
+        indices: &[usize],
+        stars: u8,
+        ctx: &egui::Context,
+    ) {
+        let paths: Vec<PathBuf> = self
+            .selected_tracks(list, indices)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        for path in &paths {
+            self.listening.set_rating(path, stars);
+        }
+        self.save_listening();
+        if self.smart_queries().any(|query| query.uses_stats()) {
+            self.smart_refresh.again = true;
+        }
+        self.invalidate_search();
+        if self
+            .library
+            .playlists
+            .iter()
+            .any(|playlist| playlist.sort == Sort::Format)
+        {
+            self.rebuild_views();
+        }
+        let tracks = if paths.len() == 1 {
+            "1 track".to_owned()
+        } else {
+            format!("{} tracks", paths.len())
+        };
+        let notice = match stars {
+            0 => format!("Cleared the rating of {tracks}"),
+            1 => format!("Rated {tracks} with 1 star"),
+            _ => format!("Rated {tracks} with {stars} stars"),
+        };
+        if !self.library.rating_tags {
+            self.show_notice(notice);
+            return;
+        }
+        let files: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| !crate::stream::is_stream(path))
+            .collect();
+        if self.tag_job.is_some() {
+            self.status =
+                format!("{notice}. Tags are being written, so the files keep their old rating.");
+            return;
+        }
+        self.start_file_job(
+            files,
+            "Wrote the rating into",
+            move |path| tagging::write_rating(path, stars),
+            ctx,
+        );
+    }
+
     pub(crate) fn extract_covers(&mut self, list: usize, indices: &[usize], ctx: &egui::Context) {
         // One cover per folder is enough.
         let mut folders = HashSet::new();

@@ -86,7 +86,7 @@ impl Player {
                                  FIELD or SORT DESCENDING BY FIELD.\n\
                                  Fields: title, artist, album, album artist, genre, date, \
                                  tracknumber, disc, length,\npath, filename, playcount, \
-                                 first_played, last_played.\n\
+                                 first_played, last_played, added, rating.\n\
                                  The playlist updates itself when the library changes.",
                             );
                             ui.horizontal(|ui| {

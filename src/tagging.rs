@@ -49,6 +49,57 @@ pub fn set_value(tag: &mut Tag, key: ItemKey, value: &str) {
     }
 }
 
+/// Stars 1 to 5 from a POPM frame or a RATING field. Plain numbers 1 to 5
+/// are stars (foobar2000), larger ones are on a 0 to 100 scale (MusicBee).
+pub fn rating(tag: &Tag) -> Option<u8> {
+    tag.get_strings(ItemKey::Popularimeter).find_map(|value| {
+        // Lofty hands POPM frames over as `email|stars|play count`.
+        let stars = match value.split('|').nth(1) {
+            Some(stars) => stars.trim().parse::<u8>().ok()?,
+            None => match value.trim().parse::<f32>().ok()? {
+                raw if raw <= 0.0 => return None,
+                raw if raw <= 5.0 => raw.round() as u8,
+                raw => (raw.min(100.0) / 20.0).ceil() as u8,
+            },
+        };
+        (1..=5).contains(&stars).then_some(stars)
+    })
+}
+
+/// Writes 1 to 5 stars into the file's tag, or removes the rating for 0:
+/// POPM like Windows Media Player in ID3v2 (MP3, WAV, AIFF), RATING on a 0
+/// to 100 scale in Vorbis comments (FLAC, Ogg, Opus) and the like elsewhere.
+pub fn write_rating(path: &Path, stars: u8) -> Result<(), String> {
+    use lofty::tag::{
+        TagType,
+        items::popularimeter::{Popularimeter, StarRating},
+    };
+    let mut file = open_for_writing(path)?;
+    let tag = file
+        .primary_tag_mut()
+        .ok_or_else(|| "The file has no writable tag".to_string())?;
+    tag.remove_key(ItemKey::Popularimeter);
+    let star = match stars {
+        1 => Some(StarRating::One),
+        2 => Some(StarRating::Two),
+        3 => Some(StarRating::Three),
+        4 => Some(StarRating::Four),
+        5 => Some(StarRating::Five),
+        _ => None,
+    };
+    if let Some(star) = star {
+        let value = if tag.tag_type() == TagType::Id3v2 {
+            Popularimeter::windows_media_player(star, 0).to_string()
+        } else {
+            // Written as is: RATING=80 for four stars (MusicBee's scale).
+            (star as u8 * 20).to_string()
+        };
+        tag.insert_text(ItemKey::Popularimeter, value);
+    }
+    file.save_to_path(path, WriteOptions::default())
+        .map_err(|error| error.to_string())
+}
+
 fn open_for_writing(path: &Path) -> Result<lofty::file::TaggedFile, String> {
     if crate::archive::is_member(path) {
         return Err("Files inside an archive are read-only".into());
@@ -242,6 +293,50 @@ pub fn write(path: &Path, edit: Edit<'_>) -> Result<(), String> {
 mod tests {
     use super::*;
     use lofty::tag::Accessor;
+
+    #[test]
+    fn ratings_are_read_from_popm_and_both_rating_scales() {
+        use lofty::tag::TagType;
+        let read = |value: &str| {
+            let mut tag = Tag::new(TagType::VorbisComments);
+            tag.insert_text(ItemKey::Popularimeter, value.into());
+            rating(&tag)
+        };
+        assert_eq!(read("4"), Some(4));
+        assert_eq!(read("80"), Some(4));
+        assert_eq!(read("100"), Some(5));
+        assert_eq!(read("Windows Media Player 9 Series|3|7"), Some(3));
+        assert_eq!(read("0"), None);
+        assert_eq!(read("lots"), None);
+    }
+
+    #[test]
+    fn ratings_are_written_into_and_removed_from_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.wav");
+        crate::audio::setup::tone(&path, 48_000).unwrap();
+        write_rating(&path, 4).unwrap();
+        assert_eq!(crate::library::TrackInfo::read(&path).rating, Some(4));
+        write_rating(&path, 1).unwrap();
+        assert_eq!(crate::library::TrackInfo::read(&path).rating, Some(1));
+        write_rating(&path, 0).unwrap();
+        assert_eq!(crate::library::TrackInfo::read(&path).rating, None);
+
+        // FLAC gets a RATING field on the 0 to 100 scale. An empty stream
+        // (only STREAMINFO) is enough for the tag.
+        let flac = directory.path().join("song.flac");
+        let info: u64 = (44_100 << 44) | (1 << 41) | (15 << 36);
+        let mut bytes = b"fLaC".to_vec();
+        bytes.extend_from_slice(&[0x80, 0, 0, 34]);
+        bytes.extend_from_slice(&[0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&info.to_be_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+        std::fs::write(&flac, bytes).unwrap();
+        write_rating(&flac, 4).unwrap();
+        let written = std::fs::read(&flac).unwrap();
+        assert!(written.windows(9).any(|part| part == b"RATING=80"));
+        assert_eq!(crate::library::TrackInfo::read(&flac).rating, Some(4));
+    }
 
     #[test]
     fn writes_and_removes_tags_without_moving_the_file() {

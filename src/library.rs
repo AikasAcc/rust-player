@@ -150,6 +150,8 @@ pub struct TrackInfo {
     pub disc: Option<u32>,
     pub number: Option<u32>,
     pub duration: Option<Duration>,
+    /// Stars 1 to 5 from the file's POPM or RATING tag.
+    pub rating: Option<u8>,
 }
 
 impl TrackInfo {
@@ -273,6 +275,7 @@ impl TrackInfo {
                 info.year = tag.date().map(|date| date.year).filter(|&year| year > 0);
                 info.disc = tag.disk().filter(|&disc| disc > 0);
                 info.number = tag.track().filter(|&number| number > 0);
+                info.rating = crate::tagging::rating(tag);
             }
         } else if crate::audio::ffmpeg::handles(path)
             && let Some(probe) = crate::audio::ffmpeg::metadata(path)
@@ -637,6 +640,10 @@ pub struct Library {
     /// Open ZIP and 7z archives and play the music inside. Off by default.
     #[serde(default)]
     pub archives: bool,
+    /// Also write ratings into the files' tags (POPM or RATING). Off by
+    /// default: ratings then stay in Rust Player's listening statistics.
+    #[serde(default)]
+    pub rating_tags: bool,
     /// Chromaprint's `fpcalc.exe` for AcoustID; found automatically when unset.
     #[serde(default)]
     pub fpcalc_path: Option<PathBuf>,
@@ -713,6 +720,7 @@ impl Default for Library {
             converter: Default::default(),
             ffmpeg_decoding: false,
             archives: false,
+            rating_tags: false,
             fpcalc_path: None,
             rip_offset: 0,
             spectrum: false,

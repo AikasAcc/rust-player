@@ -254,6 +254,11 @@ fn call(name: &str, arguments: &[Vec<Node>], fields: &dyn Fields) -> Value {
             };
             text_value(text, value.found)
         }
+        ("repeat", 2) => {
+            let value = arg(0);
+            let times = number(&arg(1).text).clamp(0, 100) as usize;
+            text_value(value.text.repeat(times), value.found)
+        }
         ("num", 2) => {
             let value = arg(0);
             let width = number(&arg(1).text).clamp(0, 32) as usize;
@@ -462,7 +467,7 @@ impl Fields for Track<'_> {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             "path" => self.path.display().to_string(),
-            "play_count" | "first_played" | "last_played" => {
+            "play_count" | "first_played" | "last_played" | "added" | "rating" => {
                 let song = self
                     .listening
                     .and_then(|listening| listening.song(self.path));
@@ -470,6 +475,12 @@ impl Fields for Track<'_> {
                     ("play_count", Some(song)) if song.plays > 0 => song.plays.to_string(),
                     ("first_played", Some(song)) if song.first > 0 => date_text(song.first),
                     ("last_played", Some(song)) if song.last > 0 => date_text(song.last),
+                    ("added", Some(song)) if song.added > 0 => date_text(song.added),
+                    ("rating", song) => crate::listening::effective_rating(
+                        song.and_then(|song| song.rating),
+                        info.and_then(|t| t.rating),
+                    )
+                    .map_or_else(String::new, |stars| stars.to_string()),
                     _ => String::new(),
                 }
             }
@@ -541,6 +552,8 @@ pub const PRESETS: &[(&str, &str, f32, bool)] = &[
     ("Folder", "%directory%", 160.0, false),
     ("Plays", "[%play_count%]", 50.0, true),
     ("Last played", "[%last_played%]", 90.0, false),
+    ("Rating", "$repeat(★,%rating%)", 70.0, false),
+    ("Added", "[%added%]", 90.0, false),
     ("Favorite", "$if(%favorite%,♥)", 30.0, false),
     ("DR", "[DR%dynamic range%]", 50.0, true),
     (
@@ -661,6 +674,28 @@ mod tests {
             Script::parse("[%artist% - ]%title%").unwrap().format(&bare),
             "01 La Femme"
         );
+    }
+
+    #[test]
+    fn rating_and_date_added_come_from_the_library_or_the_tag() {
+        let path = PathBuf::from("Music/a.flac");
+        let info = TrackInfo {
+            rating: Some(2),
+            ..TrackInfo::default()
+        };
+        let mut listening = crate::listening::Listening::default();
+        let format = |listening: &crate::listening::Listening, source: &str| {
+            let track = Track::new(Some(&info), &path).with_context(listening, false);
+            Script::parse(source).unwrap().format(&track)
+        };
+        // The tag's two stars count until a rating is given here.
+        assert_eq!(format(&listening, "%rating%|$repeat(*,%rating%)"), "2|**");
+        assert_eq!(format(&listening, "[%added%]"), "");
+        listening.set_rating(&path, 5);
+        listening.mark_added([path.as_path()], 951_782_400);
+        assert_eq!(format(&listening, "%rating%|%added%"), "5|2000-02-29");
+        listening.set_rating(&path, 0);
+        assert_eq!(format(&listening, "[%rating%]$repeat(*,%rating%)"), "");
     }
 
     #[test]

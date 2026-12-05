@@ -40,6 +40,18 @@ pub struct Song {
     /// Unix seconds of the first and latest play start; 0 when unknown.
     pub first: u64,
     pub last: u64,
+    /// Unix seconds when the track was added to the library; 0 when unknown
+    /// (tracks added before Rust Player recorded this).
+    pub added: u64,
+    /// Stars 1 to 5 given in Rust Player. `Some(0)` means the rating was
+    /// cleared here, so a rating in the file's tag no longer counts; `None`
+    /// leaves the tag's rating in charge.
+    pub rating: Option<u8>,
+}
+
+/// The rating that counts: the one given in Rust Player, else the file's tag.
+pub fn effective_rating(saved: Option<u8>, tag: Option<u8>) -> Option<u8> {
+    saved.or(tag).filter(|stars| (1..=5).contains(stars))
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -51,7 +63,12 @@ pub struct Artist {
 
 impl Listening {
     pub fn rankings(&self) -> Rankings {
-        let mut songs: Vec<_> = self.songs.iter().collect();
+        // Songs that were only added or rated have no plays to rank.
+        let mut songs: Vec<_> = self
+            .songs
+            .iter()
+            .filter(|(_, song)| song.plays > 0)
+            .collect();
         songs.sort_unstable_by(|(path_a, a), (path_b, b)| {
             b.plays
                 .cmp(&a.plays)
@@ -99,6 +116,7 @@ impl Listening {
                 .and_then(|saved| self.songs.get_mut(saved))
             {
                 existing.plays = existing.plays.saturating_add(song.plays);
+                existing.merge_times(&song);
                 if existing.title.trim().is_empty() {
                     existing.title = song.title;
                 }
@@ -126,6 +144,7 @@ impl Listening {
         }
         for song in self.songs.values_mut() {
             if song.last == 0
+                && song.plays > 0
                 && let Some(&(first, last)) =
                     times.get(&(song.title.as_str(), song.artist.as_str()))
             {
@@ -142,7 +161,30 @@ impl Listening {
                 plays: song.plays,
                 first: song.first,
                 last: song.last,
+                added: song.added,
+                rating: song.rating,
             })
+    }
+
+    /// Rates the track at `path` with 1 to 5 stars; 0 clears the rating.
+    pub fn set_rating(&mut self, path: &Path, stars: u8) {
+        let key = self.song_key(path);
+        self.songs.entry(key).or_default().rating = Some(stars.min(5));
+    }
+
+    /// Notes `time` as the date added for tracks that have none yet.
+    /// Returns true when any track was new.
+    pub fn mark_added<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>, time: u64) -> bool {
+        let mut changed = false;
+        for path in paths {
+            let key = self.song_key(path);
+            let song = self.songs.entry(key).or_default();
+            if song.added == 0 {
+                song.added = time;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Statistics of the song at `path`, whatever spelling was saved.
@@ -164,11 +206,7 @@ impl Listening {
         match self.songs.get_mut(&key) {
             Some(existing) => {
                 existing.plays += song.plays;
-                existing.first = match (existing.first, song.first) {
-                    (0, first) | (first, 0) => first,
-                    (a, b) => a.min(b),
-                };
-                existing.last = existing.last.max(song.last);
+                existing.merge_times(&song);
             }
             None => {
                 self.songs.insert(key, song);
@@ -224,6 +262,23 @@ impl Listening {
                     plays: 0,
                 });
             artist.plays += 1;
+        }
+    }
+}
+
+impl Song {
+    /// Keeps the earliest first play and date added, the latest last play,
+    /// and a rating if only `other` has one.
+    fn merge_times(&mut self, other: &Song) {
+        let earliest = |a: u64, b: u64| match (a, b) {
+            (0, time) | (time, 0) => time,
+            (a, b) => a.min(b),
+        };
+        self.first = earliest(self.first, other.first);
+        self.added = earliest(self.added, other.added);
+        self.last = self.last.max(other.last);
+        if self.rating.is_none() {
+            self.rating = other.rating;
         }
     }
 }
@@ -413,6 +468,36 @@ mod tests {
         let rankings = loaded.rankings();
         assert_eq!(rankings.songs.len(), 1001);
         assert_eq!(rankings.artists, ["artist"]);
+        Ok(())
+    }
+
+    #[test]
+    fn ratings_and_dates_added_are_kept_and_follow_renames() -> std::io::Result<()> {
+        let mut data = Listening::default();
+        let a = PathBuf::from("Music/a.flac");
+        assert!(data.mark_added([a.as_path()], 100));
+        assert!(!data.mark_added([Path::new("MUSIC/A.FLAC")], 200));
+        data.set_rating(&a, 4);
+        assert_eq!(data.stats(&a).added, 100);
+        assert_eq!(data.stats(&a).rating, Some(4));
+        // A song that was only added or rated is not among the most played.
+        assert!(data.rankings().songs.is_empty());
+        data.record(a.clone(), "A", "X");
+        assert_eq!(data.rankings().songs.len(), 1);
+
+        let b = PathBuf::from("Music/b.flac");
+        data.mark_added([b.as_path()], 50);
+        assert!(data.rename_song(&a, &b));
+        let stats = data.stats(&b);
+        assert_eq!((stats.plays, stats.added, stats.rating), (1, 50, Some(4)));
+
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("listening.json");
+        data.set_rating(&b, 0);
+        data.save(&path)?;
+        let loaded = Listening::load(&path)?;
+        assert_eq!(loaded.stats(&b).rating, Some(0));
+        assert_eq!(loaded.stats(&b).added, 50);
         Ok(())
     }
 }

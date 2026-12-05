@@ -37,6 +37,8 @@ enum Field {
     PlayCount,
     FirstPlayed,
     LastPlayed,
+    Added,
+    Rating,
     /// A field Rust Player does not know (yet); it is always missing.
     Unknown,
 }
@@ -66,26 +68,34 @@ impl Field {
             "playcount" | "plays" => Self::PlayCount,
             "firstplayed" => Self::FirstPlayed,
             "lastplayed" => Self::LastPlayed,
+            "added" | "dateadded" => Self::Added,
+            "rating" => Self::Rating,
             _ => Self::Unknown,
         }
     }
 
     fn uses_stats(self) -> bool {
-        matches!(self, Self::PlayCount | Self::FirstPlayed | Self::LastPlayed)
+        matches!(
+            self,
+            Self::PlayCount | Self::FirstPlayed | Self::LastPlayed | Self::Added | Self::Rating
+        )
     }
 
     fn is_time(self) -> bool {
-        matches!(self, Self::FirstPlayed | Self::LastPlayed)
+        matches!(self, Self::FirstPlayed | Self::LastPlayed | Self::Added)
     }
 }
 
-/// Play statistics of one track, from the listening history.
+/// Play statistics and rating of one track, from the listening history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub plays: u64,
     /// Unix seconds; 0 when unknown.
     pub first: u64,
     pub last: u64,
+    pub added: u64,
+    /// The rating given in Rust Player; see `listening::Song::rating`.
+    pub rating: Option<u8>,
 }
 
 /// One row as a query sees it.
@@ -146,6 +156,11 @@ impl Item<'_> {
             Field::PlayCount => Value::Number(self.stats.plays as f64),
             Field::FirstPlayed => number((self.stats.first > 0).then_some(self.stats.first as f64)),
             Field::LastPlayed => number((self.stats.last > 0).then_some(self.stats.last as f64)),
+            Field::Added => number((self.stats.added > 0).then_some(self.stats.added as f64)),
+            Field::Rating => number(
+                crate::listening::effective_rating(self.stats.rating, track.and_then(|t| t.rating))
+                    .map(f64::from),
+            ),
             Field::Unknown => Value::Missing,
         }
     }
@@ -1258,6 +1273,8 @@ mod tests {
             plays: 4,
             first: NOW - 40 * day,
             last: NOW - 3 * day,
+            added: NOW - 100 * day,
+            rating: Some(4),
         };
         let never = Stats::default();
         assert!(check("playcount GREATER 3", &help, recent));
@@ -1270,6 +1287,24 @@ mod tests {
         assert!(check("last_played AFTER 2025", &help, recent));
         assert!(check("last_played BEFORE 2027-01-01", &help, recent));
         assert!(!check("last_played SINCE 2027", &help, recent));
+        assert!(check("rating GREATER 3", &help, recent));
+        assert!(check("rating IS 4", &help, recent));
+        assert!(check("rating MISSING", &help, never));
+        assert!(check("added DURING LAST 4 MONTHS", &help, recent));
+        assert!(!check("%added% DURING LAST 2 MONTHS", &help, recent));
+        assert!(check("added MISSING", &help, never));
+        // A rating in the file's tag counts until one is given here, and a
+        // rating cleared here (0) hides the tag's.
+        let mut tagged = help.clone();
+        tagged.rating = Some(2);
+        assert!(check("rating EQUAL 2", &tagged, never));
+        assert!(check("rating EQUAL 4", &tagged, recent));
+        let cleared = Stats {
+            rating: Some(0),
+            ..Stats::default()
+        };
+        assert!(check("rating MISSING", &tagged, cleared));
+        assert!(Query::compile("rating GREATER 3").uses_stats());
         let query = Query::compile_at("last_played DURING LAST 2 WEEKS", NOW);
         assert!(query.uses_stats() && query.uses_time());
         assert!(!Query::compile("artist HAS x").uses_stats());

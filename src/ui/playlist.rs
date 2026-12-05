@@ -274,6 +274,7 @@ impl Player {
             .max(if show_art { 32.0 } else { 0.0 });
         let mut enqueue_many = None;
         let mut favorite_many = None;
+        let mut rate_many: Option<(Vec<usize>, u8)> = None;
         let mut tag_many = None;
         let mut rename_many = None;
         let mut convert_many = None;
@@ -560,6 +561,23 @@ impl Player {
                             favorite_many = Some(targets.clone());
                             ui.close();
                         }
+                        ui.menu_button(format!("Rating{suffix}"), |ui| {
+                            for stars in (1..=5u8).rev() {
+                                let label = format!(
+                                    "{}{}",
+                                    "★".repeat(usize::from(stars)),
+                                    "☆".repeat(usize::from(5 - stars))
+                                );
+                                if ui.button(label).clicked() {
+                                    rate_many = Some((targets.clone(), stars));
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("No rating").clicked() {
+                                rate_many = Some((targets.clone(), 0));
+                                ui.close();
+                            }
+                        });
                         if row_is_stream && ui.button("Copy stream address").clicked() {
                             ui.ctx().copy_text(crate::stream::url(path).to_owned());
                             ui.close();
@@ -729,6 +747,9 @@ impl Player {
             for id in ids {
                 self.toggle_favorite_id(id);
             }
+        }
+        if let Some((indices, stars)) = rate_many {
+            self.rate_tracks(list, &indices, stars, ui.ctx());
         }
         if let Some(paths) = tag_paths {
             self.open_tag_editor(paths);
