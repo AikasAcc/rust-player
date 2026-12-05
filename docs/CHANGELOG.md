@@ -13,6 +13,14 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Plugin API v2**
+
+- **Added:** Plugins can describe themselves in `plugin_info()` (API version 2) and get new hooks: a track change with all its tags, rating and play count, playback started/paused/stopped, their own entries in the track context menu under **Plugins**, and commands with a key inside the window.
+- **Added:** Menu entries and commands see the selected tracks and the open playlist. They may ask to write tags and to add tracks to or remove them from playlists.
+- **Added:** Such changes need your permission per plugin: **Plugins → Allow it to change tags and playlists**, off by default, shown only for plugins that ask for it. A plugin can only change tracks it was shown. Plugins still cannot open files, programs or the network.
+- **Added:** A second example, `examples/pick-tracks.rhai`, in the source code.
+- **Changed:** Nothing for existing plugins: `on_track(title, artist, album)` works as before. Scripts now have more room (200,000 steps per call, lists up to 5,000 tracks) so they can look at a whole playlist.
+
 **Ratings and play statistics**
 
 - **Added:** Right-click tracks → **Rating** gives them one to five stars or clears the rating. It works for several selected tracks at once.

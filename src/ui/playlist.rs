@@ -275,6 +275,12 @@ impl Player {
         let mut enqueue_many = None;
         let mut favorite_many = None;
         let mut rate_many: Option<(Vec<usize>, u8)> = None;
+        let mut plugin_menu: Option<(usize, String, Vec<usize>)> = None;
+        let plugin_entries: Vec<(usize, Vec<String>)> = self
+            .plugins
+            .menus()
+            .map(|(plugin, items)| (plugin, items.to_vec()))
+            .collect();
         let mut tag_many = None;
         let mut rename_many = None;
         let mut convert_many = None;
@@ -578,6 +584,19 @@ impl Player {
                                 ui.close();
                             }
                         });
+                        if !plugin_entries.is_empty() {
+                            ui.menu_button("Plugins", |ui| {
+                                for (plugin, items) in &plugin_entries {
+                                    for item in items {
+                                        if ui.button(item).clicked() {
+                                            plugin_menu =
+                                                Some((*plugin, item.clone(), targets.clone()));
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         if row_is_stream && ui.button("Copy stream address").clicked() {
                             ui.ctx().copy_text(crate::stream::url(path).to_owned());
                             ui.close();
@@ -747,6 +766,9 @@ impl Player {
             for id in ids {
                 self.toggle_favorite_id(id);
             }
+        }
+        if let Some((plugin, item, indices)) = plugin_menu {
+            self.run_plugin_menu(plugin, &item, list, &indices, ui.ctx());
         }
         if let Some((indices, stars)) = rate_many {
             self.rate_tracks(list, &indices, stars, ui.ctx());

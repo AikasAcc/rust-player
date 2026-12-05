@@ -9,6 +9,7 @@ mod lyrics_view;
 pub(crate) mod media_servers;
 mod mini_player;
 mod playlist;
+mod plugin_actions;
 pub(crate) mod rename_dialog;
 pub(crate) mod rip_dialog;
 mod sidebar;

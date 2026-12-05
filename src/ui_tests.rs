@@ -797,3 +797,87 @@ fn ratings_from_the_context_menu_reach_queries_and_optionally_the_tags() {
             .is_some_and(|results| results.count == 1)
     });
 }
+
+#[test]
+fn plugin_menu_entries_and_keys_change_tags_and_playlists_when_allowed() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = tagged_songs(
+        folder.path(),
+        &[
+            ("a.wav", "Yesterday", "The Beatles", "1965"),
+            ("b.wav", "Waterloo", "ABBA", "1974"),
+        ],
+    );
+    let script = folder.path().join("picker.rhai");
+    std::fs::write(
+        &script,
+        r#"
+        fn plugin_info() {
+            #{ api: 2, menu: ["Mark as picked"], permissions: ["changes"],
+               commands: [#{ name: "Count", key: "Ctrl+Alt+5" }] }
+        }
+        fn on_menu(item, tracks, playlist) {
+            let changes = [];
+            for track in tracks {
+                changes.push(set_tag(track.path, "genre", "Picked"));
+                changes.push(add_to_playlist("Picked", track.path));
+            }
+            #{ changes: changes }
+        }
+        fn on_command(name, tracks, playlist) {
+            name + ": " + playlist.count + " tracks, " + tracks.len() + " selected"
+        }
+        "#,
+    )
+    .unwrap();
+    let mut test = TestPlayer::with_library(|library| {
+        library.plugins.push(plugins::PluginConfig {
+            path: script.clone(),
+            enabled: true,
+            allow_changes: true,
+        });
+    });
+    let ctx = test.harness.ctx.clone();
+    test.player().import(files.clone(), &ctx);
+    test.wait_for("the import and its tags", |player| {
+        let list = player.library.selected;
+        player.imports.is_empty()
+            && player
+                .views
+                .get(&list)
+                .is_some_and(|view| view.tracks.len() == 2)
+    });
+
+    test.harness.get_by_label_contains("Waterloo").click();
+    test.settle();
+    test.harness
+        .get_by_label_contains("Waterloo")
+        .click_secondary();
+    test.settle();
+    test.harness.get_by_label_contains("Plugins").click();
+    test.settle();
+    test.click("Mark as picked");
+    test.wait_for("the plugin's changes", |player| {
+        player.tag_job.is_none()
+            && player.imports.is_empty()
+            && player
+                .library
+                .playlists
+                .iter()
+                .any(|list| list.name == "Picked" && list.tracks.len() == 1)
+    });
+    assert_eq!(library::TrackInfo::read(&files[1]).genre, "Picked");
+    assert_eq!(library::TrackInfo::read(&files[0]).genre, "");
+
+    // The command's key works inside the window, on the selected track.
+    // On Windows, Ctrl also sets egui's "command" modifier.
+    let ctrl_alt = egui::Modifiers {
+        alt: true,
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    test.harness.key_press_modifiers(ctrl_alt, egui::Key::Num5);
+    test.settle();
+    assert_eq!(test.player().status, "picker: Count: 2 tracks, 1 selected");
+}

@@ -975,6 +975,8 @@ struct Player {
 
     theme_draft: Option<ThemeDraft>,
     plugins: plugins::Host,
+    /// Playback state plugins were last told about.
+    plugin_playback: &'static str,
 
     taskbar: Option<taskbar::Taskbar>,
     window_chrome: Option<window_chrome::NativeChrome>,
@@ -1204,6 +1206,7 @@ impl Player {
 
             theme_draft: None,
             plugins,
+            plugin_playback: "stopped",
 
             taskbar: None,
             window_chrome: None,
@@ -2108,12 +2111,17 @@ impl Player {
     }
 
     fn import(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        self.import_into(self.library.selected, paths, ctx);
+    }
+
+    /// Reads `paths` on a worker thread and adds them to playlist `list`.
+    fn import_into(&mut self, list: usize, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if paths.is_empty() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        self.imports.push((self.library.selected, rx));
+        self.imports.push((list, rx));
         self.status = "Importing audio…".into();
         std::thread::spawn(move || {
             let _ = tx.send(library::collect(paths));
@@ -2934,9 +2942,7 @@ impl Player {
         playing.media = media;
         playing.cover = cover;
         playing.timed_lyrics = timed_lyrics;
-        if let Some(playing) = &self.playing {
-            self.plugins.track_changed(&playing.media);
-        }
+        self.notify_plugins_of_track();
         if let Ok(media_keys) = &mut self.media_keys {
             media_keys.track_changed();
         }
@@ -2976,7 +2982,7 @@ impl Player {
         playing.media.title = media.title;
         playing.media.artist = media.artist;
         playing.media.album = media.album;
-        self.plugins.track_changed(&playing.media);
+        self.notify_plugins_of_track();
         if let Ok(media_keys) = &mut self.media_keys {
             media_keys.track_changed();
         }
@@ -3359,6 +3365,8 @@ impl Player {
         self.sync_global_hotkeys(ctx);
         self.run_global_hotkeys(ctx);
         self.handle_shortcuts(ctx);
+        self.handle_plugin_keys(ctx);
+        self.poll_plugin_playback();
         let mut dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw

@@ -143,7 +143,7 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Player {
-    fn selected_tracks(&self, list: usize, indices: &[usize]) -> Tracks {
+    pub(crate) fn selected_tracks(&self, list: usize, indices: &[usize]) -> Tracks {
         let playlist = &self.library.playlists[list];
         let view = self.views.get(&list);
         let mut seen = HashSet::new();
@@ -524,7 +524,7 @@ impl Player {
 
     /// Runs `work` for every file on a worker thread and reports through the
     /// usual tag job status.
-    fn start_file_job(
+    pub(crate) fn start_file_job(
         &mut self,
         paths: Vec<PathBuf>,
         verb: &'static str,

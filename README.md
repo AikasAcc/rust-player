@@ -164,6 +164,15 @@ Open **Plugins**, choose **Add plugin…**, and select a local `.rhai` file. **O
 
 The v1 plugin hook is `fn on_track(title, artist, album)`. It receives three strings when a track is loaded and returns a short line of plain text. Rhai scripts run with execution and memory-related limits, without module imports or host functions for file and network access. Plugins use the selected file path and are disabled when first added.
 
+**Plugin API v2** adds more hooks; [pick-tracks.rhai](examples/pick-tracks.rhai) uses all of them. All are optional, and v1 plugins keep working unchanged:
+
+- `fn plugin_info()` returns `#{ api: 2, menu: [...], commands: [#{ name: "...", key: "Ctrl+Alt+5" }], permissions: ["changes"] }`. `api_version()` tells a script which API the player has (2).
+- `fn on_track_change(track)` and `fn on_playback(state)` (`"playing"`, `"paused"` or `"stopped"`) return a line for **Plugin details**. A track is a map with `path`, `title`, `artist`, `album`, `album_artist`, `genre`, `date`, `tracknumber`, `discnumber`, `length` (seconds), `rating` and `play_count`; missing texts are empty and missing numbers are `()`.
+- `fn on_menu(item, tracks, playlist)` runs when you choose the plugin's entry under **Plugins** in the track context menu. `fn on_command(name, tracks, playlist)` runs when you press the command's key inside the window. `tracks` are the selected tracks (or the playing one); `playlist` is `#{ name, count, tracks }` with up to 5,000 tracks.
+- Both may return a status line or `#{ status: "...", changes: [...] }`. Changes are built with `set_tag(path, field, value)` (title, artist, album, album artist, genre, date, tracknumber, discnumber, comment, composer), `add_to_playlist(name, path)` (a new playlist is created if needed) and `remove_from_playlist(name, path)`.
+
+Changes are applied only if the plugin asks for `permissions: ["changes"]` and you tick **Allow it to change tags and playlists** under its name in **Plugins**; this is off for every plugin. A plugin can only change tracks it was shown, smart playlists are left alone, and tags are written on a worker thread. Built-in keys win over plugin keys.
+
 ## Discord Rich Presence
 
 1. Open the Discord desktop client, then click **Discord** in Rust Player.

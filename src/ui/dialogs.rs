@@ -909,6 +909,7 @@ impl Player {
                             self.library.plugins.push(plugins::PluginConfig {
                                 path,
                                 enabled: false,
+                                allow_changes: false,
                             });
                             changed = true;
                         }
@@ -950,6 +951,37 @@ impl Player {
                                     changed = true;
                                 }
                             });
+                            if self.plugins.api(index) >= 2 {
+                                ui.indent(("plugin api", index), |ui| {
+                                    let commands: Vec<String> = self
+                                        .plugins
+                                        .commands()
+                                        .filter(|(plugin, _)| *plugin == index)
+                                        .map(|(_, command)| match &command.key {
+                                            Some(key) => {
+                                                format!("{} ({})", command.name, key.text())
+                                            }
+                                            None => command.name.clone(),
+                                        })
+                                        .collect();
+                                    if !commands.is_empty() {
+                                        ui.weak(format!("Commands: {}", commands.join(", ")));
+                                    }
+                                    if self.plugins.wants_changes(index) {
+                                        changed |= ui
+                                            .checkbox(
+                                                &mut config.allow_changes,
+                                                "Allow it to change tags and playlists",
+                                            )
+                                            .on_hover_text(
+                                                "The plugin may then write tags of the tracks it \
+                                                 is shown and add or remove them in playlists. \
+                                                 It still cannot open files or the network.",
+                                            )
+                                            .changed();
+                                    }
+                                });
+                            }
                         }
                     });
             });
@@ -958,9 +990,7 @@ impl Player {
         }
         if changed {
             self.plugins = plugins::Host::load(&self.library.plugins);
-            if let Some(playing) = &self.playing {
-                self.plugins.track_changed(&playing.media);
-            }
+            self.notify_plugins_of_track();
             self.save();
             ctx.request_repaint();
         }
