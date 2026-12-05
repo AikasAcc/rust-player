@@ -13,6 +13,12 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Remote control**
+
+- **Added:** A small web page and JSON API to control Rust Player from a browser or script: play, pause, stop, previous and next, seek, volume and mute, the playlists, and playing a track from them. Similar to beefweb for foobar2000.
+- **Added:** **Settings → Integrations → Remote control**, off by default. It listens on this computer only unless you allow other devices in the local network, and it never answers addresses outside it. Every request needs an access token, which is kept in Windows Credential Manager and can be replaced.
+- **Added:** The API is described in `docs/REMOTE-CONTROL.md`.
+
 **Large libraries**
 
 - **Changed:** Rust Player starts faster with large libraries. It now reads the playlists and the play statistics at the same time, and reads the statistics in less than half the time it took before. With 250,000 tracks the files are read in 0.6 s instead of 1.5 s.

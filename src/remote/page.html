@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust Player remote</title>
+<style>
+body { font-family: system-ui, sans-serif; background: #16181d; color: #e6e6e6; margin: 0; padding: 1rem; max-width: 48rem; margin-inline: auto; }
+button, select { font: inherit; padding: .5rem .8rem; border-radius: .4rem; border: 1px solid #444; background: #22252c; color: inherit; }
+button:hover { background: #2d3139; }
+#now { margin: .5rem 0 1rem; }
+#title { font-size: 1.3rem; font-weight: 600; }
+#sub { color: #a0a4ad; }
+.row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
+input[type=range] { flex: 1; min-width: 10rem; }
+#tracks { list-style: none; padding: 0; margin: .5rem 0; }
+#tracks li { display: flex; gap: .75rem; padding: .45rem .3rem; border-bottom: 1px solid #2a2d34; cursor: pointer; }
+#tracks li:hover { background: #22252c; }
+#tracks li.playing { color: #7fb2ff; }
+#tracks .length { margin-left: auto; color: #a0a4ad; }
+#error { color: #ff8a80; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<div id="now"><div id="title">–</div><div id="sub"></div></div>
+<div class="row">
+<button id="previous" title="Previous">⏮</button>
+<button id="toggle" title="Play or pause">⏯</button>
+<button id="stop" title="Stop">⏹</button>
+<button id="next" title="Next">⏭</button>
+</div>
+<div class="row"><span id="position">0:00</span><input id="seek" type="range" min="0" max="0" step="1" aria-label="Position"><span id="length">0:00</span></div>
+<div class="row"><button id="mute" title="Mute">🔊</button><input id="volume" type="range" min="0" max="100" step="1" aria-label="Volume"></div>
+<div class="row"><select id="playlists" aria-label="Playlist"></select><button id="more">More</button></div>
+<div id="error"></div>
+<ul id="tracks"></ul>
+<form method="post" action="/logout"><button type="submit">Log out</button></form>
+<script src="/app.js"></script>
+</body>
+</html>

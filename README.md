@@ -204,6 +204,16 @@ Panel scripts have the same limits as plugins (at most 2,000 shapes per paint) a
 
 The player scrobbles tagged tracks longer than 30 seconds after half the track or four minutes of audio have played, whichever comes first. It sends artist, title, duration, and playback start time, along with album, album artist, track number, and MusicBrainz recording ID when available. Windows Credential Manager stores the API credentials and session. Pending scrobbles are stored in `lastfm-queue.json` in the player profile and retried after temporary errors, including after a restart. Use **Disconnect** to forget the saved connection and clear pending scrobbles. [Last.fm scrobbling rules](https://www.last.fm/api/scrobbling)
 
+## Remote control
+
+Rust Player can be controlled from a web browser, for example on your phone. It is off by default and opens no port until you turn it on.
+
+1. Open **Settings → Integrations → Remote control** and turn on **Allow remote control over HTTP**. The default port is 8880.
+2. Turn on **Allow other devices in the local network** only if a phone or another computer should reach it. Windows may then ask whether Rust Player may pass the firewall. Without it, only this computer can connect.
+3. Open the address shown there and enter the **Access token**. The browser keeps it as a cookie.
+
+The page shows the current track and position, play, pause, stop, previous and next, volume and mute, and your playlists; tapping a track plays it. Requests from addresses outside the local network are not answered. The token is stored in Windows Credential Manager; **New token** logs out every browser that used the old one. Scripts can use the same JSON API with `Authorization: Bearer <token>`; see [docs/REMOTE-CONTROL.md](docs/REMOTE-CONTROL.md).
+
 ## Playback and local data
 
 Click or drag the progress bar to seek. Scroll over the **Volume** control to adjust the volume. Click the speaker to mute or restore your previous level. On restart, the last track and playback position are restored in a paused state.

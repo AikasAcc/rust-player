@@ -41,6 +41,7 @@ mod playlist_io;
 mod plugins;
 mod presence;
 mod relink;
+mod remote;
 mod rename;
 mod save_worker;
 mod script_panel;
@@ -982,6 +983,10 @@ struct Player {
     taskbar: Option<taskbar::Taskbar>,
     window_chrome: Option<window_chrome::NativeChrome>,
     media_keys: Result<media_keys::MediaKeys, String>,
+    /// HTTP remote control while it is turned on in Settings.
+    remote: Option<remote::Server>,
+    /// Replace the saved remote access token when the server starts next.
+    remote_renew_token: bool,
     global_hotkeys: Option<hotkeys::GlobalHotkeys>,
     /// Bindings last sent to the hotkey thread.
     hotkeys_applied: Option<Vec<hotkeys::Binding>>,
@@ -1232,6 +1237,8 @@ impl Player {
             taskbar: None,
             window_chrome: None,
             media_keys: Err("Windows media session not initialized".into()),
+            remote: None,
+            remote_renew_token: false,
             global_hotkeys: None,
             hotkeys_applied: None,
             hotkey_recording: None,
@@ -3384,6 +3391,7 @@ impl Player {
         }
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
+        self.sync_remote(ctx);
         self.sync_global_hotkeys(ctx);
         self.run_global_hotkeys(ctx);
         self.handle_shortcuts(ctx);
@@ -3509,6 +3517,7 @@ impl Player {
     }
 
     fn exit(&mut self) {
+        self.remote = None;
         self.observe_lastfm();
         if self.volume_changed {
             self.save();

@@ -648,6 +648,8 @@ pub struct Library {
     #[serde(default)]
     pub selected_theme: Option<String>,
     pub plugins: Vec<crate::plugins::PluginConfig>,
+    /// HTTP remote control. Off by default.
+    pub remote: crate::remote::Settings,
     pub favorites: Option<usize>,
     /// Source TrackId for each entry of the Favorites playlist.
     /// `None` marks a legacy entry that is still matched by path.
@@ -749,6 +751,7 @@ impl Default for Library {
             library_desk_theme_seen: true,
             font: None,
             plugins: Vec::new(),
+            remote: Default::default(),
             favorites: None,
             favorite_ids: Vec::new(),
             volume: 0.7,

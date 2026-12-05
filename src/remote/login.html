@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust Player remote</title>
+<style>
+body { font-family: system-ui, sans-serif; background: #16181d; color: #e6e6e6; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+form { display: grid; gap: .75rem; width: min(22rem, 90vw); }
+input, button { font: inherit; padding: .6rem; border-radius: .4rem; border: 1px solid #444; background: #22252c; color: inherit; }
+button { background: #3b6fd8; border: 0; }
+.message { color: #ff8a80; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+<h1>Rust Player</h1>
+<label for="token">Access token (Settings → Integrations → Remote control)</label>
+<input id="token" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
+<button type="submit">Connect</button>
+<div class="message">{{message}}</div>
+</form>
+</body>
+</html>

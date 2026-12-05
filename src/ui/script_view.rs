@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 impl Player {
     /// What script panels see of playback.
-    fn script_now(&self) -> script_panel::Now {
+    pub(crate) fn script_now(&self) -> script_panel::Now {
         let Some(playing) = &self.playing else {
             return Now {
                 state: "stopped",

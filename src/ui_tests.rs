@@ -974,3 +974,136 @@ fn a_script_panel_draws_the_playing_track_and_its_clicks_control_playback() {
     test.settle();
     assert!(test.has("Choose script…"));
 }
+
+/// Sends one HTTP request to the remote control and runs frames until the
+/// answer is there, so the player can answer it.
+fn remote_call(
+    test: &mut TestPlayer,
+    address: std::net::SocketAddr,
+    request: String,
+) -> (u16, String) {
+    use std::io::{Read, Write};
+    let client = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        text
+    });
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no answer");
+        test.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let text = client.join().unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    (head[9..12].parse().unwrap(), body.to_owned())
+}
+
+#[test]
+fn remote_control_plays_pauses_and_lists_tracks_over_http() {
+    let _audio = audio_lock();
+    let folder = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = ["one.wav", "two.wav"]
+        .iter()
+        .map(|name| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, test_servers::wav(20.0)).unwrap();
+            path
+        })
+        .collect();
+    let mut test = TestPlayer::with_library(|library| {
+        library.remote = remote::Settings {
+            enabled: true,
+            port: 0,
+            local_network: false,
+        };
+    });
+    test.wait_for("the remote control", |player| {
+        matches!(
+            player.remote.as_ref().map(remote::Server::status),
+            Some(remote::Status::Running { .. })
+        )
+    });
+    let Some(remote::Status::Running {
+        address,
+        token,
+        unsaved,
+        ..
+    }) = test.player().remote.as_ref().map(remote::Server::status)
+    else {
+        unreachable!()
+    };
+    assert!(unsaved.is_some(), "Credential Manager is off in tests");
+    test.play(files);
+    let list = test.player().library.selected;
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n");
+    let post = |path: &str, body: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+
+    let (status, body) = remote_call(&mut test, address, get("/api/state"));
+    assert_eq!(status, 200, "{body}");
+    let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(state["state"], "playing");
+    assert_eq!(state["title"], "one");
+    assert_eq!(state["playlist"], list);
+    assert_eq!(state["index"], 0);
+
+    let (status, _) = remote_call(&mut test, address, post("/api/toggle", ""));
+    assert_eq!(status, 200);
+    assert!(test.player().playing.as_ref().unwrap().sink.is_paused());
+
+    let (status, _) = remote_call(
+        &mut test,
+        address,
+        post("/api/volume", r#"{"volume": 0.25}"#),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(test.player().library.volume, 0.25);
+
+    let (status, body) = remote_call(
+        &mut test,
+        address,
+        get(&format!("/api/playlists/{list}/tracks")),
+    );
+    assert_eq!(status, 200);
+    let page: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["tracks"][1]["title"], "two");
+
+    let (status, _) = remote_call(
+        &mut test,
+        address,
+        post(&format!("/api/playlists/{list}/tracks/1/play"), ""),
+    );
+    assert_eq!(status, 200);
+    let second = test.player().library.track_id((list, 1)).unwrap();
+    test.wait_for("the second track", |player| {
+        player
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.id == second)
+    });
+
+    let (status, _) = remote_call(&mut test, address, post("/api/stop", ""));
+    assert_eq!(status, 200);
+    assert!(test.player().playing.is_none());
+
+    let (status, _) = remote_call(&mut test, address, "GET /api/state HTTP/1.1\r\n\r\n".into());
+    assert_eq!(status, 401);
+}
+
+#[test]
+fn remote_control_is_off_until_turned_on() {
+    let mut test = TestPlayer::new();
+    assert!(!test.player().library.remote.enabled);
+    test.click("Settings");
+    test.click("Integrations");
+    assert!(test.has_text("Allow remote control over HTTP"));
+    assert!(test.player().remote.is_none());
+}
