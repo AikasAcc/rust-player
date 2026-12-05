@@ -473,6 +473,11 @@ impl Fields for Track<'_> {
                     _ => String::new(),
                 }
             }
+            "dynamic range" | "dr" => crate::analysis::stored(self.path)
+                .map_or_else(String::new, |stored| stored.track.to_string()),
+            "album dynamic range" => crate::analysis::stored(self.path)
+                .and_then(|stored| stored.album)
+                .map_or_else(String::new, |album| album.to_string()),
             "favorite" => {
                 if self.favorite {
                     "1".into()
@@ -537,6 +542,7 @@ pub const PRESETS: &[(&str, &str, f32, bool)] = &[
     ("Plays", "[%play_count%]", 50.0, true),
     ("Last played", "[%last_played%]", 90.0, false),
     ("Favorite", "$if(%favorite%,♥)", 30.0, false),
+    ("DR", "[DR%dynamic range%]", 50.0, true),
     (
         "Artist - Album",
         "%album artist%[ - '['%date%']'] - %album%",

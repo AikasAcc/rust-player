@@ -1,3 +1,4 @@
+pub(crate) mod abx;
 mod album_list;
 pub(crate) mod convert_dialog;
 mod dialogs;
@@ -10,3 +11,4 @@ mod playlist;
 pub(crate) mod rename_dialog;
 mod sidebar;
 pub(crate) mod tag_tools;
+pub(crate) mod tools;

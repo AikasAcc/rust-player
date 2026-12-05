@@ -9,9 +9,19 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 - **Changed** – something works differently now.
 - **Still not included** – a feature that is often asked for but is not in this build.
 
-Unless a line says “edit tags”, “ReplayGain” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
+Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
 ## Unreleased
+
+**Small tools**
+
+- **Added:** Right-click → **Analyze → Dynamic range** measures the DR value of tracks and albums in the background, with progress and **Cancel**. The result shows up as `%dynamic range%` and `%album dynamic range%` (there is a **DR** column preset) and can be copied as a report.
+- **Added:** **Write tags** in that window stores the values as `DYNAMIC RANGE` and `ALBUM DYNAMIC RANGE` dynamic range tags (the names foobar2000 uses) in FLAC, MP3, Ogg, Opus, M4A, WAV, AIFF, APE and WavPack files. Nothing is written unless you click it.
+- **Added:** **Analyze → Check files** decodes whole files in parallel and lists decoding errors (with the position), FLAC MD5 mismatches and audio that ends early.
+- **Added:** **Analyze → ABX compare** for two selected files, or one file and another you choose, with the score and the probability of guessing it.
+- **Added:** The keys inside the window can be changed under **Settings → Hotkeys → Keys inside the window**, with several keys per command, conflicts shown, and new commands for seeking and volume.
+- **Changed:** Nothing by default: the window keys stay as they were until you change them.
+- **Still not included:** Reading DR tags written by other programs into `%dynamic range%`; only values measured here are shown.
 
 **CLAP plugins**
 

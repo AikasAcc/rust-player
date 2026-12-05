@@ -588,6 +588,12 @@ pub struct Library {
     pub window_title_format: String,
     /// System-wide hotkeys; empty by default.
     pub global_hotkeys: Vec<crate::hotkeys::Binding>,
+    /// Keys inside the window; `None` keeps the built-in keys.
+    #[serde(default)]
+    pub window_shortcuts: Option<Vec<crate::shortcuts::Binding>>,
+    /// Measured dynamic range by `path_key`, for `%dynamic range%`.
+    #[serde(default)]
+    pub dynamic_range: HashMap<String, crate::analysis::Stored>,
     /// Album list levels separated by `|`; empty uses the default view.
     pub album_list_format: String,
     /// Converter presets and encoder paths.
@@ -656,6 +662,8 @@ impl Default for Library {
             group_format: String::new(),
             window_title_format: String::new(),
             global_hotkeys: Vec::new(),
+            window_shortcuts: None,
+            dynamic_range: HashMap::new(),
             album_list_format: String::new(),
             converter: Default::default(),
             spectrum: false,

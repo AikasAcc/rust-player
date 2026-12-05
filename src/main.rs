@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod album_tree;
+mod analysis;
 mod artwork;
 mod audio;
 mod audio_setup;
@@ -38,6 +39,7 @@ mod rename;
 mod save_worker;
 mod search;
 mod settings;
+mod shortcuts;
 mod stream;
 mod tagging;
 mod taskbar;
@@ -203,96 +205,6 @@ enum HeaderAction {
     Undo,
     Redo,
     Lyrics,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shortcut {
-    PlayPause,
-    Next,
-    Previous,
-    Stop,
-    Mute,
-    Favorite,
-    Shuffle,
-    Undo,
-    Redo,
-}
-
-fn shortcut(modifiers: egui::Modifiers, key: egui::Key) -> Option<Shortcut> {
-    let plain = modifiers == egui::Modifiers::default();
-    if plain && key == egui::Key::Space {
-        Some(Shortcut::PlayPause)
-    } else if plain && key == egui::Key::N {
-        Some(Shortcut::Next)
-    } else if plain && key == egui::Key::P {
-        Some(Shortcut::Previous)
-    } else if plain && key == egui::Key::S {
-        Some(Shortcut::Stop)
-    } else if plain && key == egui::Key::M {
-        Some(Shortcut::Mute)
-    } else if plain && key == egui::Key::F {
-        Some(Shortcut::Favorite)
-    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::S {
-        Some(Shortcut::Shuffle)
-    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::ArrowRight {
-        Some(Shortcut::Next)
-    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::ArrowLeft {
-        Some(Shortcut::Previous)
-    } else if modifiers == egui::Modifiers::CTRL && key == egui::Key::Z {
-        Some(Shortcut::Undo)
-    } else if (modifiers == (egui::Modifiers::CTRL | egui::Modifiers::SHIFT) && key == egui::Key::Z)
-        || (modifiers == egui::Modifiers::CTRL && key == egui::Key::Y)
-    {
-        Some(Shortcut::Redo)
-    } else {
-        None
-    }
-}
-
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn plain_keys_map_to_transport_actions() {
-        let plain = egui::Modifiers::default();
-        assert_eq!(shortcut(plain, egui::Key::Space), Some(Shortcut::PlayPause));
-        assert_eq!(shortcut(plain, egui::Key::N), Some(Shortcut::Next));
-        assert_eq!(shortcut(plain, egui::Key::P), Some(Shortcut::Previous));
-        assert_eq!(shortcut(plain, egui::Key::S), Some(Shortcut::Stop));
-        assert_eq!(shortcut(plain, egui::Key::M), Some(Shortcut::Mute));
-        assert_eq!(shortcut(plain, egui::Key::F), Some(Shortcut::Favorite));
-    }
-
-    #[test]
-    fn ctrl_modifiers_are_not_treated_as_plain_keys() {
-        assert_eq!(
-            shortcut(egui::Modifiers::CTRL, egui::Key::S),
-            Some(Shortcut::Shuffle)
-        );
-        assert_eq!(
-            shortcut(egui::Modifiers::CTRL, egui::Key::ArrowRight),
-            Some(Shortcut::Next)
-        );
-        assert_eq!(shortcut(egui::Modifiers::CTRL, egui::Key::Space), None);
-        assert_eq!(shortcut(egui::Modifiers::SHIFT, egui::Key::N), None);
-    }
-
-    #[test]
-    fn undo_and_redo_have_distinct_modifiers() {
-        assert_eq!(
-            shortcut(egui::Modifiers::CTRL, egui::Key::Z),
-            Some(Shortcut::Undo)
-        );
-        assert_eq!(
-            shortcut(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z),
-            Some(Shortcut::Redo)
-        );
-        assert_eq!(
-            shortcut(egui::Modifiers::CTRL, egui::Key::Y),
-            Some(Shortcut::Redo)
-        );
-    }
 }
 
 #[cfg(test)]
@@ -939,6 +851,8 @@ struct Player {
     hotkeys_applied: Option<Vec<hotkeys::Binding>>,
     /// Action whose new keys Settings is waiting for.
     hotkey_recording: Option<hotkeys::Action>,
+    /// Window command whose new key Settings is waiting for.
+    shortcut_recording: Option<shortcuts::Command>,
     hotkeys_retry_at: Option<Instant>,
 
     artwork_url: String,
@@ -982,6 +896,9 @@ struct Player {
     rename_dialog: Option<ui::rename_dialog::RenameDialog>,
     rename_job: Option<ui::rename_dialog::RenameJob>,
     convert_dialog: Option<ui::convert_dialog::ConvertDialog>,
+    /// Dynamic range meter or file check.
+    tool_dialog: Option<ui::tools::ToolDialog>,
+    abx: Option<ui::abx::Abx>,
     musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
     spectrum: visualize::Spectrum,
     /// When the spectrum was last updated, to let its bars fall smoothly.
@@ -1027,6 +944,7 @@ impl Player {
                 format!("Could not load playlists: {error}"),
             ),
         };
+        analysis::share(&library.dynamic_range);
         let (listening, listening_needs_backup) =
             match listening::Listening::load(&library_path.with_file_name("listening.json")) {
                 Ok(data) => (data, false),
@@ -1147,6 +1065,7 @@ impl Player {
             global_hotkeys: None,
             hotkeys_applied: None,
             hotkey_recording: None,
+            shortcut_recording: None,
             hotkeys_retry_at: None,
 
             artwork_url: String::new(),
@@ -1176,6 +1095,8 @@ impl Player {
             rename_dialog: None,
             rename_job: None,
             convert_dialog: None,
+            tool_dialog: None,
+            abx: None,
             musicbrainz: None,
             spectrum: Default::default(),
             spectrum_at: None,
@@ -2979,59 +2900,62 @@ impl Player {
         self.save();
     }
 
-    /// foobar-style global keys. Skipped while a widget has keyboard focus so
-    /// typing in the search box or a settings field never changes playback.
+    /// foobar-style window keys, freely bindable in Settings. Skipped while a
+    /// widget has keyboard focus so typing in the search box or a settings
+    /// field never changes playback.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.hotkey_recording.is_some() || ctx.memory(|memory| memory.focused().is_some()) {
+        if self.hotkey_recording.is_some()
+            || self.shortcut_recording.is_some()
+            || ctx.memory(|memory| memory.focused().is_some())
+        {
             return;
         }
-        let candidates = [
-            (egui::Modifiers::default(), egui::Key::Space),
-            (egui::Modifiers::default(), egui::Key::N),
-            (egui::Modifiers::default(), egui::Key::P),
-            (egui::Modifiers::default(), egui::Key::S),
-            (egui::Modifiers::default(), egui::Key::M),
-            (egui::Modifiers::default(), egui::Key::F),
-            (egui::Modifiers::CTRL, egui::Key::S),
-            (egui::Modifiers::CTRL, egui::Key::ArrowRight),
-            (egui::Modifiers::CTRL, egui::Key::ArrowLeft),
-            (egui::Modifiers::CTRL, egui::Key::Z),
-            (egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z),
-            (egui::Modifiers::CTRL, egui::Key::Y),
-        ];
-        let mut actions = Vec::new();
+        let defaults;
+        let bindings = match &self.library.window_shortcuts {
+            Some(bindings) => bindings,
+            None => {
+                defaults = shortcuts::defaults();
+                &defaults
+            }
+        };
+        let mut commands = Vec::new();
         ctx.input_mut(|input| {
-            for (modifiers, key) in candidates {
-                if input.consume_key(modifiers, key)
-                    && let Some(action) = shortcut(modifiers, key)
-                    && !actions.contains(&action)
+            for binding in shortcuts::match_order(bindings) {
+                let Some(key) = binding.key.egui_key() else {
+                    continue;
+                };
+                if input.consume_key(binding.key.modifiers(), key)
+                    && !commands.contains(&binding.command)
                 {
-                    actions.push(action);
+                    commands.push(binding.command);
                 }
             }
         });
-        for action in actions {
-            match action {
-                Shortcut::PlayPause => {
-                    if self
-                        .playing
-                        .as_ref()
-                        .is_some_and(|playing| !playing.sink.is_paused())
-                    {
-                        self.pause();
-                    } else {
-                        self.resume(ctx);
-                    }
+        for command in commands {
+            use hotkeys::Action;
+            use shortcuts::Command;
+            let action = match command {
+                Command::Undo => {
+                    self.undo_edit();
+                    continue;
                 }
-                Shortcut::Next => self.step(1, ctx),
-                Shortcut::Previous => self.previous(ctx),
-                Shortcut::Stop => self.stop(),
-                Shortcut::Mute => self.toggle_mute(),
-                Shortcut::Favorite => self.toggle_favorite(),
-                Shortcut::Shuffle => self.toggle_shuffle(),
-                Shortcut::Undo => self.undo_edit(),
-                Shortcut::Redo => self.redo_edit(),
-            }
+                Command::Redo => {
+                    self.redo_edit();
+                    continue;
+                }
+                Command::PlayPause => Action::PlayPause,
+                Command::Next => Action::Next,
+                Command::Previous => Action::Previous,
+                Command::Stop => Action::Stop,
+                Command::Mute => Action::Mute,
+                Command::Favorite => Action::Favorite,
+                Command::Shuffle => Action::Shuffle,
+                Command::SeekForward => Action::SeekForward,
+                Command::SeekBack => Action::SeekBack,
+                Command::VolumeUp => Action::VolumeUp,
+                Command::VolumeDown => Action::VolumeDown,
+            };
+            self.run_hotkey_action(action, ctx);
         }
     }
 
@@ -3263,6 +3187,8 @@ impl eframe::App for Player {
         self.dialogs(ctx);
         self.rename_dialog(ctx);
         self.convert_dialog(ctx);
+        self.tool_dialog(ctx);
+        self.abx_dialog(ctx);
         self.musicbrainz_dialog(ctx);
         if self.mini_player_open {
             self.mini_player(ctx);

@@ -198,7 +198,17 @@ impl Player {
                             .max_height(height)
                             .show(ui, |ui| changed |= self.column_settings(ui));
                     }
-                    Page::Hotkeys => changed |= self.hotkey_settings(ui),
+                    Page::Hotkeys => {
+                        let height = (ctx.content_rect().height() - 120.0).clamp(100.0, 560.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("hotkey settings")
+                            .max_height(height)
+                            .show(ui, |ui| {
+                                changed |= self.hotkey_settings(ui);
+                                ui.add_space(12.0);
+                                changed |= self.window_shortcut_settings(ui);
+                            });
+                    }
                     Page::Converter => changed |= self.converter_settings(ui),
                     Page::Integrations => {
                         self.online_lyrics_setting(ui);

@@ -271,6 +271,8 @@ impl Player {
         let mut tag_many = None;
         let mut rename_many = None;
         let mut convert_many = None;
+        let mut tool_many: Option<(crate::ui::tools::Kind, Vec<usize>)> = None;
+        let mut abx_pair: Option<Vec<usize>> = None;
         let mut musicbrainz_many = None;
         let mut cover_many = None;
         let mut extract_many = None;
@@ -608,6 +610,49 @@ impl Player {
                                 convert_many = Some(targets.clone());
                                 ui.close();
                             }
+                            ui.menu_button("Analyze", |ui| {
+                                let idle = self
+                                    .tool_dialog
+                                    .as_ref()
+                                    .is_none_or(|dialog| !dialog.running());
+                                if ui
+                                    .add_enabled(
+                                        idle,
+                                        egui::Button::new(format!("Dynamic range{suffix}")),
+                                    )
+                                    .clicked()
+                                {
+                                    tool_many = Some((
+                                        crate::ui::tools::Kind::DynamicRange,
+                                        targets.clone(),
+                                    ));
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        idle,
+                                        egui::Button::new(format!("Check files{suffix}")),
+                                    )
+                                    .clicked()
+                                {
+                                    tool_many =
+                                        Some((crate::ui::tools::Kind::Check, targets.clone()));
+                                    ui.close();
+                                }
+                                let abx = if targets.len() == 1 {
+                                    "ABX compare with…"
+                                } else {
+                                    "ABX compare"
+                                };
+                                if ui
+                                    .add_enabled(targets.len() <= 2, egui::Button::new(abx))
+                                    .on_disabled_hover_text("Select one or two files")
+                                    .clicked()
+                                {
+                                    abx_pair = Some(targets.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                         ui.separator();
                         if ui
@@ -687,6 +732,12 @@ impl Player {
         }
         if let Some(indices) = convert_many {
             self.open_convert_dialog(list, &indices, ui.ctx());
+        }
+        if let Some((kind, indices)) = tool_many {
+            self.open_tool(kind, list, &indices, ui.ctx());
+        }
+        if let Some(indices) = abx_pair {
+            self.open_abx(list, &indices);
         }
         if let Some(indices) = musicbrainz_many {
             self.open_musicbrainz(list, &indices, ui.ctx());

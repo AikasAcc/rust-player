@@ -560,11 +560,15 @@ impl Player {
         match status {
             Some(Status::Active) => {
                 let binding = &bindings[index];
-                let local = binding
-                    .hotkey
-                    .egui_key()
-                    .and_then(|key| crate::shortcut(binding.hotkey.modifiers(), key));
-                if local.is_some() {
+                let defaults;
+                let window = match &self.library.window_shortcuts {
+                    Some(window) => window,
+                    None => {
+                        defaults = crate::shortcuts::defaults();
+                        &defaults
+                    }
+                };
+                if window.iter().any(|local| local.key == binding.hotkey) {
                     ui.weak("Active; replaces the in-app shortcut")
                 } else {
                     ui.weak("Active")
@@ -595,7 +599,7 @@ impl Player {
         }
     }
 
-    fn run_hotkey_action(&mut self, action: Action, ctx: &egui::Context) {
+    pub(crate) fn run_hotkey_action(&mut self, action: Action, ctx: &egui::Context) {
         const SEEK: Duration = Duration::from_secs(5);
         const VOLUME_STEP: f32 = 0.05;
         match action {
