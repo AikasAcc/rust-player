@@ -140,14 +140,52 @@ enum TrackEdit {
     Reorder(usize),
 }
 
-/// Evaluate the saved query in source order, using already indexed metadata.
-fn smart_query_members(query: &str, universe: &[(&std::path::Path, &TrackInfo)]) -> Vec<PathBuf> {
-    let query = search::Query::compile(query);
-    universe
+/// One library track as a smart playlist query sees it.
+struct SmartSource {
+    path: PathBuf,
+    info: TrackInfo,
+    stats: search::Stats,
+}
+
+impl SmartSource {
+    fn item(&self) -> search::Item<'_> {
+        search::Item {
+            track: Some(&self.info),
+            path: &self.path,
+            stats: self.stats,
+        }
+    }
+}
+
+/// Evaluate the saved query in source order (or its `SORT BY` order), using
+/// already indexed metadata.
+fn smart_query_members(query: &str, universe: &[SmartSource], now: u64) -> Vec<PathBuf> {
+    let query = search::Query::compile_at(query, now);
+    let mut members: Vec<&SmartSource> = universe
         .iter()
-        .filter(|(path, info)| query.matches(Some(info), path))
-        .map(|(path, _)| path.to_path_buf())
+        .filter(|source| query.matches_item(&source.item()))
+        .collect();
+    if query.sorts() {
+        members.sort_by(|a, b| query.compare(&a.item(), &b.item()));
+    }
+    members
+        .into_iter()
+        .map(|source| source.path.clone())
         .collect()
+}
+
+/// Smart playlist members computed in the background: (list, query, tracks).
+type SmartResult = Vec<(usize, String, Vec<PathBuf>)>;
+
+#[derive(Default)]
+struct SmartRefresh {
+    job: Option<mpsc::Receiver<SmartResult>>,
+    /// The library changed while a job ran; start another one after it.
+    again: bool,
+    /// Report the outcome in the status line (Refresh now).
+    report: bool,
+    /// When the last job started, for queries that depend on the clock.
+    started: Option<Instant>,
 }
 
 fn apply_track_edit<T>(items: &mut Vec<T>, index: usize, edit: TrackEdit) {
@@ -625,11 +663,53 @@ struct SearchResults {
 }
 
 impl SearchResults {
-    fn new(list: usize, text: &str, playlist: &Playlist, view: Option<&PlaylistView>) -> Self {
+    fn new(
+        list: usize,
+        text: &str,
+        playlist: &Playlist,
+        view: Option<&PlaylistView>,
+        listening: &listening::Listening,
+    ) -> Self {
         let query = search::Query::compile(text);
+        let stats = |path: &std::path::Path| {
+            if query.uses_stats() {
+                listening.stats(path)
+            } else {
+                search::Stats::default()
+            }
+        };
         let mut rows = Vec::new();
         let mut count = 0;
         let mut indexed = 0;
+        if query.sorts() {
+            // A sorted result is one flat list without album headers.
+            let mut found: Vec<(usize, search::Stats)> = Vec::new();
+            for (index, path) in playlist.tracks.iter().enumerate() {
+                let item = search::Item {
+                    track: view.and_then(|view| view.tracks.get(index)),
+                    path,
+                    stats: stats(path),
+                };
+                if query.matches_item(&item) {
+                    found.push((index, item.stats));
+                }
+            }
+            let item = |&(index, stats): &(usize, search::Stats)| search::Item {
+                track: view.and_then(|view| view.tracks.get(index)),
+                path: &playlist.tracks[index],
+                stats,
+            };
+            found.sort_by(|a, b| query.compare(&item(a), &item(b)));
+            return Self {
+                list,
+                query: text.into(),
+                count: found.len(),
+                rows: found
+                    .into_iter()
+                    .map(|(index, _)| PlaylistRow::Track(index))
+                    .collect(),
+            };
+        }
         if let Some(view) = view {
             indexed = view.tracks.len();
             let mut album = None;
@@ -640,8 +720,12 @@ impl SearchResults {
                         let Some(path) = playlist.tracks.get(*index) else {
                             continue;
                         };
-                        let track = &view.tracks[*index];
-                        if query.matches(Some(track), path) {
+                        let item = search::Item {
+                            track: Some(&view.tracks[*index]),
+                            path,
+                            stats: stats(path),
+                        };
+                        if query.matches_item(&item) {
                             if let Some(label) = album.take() {
                                 rows.push(PlaylistRow::Album(label.clone()));
                             }
@@ -653,7 +737,12 @@ impl SearchResults {
             }
         }
         for (index, path) in playlist.tracks.iter().enumerate().skip(indexed) {
-            if query.matches(None, path) {
+            let item = search::Item {
+                track: None,
+                path,
+                stats: stats(path),
+            };
+            if query.matches_item(&item) {
                 rows.push(PlaylistRow::Track(index));
                 count += 1;
             }
@@ -695,7 +784,7 @@ mod search_results_tests {
         let mut list = playlist();
         let view = PlaylistView::build(vec![TrackInfo::default(); 2], Sort::Added, false);
         list.tracks.pop();
-        let result = SearchResults::new(0, "file:flac", &list, Some(&view));
+        let result = SearchResults::new(0, "file:flac", &list, Some(&view), &Default::default());
         assert_eq!(result.count, 1);
         assert!(matches!(result.rows.as_slice(), [PlaylistRow::Track(0)]));
     }
@@ -711,16 +800,25 @@ mod search_results_tests {
         info.prepare_search(&list.tracks[0]);
         let view = PlaylistView::build(vec![info], Sort::Added, false);
 
-        let by_artist = SearchResults::new(0, "artist:beatles", &list, Some(&view));
+        let none = listening::Listening::default();
+        let by_artist = SearchResults::new(0, "artist:beatles", &list, Some(&view), &none);
         assert_eq!(by_artist.count, 1);
         assert!(matches!(by_artist.rows.as_slice(), [PlaylistRow::Track(0)]));
 
-        let by_file = SearchResults::new(0, "file:other.flac", &list, Some(&view));
+        let by_file = SearchResults::new(0, "file:other.flac", &list, Some(&view), &none);
         assert_eq!(by_file.count, 1);
         assert!(matches!(by_file.rows.as_slice(), [PlaylistRow::Track(1)]));
 
-        let no_match = SearchResults::new(0, "-path:music", &list, Some(&view));
+        let no_match = SearchResults::new(0, "-path:music", &list, Some(&view), &none);
         assert_eq!(no_match.count, 0);
+
+        let sorted =
+            SearchResults::new(0, "ALL SORT DESCENDING BY path", &list, Some(&view), &none);
+        assert_eq!(sorted.count, 2);
+        assert!(matches!(
+            sorted.rows.as_slice(),
+            [PlaylistRow::Track(1), PlaylistRow::Track(0)]
+        ));
     }
 }
 
@@ -729,39 +827,59 @@ mod smart_playlist_tests {
     use super::*;
     use std::path::Path;
 
-    fn info(title: &str, artist: &str) -> TrackInfo {
+    fn source(path: &str, title: &str, artist: &str, plays: u64) -> SmartSource {
         let mut info = TrackInfo {
             title: title.into(),
             artist: artist.into(),
             ..Default::default()
         };
-        info.prepare_search(Path::new("Music/A/Help.flac"));
-        info
+        info.prepare_search(Path::new(path));
+        SmartSource {
+            path: PathBuf::from(path),
+            info,
+            stats: search::Stats {
+                plays,
+                ..Default::default()
+            },
+        }
     }
 
     #[test]
     fn saved_query_filters_the_library_universe() {
-        let universe = [
-            PathBuf::from("Music/A/Help.flac"),
-            PathBuf::from("Music/B/Other.flac"),
-        ];
-        let tracks = [info("Help!", "The Beatles"), info("Other", "Miles Davis")];
         let sources = [
-            (universe[0].as_path(), &tracks[0]),
-            (universe[1].as_path(), &tracks[1]),
+            source("Music/A/Help.flac", "Help!", "The Beatles", 2),
+            source("Music/B/Other.flac", "Other", "Miles Davis", 7),
+            source("Music/C/Yesterday.flac", "Yesterday", "The Beatles", 9),
         ];
-        let members = smart_query_members("artist:beatles", &sources);
-        assert_eq!(members, vec![universe[0].clone()]);
+        let members = smart_query_members("artist:beatles", &sources, 0);
+        assert_eq!(
+            members,
+            vec![sources[0].path.clone(), sources[2].path.clone()]
+        );
+        let members = smart_query_members(
+            "playcount GREATER 1 SORT DESCENDING BY playcount",
+            &sources,
+            0,
+        );
+        assert_eq!(
+            members,
+            vec![
+                sources[2].path.clone(),
+                sources[1].path.clone(),
+                sources[0].path.clone()
+            ]
+        );
     }
 
     #[test]
     fn path_terms_work_without_cached_metadata() {
-        let universe = vec![PathBuf::from("Music/B/Other.flac")];
-        let members = smart_query_members(
-            "file:other.flac",
-            &[(universe[0].as_path(), &TrackInfo::default())],
-        );
-        assert_eq!(members, universe);
+        let sources = [SmartSource {
+            path: PathBuf::from("Music/B/Other.flac"),
+            info: TrackInfo::default(),
+            stats: Default::default(),
+        }];
+        let members = smart_query_members("file:other.flac", &sources, 0);
+        assert_eq!(members, vec![sources[0].path.clone()]);
     }
 
     #[test]
@@ -818,6 +936,7 @@ struct Player {
     tag_job: Option<TagJob>,
     cached_favorite: Option<(TrackId, bool)>,
     search_deadline: Option<Instant>,
+    smart_refresh: SmartRefresh,
     facets: Option<FacetCache>,
     facets_expanded: bool,
     dialogs: Dialogs,
@@ -1040,6 +1159,7 @@ impl Player {
             tag_job: None,
             cached_favorite: None,
             search_deadline: None,
+            smart_refresh: SmartRefresh::default(),
             facets: None,
             facets_expanded: false,
             background: background::Preview::default(),
@@ -1503,11 +1623,10 @@ impl Player {
             }
             PlaylistAction::RefreshSmart => {
                 match self.refresh_smart_playlists(ctx) {
-                    Some(true) => {
-                        self.status = "Smart playlists updated".into();
-                        self.save();
+                    Some(_) => {
+                        self.smart_refresh.report = true;
+                        self.status = "Updating smart playlists…".into();
                     }
-                    Some(false) => self.status = "Smart playlists are already up to date".into(),
                     None => {
                         self.status = "Smart playlists will refresh when indexing finishes".into()
                     }
@@ -1749,6 +1868,9 @@ impl Player {
             .record(path, &playing.media.title, &playing.media.artist);
         self.listening_ranks = None;
         self.save_listening();
+        if self.smart_queries().any(|query| query.uses_stats()) {
+            self.smart_refresh.again = true;
+        }
     }
 
     fn save_listening(&mut self) {
@@ -2093,9 +2215,105 @@ impl Player {
         self.thumbs.invalidate_all();
     }
 
+    fn smart_queries(&self) -> impl Iterator<Item = search::Query> + '_ {
+        self.library
+            .playlists
+            .iter()
+            .filter_map(|playlist| playlist.smart_query.as_deref())
+            .map(search::Query::compile)
+    }
+
+    /// Starts another smart playlist update when plays were counted, when a
+    /// `DURING LAST` query may have changed, or when the library changed
+    /// while the last update ran; and applies finished updates.
+    fn poll_smart_refresh(&mut self, ctx: &egui::Context) {
+        self.finish_smart_refresh(ctx);
+        if self.smart_refresh.job.is_some() {
+            return;
+        }
+        let due = self
+            .smart_refresh
+            .started
+            .is_some_and(|started| started.elapsed() >= Duration::from_secs(600))
+            && self.smart_queries().any(|query| query.uses_time());
+        if std::mem::take(&mut self.smart_refresh.again) || due {
+            self.refresh_smart_playlists(ctx);
+        }
+    }
+
+    fn finish_smart_refresh(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.smart_refresh.job else {
+            return;
+        };
+        let results = match job.try_recv() {
+            Ok(results) => results,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.smart_refresh.job = None;
+        let mut updates: Vec<(usize, Vec<PathBuf>, Vec<TrackId>)> = Vec::new();
+        for (list, query_text, tracks) in results {
+            let Some(playlist) = self.library.playlists.get(list) else {
+                continue;
+            };
+            // The query was edited or the playlist moved meanwhile; the
+            // next update has the right answer.
+            if playlist.smart_query.as_deref() != Some(query_text.as_str()) {
+                continue;
+            }
+            let mut old_ids = HashMap::new();
+            for (path, id) in playlist.tracks.iter().zip(playlist.ids.iter()) {
+                old_ids.insert(library::path_key(path), *id);
+            }
+            // Zero is replaced by `rebuild_locations` with a fresh,
+            // collision-free identity.
+            let ids: Vec<TrackId> = tracks
+                .iter()
+                .map(|path| {
+                    old_ids
+                        .get(&library::path_key(path))
+                        .copied()
+                        .unwrap_or(TrackId(0))
+                })
+                .collect();
+            if tracks != playlist.tracks || ids != playlist.ids {
+                updates.push((list, tracks, ids));
+            }
+        }
+        let changed = !updates.is_empty();
+        let mut selected_changed = false;
+        for (list, tracks, ids) in updates {
+            selected_changed |= list == self.library.selected;
+            let playlist = &mut self.library.playlists[list];
+            playlist.tracks = tracks;
+            playlist.ids = ids;
+            self.views.remove(&list);
+            self.indexing.remove(&list);
+        }
+        if changed {
+            self.library.rebuild_locations();
+            self.invalidate_search();
+            if selected_changed {
+                self.track_selection.clear();
+            }
+            self.save();
+            ctx.request_repaint();
+        }
+        if std::mem::take(&mut self.smart_refresh.report) {
+            self.status = if changed {
+                "Smart playlists updated".into()
+            } else {
+                "Smart playlists are already up to date".into()
+            };
+        }
+    }
+
     /// Rebuild smart playlists from the ordinary library playlists. Membership
     /// is materialized so sorting, playback order and stable IDs keep working;
     /// only the query editor changes the list contents.
+    /// The queries run on a background thread; `finish_smart_refresh` applies
+    /// the result. Some(false) means there is no smart playlist, Some(true)
+    /// that an update started (or will start after the running one).
     /// None means that source metadata is still being indexed. Retain the
     /// saved membership and IDs until every source playlist is ready.
     fn refresh_smart_playlists(&mut self, ctx: &egui::Context) -> Option<bool> {
@@ -2120,6 +2338,22 @@ impl Player {
         if waiting {
             return None;
         }
+        if self.smart_refresh.job.is_some() {
+            self.smart_refresh.again = true;
+            return Some(true);
+        }
+        let queries: Vec<(usize, String)> = self
+            .library
+            .playlists
+            .iter()
+            .enumerate()
+            .filter_map(|(list, playlist)| Some((list, playlist.smart_query.clone()?)))
+            .collect();
+        let stats = queries
+            .iter()
+            .any(|(_, query)| search::Query::compile(query).uses_stats());
+        // Copying the metadata is the only part on this thread; matching and
+        // sorting a large library happen in the background.
         let mut universe = Vec::new();
         let mut seen = HashSet::new();
         for (list, playlist) in self.library.playlists.iter().enumerate() {
@@ -2129,50 +2363,36 @@ impl Player {
             if let Some(view) = self.views.get(&list) {
                 for (path, info) in playlist.tracks.iter().zip(&view.tracks) {
                     if seen.insert(library::path_key(path)) {
-                        universe.push((path.as_path(), info));
+                        universe.push(SmartSource {
+                            path: path.clone(),
+                            info: info.clone(),
+                            stats: if stats {
+                                self.listening.stats(path)
+                            } else {
+                                search::Stats::default()
+                            },
+                        });
                     }
                 }
             }
         }
-        let mut updates: Vec<(usize, Vec<PathBuf>, Vec<TrackId>)> = Vec::new();
-        for (list, playlist) in self.library.playlists.iter().enumerate() {
-            let Some(query_text) = &playlist.smart_query else {
-                continue;
-            };
-            let mut old_ids = HashMap::new();
-            for (path, id) in playlist.tracks.iter().zip(playlist.ids.iter()) {
-                old_ids.insert(library::path_key(path), *id);
-            }
-            let tracks = smart_query_members(query_text, &universe);
-            let mut ids = Vec::new();
-            for path in &tracks {
-                // Zero is replaced by `rebuild_locations` with a fresh,
-                // collision-free identity.
-                ids.push(
-                    old_ids
-                        .get(&library::path_key(path))
-                        .copied()
-                        .unwrap_or(TrackId(0)),
-                );
-            }
-            if tracks != playlist.tracks || ids != playlist.ids {
-                updates.push((list, tracks, ids));
-            }
-        }
-        let changed = !updates.is_empty();
-        for (list, tracks, ids) in updates {
-            let playlist = &mut self.library.playlists[list];
-            playlist.tracks = tracks;
-            playlist.ids = ids;
-            self.views.remove(&list);
-            self.indexing.remove(&list);
-        }
-        if changed {
-            self.library.rebuild_locations();
-            self.invalidate_search();
-            self.track_selection.clear();
-        }
-        Some(changed)
+        let (tx, rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        let now = listening::now();
+        std::thread::spawn(move || {
+            let results: SmartResult = queries
+                .into_iter()
+                .map(|(list, query)| {
+                    let tracks = smart_query_members(&query, &universe, now);
+                    (list, query, tracks)
+                })
+                .collect();
+            let _ = tx.send(results);
+            repaint.request_repaint();
+        });
+        self.smart_refresh.job = Some(rx);
+        self.smart_refresh.started = Some(Instant::now());
+        Some(true)
     }
 
     /// Collect background ReplayGain scans without blocking the UI thread.
@@ -2304,9 +2524,7 @@ impl Player {
             }
             self.invalidate_search();
             // Fresh metadata can change which tracks a saved query matches.
-            if self.refresh_smart_playlists(ctx) == Some(true) {
-                self.save();
-            }
+            self.refresh_smart_playlists(ctx);
             self.refresh_queue_titles();
         }
         if let Some(id) = self.order_id()
@@ -3155,6 +3373,7 @@ impl Player {
         }
         self.import(dropped, ctx);
         self.finish_imports(ctx);
+        self.poll_smart_refresh(ctx);
         self.finish_playlist_io();
         self.finish_property_jobs();
         self.finish_tag_jobs(ctx);

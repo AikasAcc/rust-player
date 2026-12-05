@@ -80,8 +80,11 @@ The file picker accepts the formats listed under [Audio output](#audio-output). 
 Above the track list, **Artist**, **Album**, **Genre** and **Year** chips filter the
 current playlist. Clicking a chip again removes that filter; **All filters** expands
 the full cached list instead of only the most common values. Search also understands
-field names such as `artist:`, `genre:` and `year:`. A **smart playlist** stores a
-search so it can be refreshed later. You can select several rows with `Ctrl`/`Shift`
+field names such as `artist:`, `genre:` and `year:`, and foobar2000-style conditions
+in capital letters: `artist HAS beatles AND (date AFTER 1965 OR playcount GREATER 3)`,
+`genre MISSING`, `last_played DURING LAST 2 WEEKS`, ending with `SORT BY title` or
+`SORT DESCENDING BY date`. A **smart playlist** (autoplaylist) stores such a search and
+updates itself in the background when the library or the play counts change. You can select several rows with `Ctrl`/`Shift`
 clicks for bulk queue, favorite, remove and **Edit tags…** actions, and undo or redo
 playlist edits with `Ctrl+Z`/`Ctrl+Y` or the **Tools** menu.
 

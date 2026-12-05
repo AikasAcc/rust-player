@@ -48,7 +48,10 @@ impl Player {
                                     )
                                     .on_hover_text(
                                         "Search fields: artist:beatles album:\"help!\" \
-                                         -album:live OR file:flac. Ctrl+K to focus.",
+                                         -album:live OR file:flac.\n\
+                                         Conditions: artist HAS beatles AND (date AFTER 1965 \
+                                         OR playcount GREATER 3) SORT BY title.\n\
+                                         Ctrl+K to focus.",
                                     );
                                 if search.changed() {
                                     self.lyrics_expanded = false;

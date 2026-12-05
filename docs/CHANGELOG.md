@@ -13,6 +13,15 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Queries and autoplaylists**
+
+- **Added:** Search and smart playlists understand foobar2000-style conditions, written in capital letters: `HAS`, `IS`, `GREATER`, `LESS`, `EQUAL`, `AFTER`, `BEFORE`, `SINCE`, `MISSING`, `PRESENT` and `DURING LAST 2 WEEKS`, combined with `AND`, `OR`, `NOT` and brackets. Example: `artist HAS beatles AND (date AFTER 1965 OR playcount GREATER 3)`.
+- **Added:** `SORT BY field` or `SORT DESCENDING BY field` at the end sorts the search result or the smart playlist.
+- **Added:** Fields include title, artist, album, album artist, genre, date, track and disc number, length (`length LESS 3:00`), path, file name, play count, first played and last played.
+- **Changed:** Smart playlists now update themselves in the background: when tracks are added or their tags change, after a counted play when the query uses play statistics, and every ten minutes for `DURING LAST` queries. The window no longer waits for this on large libraries.
+- **Changed:** Nothing else: the simple search (`beatles help`, `artist:beatles -live`) works exactly as before. Lower-case words such as "is" or "has" stay normal search words.
+- **Still not included:** Ratings and the date a track was added (planned next), tag fields Rust Player does not read yet (they count as missing), and title formatting inside queries.
+
 **Testing without a window**
 
 - **Fixed:** Internet radio stations and tracks from media servers did not play: the player looked for them on disk and reported "Missing file". A library check could also mark them as missing.

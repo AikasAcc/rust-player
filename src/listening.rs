@@ -135,6 +135,16 @@ impl Listening {
         }
     }
 
+    /// Play count and times of the track at `path`, for queries.
+    pub fn stats(&self, path: &Path) -> crate::search::Stats {
+        self.song(path)
+            .map_or_else(Default::default, |song| crate::search::Stats {
+                plays: song.plays,
+                first: song.first,
+                last: song.last,
+            })
+    }
+
     /// Statistics of the song at `path`, whatever spelling was saved.
     pub fn song(&self, path: &Path) -> Option<&Song> {
         let saved = self.song_keys.get(&crate::library::path_key(path))?;

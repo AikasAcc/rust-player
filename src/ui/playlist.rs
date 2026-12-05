@@ -243,7 +243,13 @@ impl Player {
                 .as_ref()
                 .is_some_and(|cached| cached.list == list && cached.query == query)
         {
-            self.search_results = Some(SearchResults::new(list, query, playlist, view));
+            self.search_results = Some(SearchResults::new(
+                list,
+                query,
+                playlist,
+                view,
+                &self.listening,
+            ));
         }
         let filtered_rows = self
             .search_results

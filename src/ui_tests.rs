@@ -582,3 +582,157 @@ fn transport_buttons_and_search_work_on_a_playlist() {
         "others are hidden"
     );
 }
+
+/// Tagged test songs: (file, title, artist, year), 1 s each.
+fn tagged_songs(folder: &std::path::Path, songs: &[(&str, &str, &str, &str)]) -> Vec<PathBuf> {
+    use lofty::tag::ItemKey;
+    songs
+        .iter()
+        .map(|(file, title, artist, year)| {
+            let path = folder.join(file);
+            std::fs::write(&path, test_servers::wav(1.0)).unwrap();
+            tagging::write_fields(
+                &path,
+                &[
+                    (ItemKey::TrackTitle, (*title).into()),
+                    (ItemKey::TrackArtist, (*artist).into()),
+                    (ItemKey::RecordingDate, (*year).into()),
+                ],
+            )
+            .unwrap();
+            path
+        })
+        .collect()
+}
+
+#[test]
+fn query_language_filters_and_sorts_search_and_smart_playlists() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = tagged_songs(
+        folder.path(),
+        &[
+            ("a.wav", "Help", "The Beatles", "1965"),
+            ("b.wav", "Abbey Road Medley", "The Beatles", "1969"),
+            ("c.wav", "Waterloo", "ABBA", "1974"),
+            ("d.wav", "Twist and Shout", "The Beatles", "1963"),
+        ],
+    );
+    let mut test = TestPlayer::new();
+    let ctx = test.harness.ctx.clone();
+    test.player().import(files.clone(), &ctx);
+    test.wait_for("the import and its tags", |player| {
+        let list = player.library.selected;
+        player.imports.is_empty()
+            && player
+                .views
+                .get(&list)
+                .is_some_and(|view| view.tracks.len() == 4)
+    });
+
+    // A condition with brackets and SORT BY in the normal search box.
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    test.settle();
+    test.harness.event(egui::Event::Text(
+        "artist HAS beatles AND (date AFTER 1964 OR title IS twist and shout) \
+         SORT DESCENDING BY date"
+            .into(),
+    ));
+    test.settle();
+    test.wait_for("the search", |player| {
+        player
+            .search_results
+            .as_ref()
+            .is_some_and(|results| results.count == 3)
+    });
+    let titles = |player: &mut Player| -> Vec<String> {
+        let results = player.search_results.as_ref().unwrap();
+        let view = &player.views[&results.list];
+        results
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                PlaylistRow::Track(index) => Some(view.tracks[*index].title.clone()),
+                PlaylistRow::Album(_) => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        titles(test.player()),
+        ["Abbey Road Medley", "Help", "Twist and Shout"]
+    );
+    assert!(test.has_text("3 matching tracks"));
+    assert!(!test.has_text("Waterloo"), "ABBA is filtered out");
+    // The simple search still works as before.
+    test.player().track_search = "waterloo".into();
+    test.wait_for("the simple search", |player| {
+        player
+            .search_results
+            .as_ref()
+            .is_some_and(|results| results.count == 1 && results.query == "waterloo")
+    });
+    test.player().track_search.clear();
+    test.settle();
+
+    // A smart playlist from the sidebar, filled in the background.
+    test.click("Smart");
+    test.type_into("Playlist name", "Early Beatles");
+    test.type_into(
+        "Query",
+        "artist IS the beatles AND date BEFORE 1966 SORT BY date",
+    );
+    test.click("Save");
+    let smart = test.player().library.playlists.len() - 1;
+    test.wait_for("the smart playlist", |player| {
+        player.library.playlists[smart].tracks.len() == 2
+    });
+    let playlist = &test.player().library.playlists[smart];
+    assert_eq!(playlist.name, "Early Beatles");
+    assert_eq!(playlist.sort, Sort::Added, "SORT BY decides the order");
+    let names: Vec<_> = playlist
+        .tracks
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["d.wav", "a.wav"]);
+
+    // It updates itself when the library changes.
+    let more = tagged_songs(
+        folder.path(),
+        &[("e.wav", "Love Me Do", "The Beatles", "1962")],
+    );
+    let source = test
+        .player()
+        .library
+        .playlists
+        .iter()
+        .position(|playlist| playlist.smart_query.is_none())
+        .unwrap();
+    test.player().library.selected = source;
+    test.player().import(more, &ctx);
+    test.wait_for("the smart playlist to update", |player| {
+        player.library.playlists[smart].tracks.len() == 3
+    });
+    let first = &test.player().library.playlists[smart].tracks[0];
+    assert!(first.ends_with("e.wav"), "1962 comes first");
+
+    // Play statistics: a counted play moves a track into "played recently".
+    test.player().library.selected = smart;
+    test.player().dialogs.playlist_dialog = Some(PlaylistDialog::Smart {
+        target: Some(smart),
+        name: "Played lately".into(),
+        query: "last_played DURING LAST 2 WEEKS".into(),
+    });
+    test.settle();
+    test.click("Save");
+    test.wait_for("the empty played-lately list", |player| {
+        player.smart_refresh.job.is_none() && player.library.playlists[smart].tracks.is_empty()
+    });
+    test.player()
+        .listening
+        .record(files[2].clone(), "Waterloo", "ABBA");
+    test.player().smart_refresh.again = true;
+    test.wait_for("the played track", |player| {
+        player.library.playlists[smart].tracks == [files[2].clone()]
+    });
+}

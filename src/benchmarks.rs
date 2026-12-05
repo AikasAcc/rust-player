@@ -157,7 +157,13 @@ fn library_search_scale() {
         for _ in 0..7 {
             let start = Instant::now();
             // Quote the literal phrase so the query parser doesn't interpret NOT as an operator.
-            let result = SearchResults::new(0, black_box(r#""not present""#), &list, Some(&view));
+            let result = SearchResults::new(
+                0,
+                black_box(r#""not present""#),
+                &list,
+                Some(&view),
+                &Default::default(),
+            );
             assert_eq!(result.count, 0);
             record(&mut rows, "search", n, start.elapsed().as_micros());
         }
@@ -165,7 +171,13 @@ fn library_search_scale() {
         // same as the phrase, the query form does not explain a slowdown.
         for _ in 0..7 {
             let start = Instant::now();
-            let result = SearchResults::new(0, black_box("absent"), &list, Some(&view));
+            let result = SearchResults::new(
+                0,
+                black_box("absent"),
+                &list,
+                Some(&view),
+                &Default::default(),
+            );
             assert_eq!(result.count, 0);
             record(&mut rows, "search_word", n, start.elapsed().as_micros());
         }

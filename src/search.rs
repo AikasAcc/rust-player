@@ -1,12 +1,22 @@
-//! Small foobar-style query language for playlist filtering.
+//! A foobar-style query language for searching playlists and for smart
+//! playlists (autoplaylists).
 //!
-//! Plain words are ANDed and match any indexed field or the file path.
-//! Field filters (`title:`, `artist:`, `album:`, `albumartist:`, `genre:`,
-//! `year:`, `path:`, `file:`, `missing:`), quoted phrases, `OR`, `NOT` and a
-//! leading `-` are supported. This is pure UI logic; no decoder or audio code
-//! is involved.
+//! The simple search keeps working as before: plain words are ANDed and
+//! match any indexed field or the file path; `title:`, `artist:`, `album:`,
+//! `albumartist:`, `genre:`, `year:`, `path:`, `file:` and `missing:` filter
+//! one field; quoted phrases, `OR`, `NOT` and a leading `-` work too.
+//!
+//! On top of that come foobar's conditions, written with upper-case
+//! keywords so a normal search never triggers them by accident:
+//! `artist HAS beatles`, `%album artist% IS abba`, `year GREATER 1965`,
+//! `length LESS 3:00`, `date AFTER 1970`, `genre MISSING`,
+//! `playcount PRESENT`, `last_played DURING LAST 2 WEEKS`, brackets, and a
+//! final `SORT BY artist` or `SORT DESCENDING BY playcount`. This is pure
+//! UI logic; no decoder or audio code is involved.
 
 use crate::library::TrackInfo;
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +31,280 @@ enum Field {
     Path,
     Filename,
     Missing,
+    Disc,
+    Number,
+    Length,
+    PlayCount,
+    FirstPlayed,
+    LastPlayed,
+    /// A field Rust Player does not know (yet); it is always missing.
+    Unknown,
+}
+
+impl Field {
+    /// A field name in a condition: `artist`, `%album artist%`, `play_count`.
+    fn named(name: &str) -> Self {
+        let name: String = name
+            .trim_matches('%')
+            .chars()
+            .filter(|character| !matches!(character, ' ' | '_' | '-'))
+            .flat_map(char::to_lowercase)
+            .collect();
+        match name.as_str() {
+            "*" | "any" => Self::Any,
+            "title" => Self::Title,
+            "artist" => Self::Artist,
+            "album" => Self::Album,
+            "albumartist" => Self::AlbumArtist,
+            "genre" => Self::Genre,
+            "year" | "date" => Self::Year,
+            "path" => Self::Path,
+            "file" | "filename" => Self::Filename,
+            "disc" | "discnumber" => Self::Disc,
+            "track" | "tracknumber" => Self::Number,
+            "length" | "lengthseconds" | "duration" => Self::Length,
+            "playcount" | "plays" => Self::PlayCount,
+            "firstplayed" => Self::FirstPlayed,
+            "lastplayed" => Self::LastPlayed,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn uses_stats(self) -> bool {
+        matches!(self, Self::PlayCount | Self::FirstPlayed | Self::LastPlayed)
+    }
+
+    fn is_time(self) -> bool {
+        matches!(self, Self::FirstPlayed | Self::LastPlayed)
+    }
+}
+
+/// Play statistics of one track, from the listening history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub plays: u64,
+    /// Unix seconds; 0 when unknown.
+    pub first: u64,
+    pub last: u64,
+}
+
+/// One row as a query sees it.
+#[derive(Clone, Copy)]
+pub struct Item<'a> {
+    /// `None` for rows whose metadata has not been indexed yet; those are
+    /// still searchable by path and file name.
+    pub track: Option<&'a TrackInfo>,
+    pub path: &'a Path,
+    pub stats: Stats,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value<'a> {
+    Text(Cow<'a, str>),
+    Number(f64),
+    Missing,
+}
+
+fn text(value: &str) -> Value<'_> {
+    if value.trim().is_empty() {
+        Value::Missing
+    } else {
+        Value::Text(Cow::Borrowed(value))
+    }
+}
+
+fn number(value: Option<f64>) -> Value<'static> {
+    value.map_or(Value::Missing, Value::Number)
+}
+
+impl Item<'_> {
+    fn value(&self, field: Field) -> Value<'_> {
+        let track = self.track;
+        let string = |get: fn(&TrackInfo) -> &str| track.map_or(Value::Missing, |t| text(get(t)));
+        match field {
+            Field::Title => string(|t| &t.title),
+            Field::Artist => string(|t| &t.artist),
+            Field::Album => string(|t| &t.album),
+            Field::AlbumArtist => string(|t| &t.album_artist),
+            Field::Genre => string(|t| &t.genre),
+            Field::Year => number(track.and_then(|t| t.year).map(f64::from)),
+            Field::Disc => number(track.and_then(|t| t.disc).map(f64::from)),
+            Field::Number => number(track.and_then(|t| t.number).map(f64::from)),
+            Field::Length => number(track.and_then(|t| t.duration).map(|d| d.as_secs_f64())),
+            Field::Path | Field::Any => Value::Text(self.path.to_string_lossy()),
+            Field::Filename => self
+                .path
+                .file_name()
+                .map_or(Value::Missing, |name| Value::Text(name.to_string_lossy())),
+            Field::Missing => {
+                Value::Text(Cow::Borrowed(if track.is_some_and(|track| track.missing) {
+                    "true"
+                } else {
+                    "false"
+                }))
+            }
+            Field::PlayCount => Value::Number(self.stats.plays as f64),
+            Field::FirstPlayed => number((self.stats.first > 0).then_some(self.stats.first as f64)),
+            Field::LastPlayed => number((self.stats.last > 0).then_some(self.stats.last as f64)),
+            Field::Unknown => Value::Missing,
+        }
+    }
+
+    /// The text fields `* HAS` and `* IS` look at.
+    fn texts(&self) -> Vec<Value<'_>> {
+        [
+            Field::Title,
+            Field::Artist,
+            Field::Album,
+            Field::AlbumArtist,
+            Field::Genre,
+            Field::Year,
+            Field::Path,
+        ]
+        .into_iter()
+        .map(|field| self.value(field))
+        .collect()
+    }
+}
+
+fn as_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Text(text) => Some(text.to_lowercase()),
+        Value::Number(number) if number.fract() == 0.0 => Some(format!("{number:.0}")),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Missing => None,
+    }
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => Some(*number),
+        Value::Text(text) => parse_number(text),
+        Value::Missing => None,
+    }
+}
+
+/// `42`, `3.5`, `3:30` (minutes:seconds) or `1:02:03`; a date such as
+/// `1965-08-06` gives its year.
+fn parse_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.contains(':') {
+        let mut total = 0.0;
+        for part in text.split(':') {
+            total = total * 60.0 + part.trim().parse::<f64>().ok()?;
+        }
+        return Some(total);
+    }
+    if let Ok(number) = text.parse() {
+        return Some(number);
+    }
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Days since 1970-01-01 for a date in the proleptic Gregorian calendar.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let month = (month + 9) % 12;
+    let of_year = (153 * month + 2) / 5 + day - 1;
+    let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    era * 146_097 + of_era_days - 719_468
+}
+
+/// The span of `2024`, `2024-05` or `2024-05-01` in Unix seconds (UTC),
+/// as start and end (exclusive).
+fn parse_date(text: &str) -> Option<(f64, f64)> {
+    let parts: Vec<i64> = text
+        .trim()
+        .split(['-', '/', '.'])
+        .map(|part| part.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let day = 86_400.0;
+    let start = |year, month, day_of_month| days_from_civil(year, month, day_of_month) as f64 * day;
+    match parts[..] {
+        [year] if year > 0 => Some((start(year, 1, 1), start(year + 1, 1, 1))),
+        [year, month] if (1..=12).contains(&month) => {
+            let (next_year, next_month) = if month == 12 {
+                (year + 1, 1)
+            } else {
+                (year, month + 1)
+            };
+            Some((start(year, month, 1), start(next_year, next_month, 1)))
+        }
+        [year, month, day_of_month]
+            if (1..=12).contains(&month) && (1..=31).contains(&day_of_month) =>
+        {
+            let first = start(year, month, day_of_month);
+            Some((first, first + day))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Op {
+    Has(String),
+    Is(String),
+    Greater(f64),
+    Less(f64),
+    Equal(f64),
+    Missing,
+    Present,
+    /// Later than the end of the span.
+    After(f64),
+    /// Earlier than the start of the span.
+    Before(f64),
+    /// At or after the start of the span.
+    Since(f64),
+    /// Within this many seconds before now.
+    During(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Test {
+    field: Field,
+    op: Op,
+}
+
+impl Test {
+    fn matches(&self, item: &Item, now: u64) -> bool {
+        if self.field == Field::Any {
+            return match &self.op {
+                Op::Has(wanted) => item
+                    .texts()
+                    .iter()
+                    .any(|value| as_text(value).is_some_and(|text| text.contains(wanted))),
+                Op::Is(wanted) => item
+                    .texts()
+                    .iter()
+                    .any(|value| as_text(value).is_some_and(|text| text == *wanted)),
+                _ => false,
+            };
+        }
+        let value = item.value(self.field);
+        let missing =
+            value == Value::Missing || (self.field == Field::PlayCount && item.stats.plays == 0);
+        match &self.op {
+            Op::Missing => missing,
+            Op::Present => !missing,
+            Op::Has(wanted) => as_text(&value).is_some_and(|text| text.contains(wanted)),
+            Op::Is(wanted) => as_text(&value).is_some_and(|text| text == *wanted),
+            Op::Greater(limit) => as_number(&value).is_some_and(|value| value > *limit),
+            Op::Less(limit) => as_number(&value).is_some_and(|value| value < *limit),
+            Op::Equal(limit) => as_number(&value).is_some_and(|value| value == *limit),
+            Op::After(limit) => as_number(&value).is_some_and(|value| value >= *limit),
+            Op::Before(limit) => as_number(&value).is_some_and(|value| value < *limit),
+            Op::Since(limit) => as_number(&value).is_some_and(|value| value >= *limit),
+            Op::During(seconds) => {
+                let now = now as f64;
+                self.field.is_time()
+                    && as_number(&value)
+                        .is_some_and(|value| value >= now - seconds && value <= now + 60.0)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,35 +314,124 @@ struct Clause {
     negate: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Query {
-    /// OR-ed groups; clauses inside a group are AND-ed.
-    groups: Vec<Vec<Clause>>,
+#[derive(Clone, Debug, PartialEq)]
+enum Node {
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Not(Box<Node>),
+    Clause(Clause),
+    Test(Test),
 }
 
+impl Node {
+    fn matches(&self, item: &Item, now: u64) -> bool {
+        match self {
+            Self::And(nodes) => nodes.iter().all(|node| node.matches(item, now)),
+            Self::Or(nodes) => nodes.iter().any(|node| node.matches(item, now)),
+            Self::Not(node) => !node.matches(item, now),
+            Self::Clause(clause) => clause.matches(item.track, item.path),
+            Self::Test(test) => test.matches(item, now),
+        }
+    }
+
+    fn uses_stats(&self) -> bool {
+        match self {
+            Self::And(nodes) | Self::Or(nodes) => nodes.iter().any(Self::uses_stats),
+            Self::Not(node) => node.uses_stats(),
+            Self::Clause(_) => false,
+            Self::Test(test) => test.field.uses_stats(),
+        }
+    }
+
+    fn uses_time(&self) -> bool {
+        match self {
+            Self::And(nodes) | Self::Or(nodes) => nodes.iter().any(Self::uses_time),
+            Self::Not(node) => node.uses_time(),
+            Self::Clause(_) => false,
+            Self::Test(test) => matches!(test.op, Op::During(_)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SortBy {
+    field: Field,
+    descending: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Query {
+    /// `None` matches everything.
+    root: Option<Node>,
+    sort: Option<SortBy>,
+    /// Unix seconds that `DURING LAST` counts back from.
+    now: u64,
+}
+
+/// Splits on white space outside quotes, keeping the quotes in the token so
+/// toggle_clause can rebuild the query without breaking multi-word values.
 fn tokens(input: &str) -> Vec<String> {
+    lex(input, false)
+        .into_iter()
+        .map(|token| token.text)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Token {
+    text: String,
+    /// Written in quotes or `%…%`: never a keyword.
+    literal: bool,
+}
+
+/// Like `tokens`, but with `brackets` also splits off `(` and `)` and keeps
+/// `%album artist%` together.
+fn lex(input: &str, brackets: bool) -> Vec<Token> {
     let mut result = Vec::new();
     let mut current = String::new();
-    let mut quoted = false;
+    let mut literal = false;
+    let mut closing = None;
+    let push = |current: &mut String, literal: &mut bool, result: &mut Vec<Token>| {
+        if !current.is_empty() {
+            result.push(Token {
+                text: std::mem::take(current),
+                literal: std::mem::take(literal),
+            });
+        }
+    };
     for character in input.chars() {
+        if let Some(end) = closing {
+            current.push(character);
+            if character == end {
+                closing = None;
+            }
+            continue;
+        }
         match character {
             '"' => {
-                // Keep the quote in the token so toggle_clause can rebuild the
-                // query without breaking multi-word values already in it.
                 current.push(character);
-                quoted = !quoted;
+                literal = true;
+                closing = Some('"');
             }
-            character if character.is_whitespace() && !quoted => {
-                if !current.is_empty() {
-                    result.push(std::mem::take(&mut current));
-                }
+            '%' if brackets && current.is_empty() => {
+                current.push(character);
+                literal = true;
+                closing = Some('%');
+            }
+            '(' | ')' if brackets => {
+                push(&mut current, &mut literal, &mut result);
+                result.push(Token {
+                    text: character.to_string(),
+                    literal: false,
+                });
+            }
+            character if character.is_whitespace() => {
+                push(&mut current, &mut literal, &mut result);
             }
             character => current.push(character),
         }
     }
-    if !current.is_empty() {
-        result.push(current);
-    }
+    push(&mut current, &mut literal, &mut result);
     result
 }
 
@@ -96,56 +469,327 @@ fn parse_clause(token: &str) -> (Field, String, bool) {
     (Field::Any, unquote(token).to_owned(), leading_not)
 }
 
+const OPERATORS: [&str; 11] = [
+    "HAS", "IS", "GREATER", "LESS", "EQUAL", "MISSING", "PRESENT", "AFTER", "BEFORE", "SINCE",
+    "DURING",
+];
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+impl Parser {
+    fn peek(&self, offset: usize) -> Option<&Token> {
+        self.tokens.get(self.at + offset)
+    }
+
+    /// True when the token at `offset` is the bare keyword `word`.
+    fn is(&self, offset: usize, word: &str) -> bool {
+        self.peek(offset)
+            .is_some_and(|token| !token.literal && token.text == word)
+    }
+
+    /// AND, OR and NOT keep working in any letter case, as before.
+    fn is_logic(&self, offset: usize, word: &str) -> bool {
+        self.peek(offset)
+            .is_some_and(|token| !token.literal && token.text.eq_ignore_ascii_case(word))
+    }
+
+    fn is_operator(&self, offset: usize) -> bool {
+        OPERATORS.iter().any(|word| self.is(offset, word))
+    }
+
+    fn at_sort(&self) -> bool {
+        self.is(0, "SORT")
+            && (self.is(1, "BY") || self.is(1, "ASCENDING") || self.is(1, "DESCENDING"))
+    }
+
+    /// Ends an AND group: `OR`, `)`, `SORT BY` or the end.
+    fn group_ends(&self) -> bool {
+        self.peek(0).is_none() || self.is_logic(0, "OR") || self.is(0, ")") || self.at_sort()
+    }
+
+    fn or(&mut self, depth: usize) -> Option<Node> {
+        let mut nodes = Vec::new();
+        loop {
+            nodes.extend(self.and(depth));
+            if self.is_logic(0, "OR") {
+                self.at += 1;
+            } else if self.is(0, ")") && depth == 0 {
+                // A stray closing bracket is skipped.
+                self.at += 1;
+            } else {
+                break;
+            }
+        }
+        match nodes.len() {
+            0 => None,
+            1 => nodes.pop(),
+            _ => Some(Node::Or(nodes)),
+        }
+    }
+
+    fn and(&mut self, depth: usize) -> Option<Node> {
+        let mut nodes = Vec::new();
+        while !self.group_ends() {
+            if self.is_logic(0, "AND") || self.is(0, "&&") {
+                self.at += 1;
+                continue;
+            }
+            nodes.extend(self.not(depth));
+        }
+        match nodes.len() {
+            0 => None,
+            1 => nodes.pop(),
+            _ => Some(Node::And(nodes)),
+        }
+    }
+
+    fn not(&mut self, depth: usize) -> Option<Node> {
+        if self.is_logic(0, "NOT") {
+            self.at += 1;
+            if self.group_ends() {
+                return None;
+            }
+            return self.not(depth).map(|node| match node {
+                Node::Not(inner) => *inner,
+                Node::Clause(clause) => Node::Clause(Clause {
+                    negate: !clause.negate,
+                    ..clause
+                }),
+                node => Node::Not(Box::new(node)),
+            });
+        }
+        self.primary(depth)
+    }
+
+    fn primary(&mut self, depth: usize) -> Option<Node> {
+        if self.is(0, "(") {
+            self.at += 1;
+            let node = self.or(depth + 1);
+            if self.is(0, ")") {
+                self.at += 1;
+            }
+            return node;
+        }
+        if self.is(0, "ALL") {
+            self.at += 1;
+            return Some(Node::And(Vec::new()));
+        }
+        if self.is_operator(1) {
+            return self.test();
+        }
+        let token = self.peek(0)?.text.clone();
+        self.at += 1;
+        let (field, value, negate) = parse_clause(&token);
+        if value.is_empty() {
+            return None;
+        }
+        if field == Field::Missing
+            && !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "true" | "yes" | "1" | "false" | "no" | "0"
+            )
+        {
+            // A typo such as `missing:tru` must not silently invert the filter.
+            return None;
+        }
+        Some(Node::Clause(Clause {
+            field,
+            value: value.to_lowercase(),
+            negate,
+        }))
+    }
+
+    /// The words of a HAS or IS value, up to the next keyword or condition.
+    fn words(&mut self) -> String {
+        let mut words = Vec::new();
+        while !self.group_ends()
+            && !self.is(0, "AND")
+            && !self.is(0, "NOT")
+            && !self.is(0, "&&")
+            && !self.is_operator(1)
+        {
+            words.push(unquote(&self.tokens[self.at].text).to_owned());
+            self.at += 1;
+        }
+        words.join(" ").to_lowercase()
+    }
+
+    /// One value after a comparison, if it is not a keyword.
+    fn value(&mut self) -> Option<String> {
+        if self.group_ends() || self.is(0, "AND") || self.is(0, "NOT") {
+            return None;
+        }
+        let value = unquote(&self.tokens[self.at].text).to_owned();
+        self.at += 1;
+        Some(value)
+    }
+
+    fn test(&mut self) -> Option<Node> {
+        let field = Field::named(&self.tokens[self.at].text);
+        let operator = self.tokens[self.at + 1].text.clone();
+        self.at += 2;
+        let span = |field: Field, value: &str| -> Option<(f64, f64)> {
+            if field.is_time() {
+                parse_date(value)
+            } else {
+                parse_number(value).map(|number| (number, number))
+            }
+        };
+        let op = match operator.as_str() {
+            "HAS" => Op::Has(Some(self.words()).filter(|words| !words.is_empty())?),
+            "IS" => Op::Is(Some(self.words()).filter(|words| !words.is_empty())?),
+            "MISSING" => Op::Missing,
+            "PRESENT" => Op::Present,
+            "GREATER" => Op::Greater(parse_number(&self.value()?)?),
+            "LESS" => Op::Less(parse_number(&self.value()?)?),
+            "EQUAL" => Op::Equal(parse_number(&self.value()?)?),
+            "AFTER" => {
+                let (start, end) = span(field, &self.value()?)?;
+                // A plain number is a point: AFTER 1965 means later than it.
+                Op::After(if start == end { end + 1.0 } else { end })
+            }
+            "BEFORE" => Op::Before(span(field, &self.value()?)?.0),
+            "SINCE" => Op::Since(span(field, &self.value()?)?.0),
+            "DURING" => {
+                if self.is(0, "LAST") {
+                    self.at += 1;
+                }
+                let count = match self
+                    .peek(0)
+                    .and_then(|token| token.text.parse::<f64>().ok())
+                {
+                    Some(count) => {
+                        self.at += 1;
+                        count
+                    }
+                    None => 1.0,
+                };
+                let unit = self.value()?.to_ascii_uppercase();
+                let seconds = match unit.trim_end_matches('S') {
+                    "SECOND" => 1.0,
+                    "MINUTE" => 60.0,
+                    "HOUR" => 3_600.0,
+                    "DAY" => 86_400.0,
+                    "WEEK" => 604_800.0,
+                    "MONTH" => 2_629_746.0,
+                    "YEAR" => 31_556_952.0,
+                    _ => return None,
+                };
+                Op::During(count * seconds)
+            }
+            _ => return None,
+        };
+        Some(Node::Test(Test { field, op }))
+    }
+
+    fn sort(&mut self) -> Option<SortBy> {
+        if !self.at_sort() {
+            return None;
+        }
+        self.at += 1;
+        let descending = self.is(0, "DESCENDING");
+        if self.is(0, "ASCENDING") || descending {
+            self.at += 1;
+        }
+        if self.is(0, "BY") {
+            self.at += 1;
+        }
+        let field = Field::named(&self.peek(0)?.text);
+        Some(SortBy { field, descending })
+    }
+}
+
+fn compare_values(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Missing, Value::Missing) => Ordering::Equal,
+        (Value::Missing, _) => Ordering::Greater,
+        (_, Value::Missing) => Ordering::Less,
+        (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
+        (Value::Number(_), Value::Text(_)) => Ordering::Less,
+        (Value::Text(_), Value::Number(_)) => Ordering::Greater,
+        (Value::Text(a), Value::Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+    }
+}
+
 impl Query {
     pub fn compile(input: &str) -> Self {
-        let mut groups = vec![Vec::new()];
-        let mut negate = false;
-        for token in tokens(input) {
-            if token.eq_ignore_ascii_case("OR") {
-                groups.push(Vec::new());
-                negate = false;
-                continue;
-            }
-            if token.eq_ignore_ascii_case("AND") || token == "&&" {
-                continue;
-            }
-            if token.eq_ignore_ascii_case("NOT") {
-                negate = !negate;
-                continue;
-            }
-            let (field, value, leading_not) = parse_clause(&token);
-            if value.is_empty() {
-                continue;
-            }
-            if field == Field::Missing
-                && !matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "true" | "yes" | "1" | "false" | "no" | "0"
-                )
-            {
-                // A typo such as `missing:tru` must not silently invert the filter.
-                continue;
-            }
-            groups.last_mut().expect("at least one group").push(Clause {
-                field,
-                value: value.to_lowercase(),
-                negate: negate ^ leading_not,
-            });
-            negate = false;
+        Self::compile_at(input, crate::listening::now())
+    }
+
+    pub fn compile_at(input: &str, now: u64) -> Self {
+        let mut parser = Parser {
+            tokens: lex(input, true),
+            at: 0,
+        };
+        let mut root = parser.or(0);
+        let sort = parser.sort();
+        if matches!(&root, Some(Node::And(nodes)) if nodes.is_empty()) {
+            root = None;
         }
-        groups.retain(|group| !group.is_empty());
-        Self { groups }
+        Self { root, sort, now }
+    }
+
+    /// True when the query has no condition and matches everything.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+
+    /// True when the query needs play statistics (play count, first or last
+    /// played) to match or sort.
+    pub fn uses_stats(&self) -> bool {
+        self.root.as_ref().is_some_and(Node::uses_stats)
+            || self
+                .sort
+                .as_ref()
+                .is_some_and(|sort| sort.field.uses_stats())
+    }
+
+    /// True when the result changes with the clock (`DURING LAST …`).
+    pub fn uses_time(&self) -> bool {
+        self.root.as_ref().is_some_and(Node::uses_time)
+    }
+
+    /// True when the query ends with `SORT BY`.
+    pub fn sorts(&self) -> bool {
+        self.sort.is_some()
     }
 
     /// `track` is `None` for rows whose metadata has not been indexed yet;
     /// those are still searchable by path and file name.
+    #[cfg(test)]
     pub fn matches(&self, track: Option<&TrackInfo>, path: &Path) -> bool {
-        if self.groups.is_empty() {
-            return true;
+        self.matches_item(&Item {
+            track,
+            path,
+            stats: Stats::default(),
+        })
+    }
+
+    pub fn matches_item(&self, item: &Item) -> bool {
+        self.root
+            .as_ref()
+            .is_none_or(|root| root.matches(item, self.now))
+    }
+
+    /// The order `SORT BY` asks for; equal rows keep their order.
+    pub fn compare(&self, a: &Item, b: &Item) -> Ordering {
+        let Some(sort) = &self.sort else {
+            return Ordering::Equal;
+        };
+        let order = compare_values(&a.value(sort.field), &b.value(sort.field));
+        if sort.descending {
+            // Missing values stay at the end either way.
+            match (a.value(sort.field), b.value(sort.field)) {
+                (Value::Missing, _) | (_, Value::Missing) => order,
+                _ => order.reverse(),
+            }
+        } else {
+            order
         }
-        self.groups
-            .iter()
-            .any(|group| group.iter().all(|clause| clause.matches(track, path)))
     }
 }
 
@@ -177,6 +821,7 @@ impl Clause {
                 Some(track) => track.search_key.contains(&self.value),
                 None => contains(&path.to_string_lossy()),
             },
+            _ => false,
         };
         found != self.negate
     }
@@ -460,7 +1105,14 @@ mod tests {
     #[test]
     fn plain_quoted_phrases_match_without_their_quotes() {
         let query = Query::compile("\"the beatles\"");
-        assert_eq!(query.groups[0][0].value, "the beatles");
+        assert_eq!(
+            query.root,
+            Some(Node::Clause(Clause {
+                field: Field::Any,
+                value: "the beatles".into(),
+                negate: false
+            }))
+        );
         assert!(query.matches(Some(&track()), Path::new("x.flac")));
 
         let excluded = Query::compile("-\"the beatles\"");
@@ -470,9 +1122,9 @@ mod tests {
 
     #[test]
     fn unknown_missing_values_are_ignored_instead_of_disabling_the_filter() {
-        assert!(Query::compile("missing:tru").groups.is_empty());
+        assert!(Query::compile("missing:tru").is_empty());
         assert!(Query::compile("missing:tru").matches(Some(&track()), Path::new("x.flac")));
-        assert_eq!(Query::compile("missing:false").groups[0][0].value, "false");
+        assert!(!Query::compile("missing:false").is_empty());
     }
 
     #[test]
@@ -512,5 +1164,158 @@ mod tests {
         };
         assert!(Query::compile("soundtracks").matches(Some(&unprepared), path));
         assert!(Query::compile("path:soundtracks").matches(Some(&unprepared), path));
+    }
+
+    fn song(title: &str, artist: &str, year: u16, seconds: u64) -> TrackInfo {
+        let mut info = TrackInfo {
+            title: title.into(),
+            artist: artist.into(),
+            album: "Album".into(),
+            year: Some(year),
+            duration: Some(std::time::Duration::from_secs(seconds)),
+            number: Some(3),
+            ..Default::default()
+        };
+        info.prepare_search(Path::new("x.flac"));
+        info
+    }
+
+    fn item<'a>(track: &'a TrackInfo, stats: Stats) -> Item<'a> {
+        Item {
+            track: Some(track),
+            path: Path::new("Music/x.flac"),
+            stats,
+        }
+    }
+
+    const NOW: u64 = 1_780_000_000;
+
+    fn check(query: &str, track: &TrackInfo, stats: Stats) -> bool {
+        Query::compile_at(query, NOW).matches_item(&item(track, stats))
+    }
+
+    #[test]
+    fn conditions_compare_text_numbers_and_presence() {
+        let help = song("Help!", "The Beatles", 1965, 139);
+        let none = Stats::default();
+        assert!(check("artist HAS beatles", &help, none));
+        assert!(check("artist HAS the beat", &help, none));
+        assert!(check("%artist% IS the beatles", &help, none));
+        assert!(!check("artist IS beatles", &help, none));
+        assert!(check("date AFTER 1964", &help, none));
+        assert!(!check("date AFTER 1965", &help, none));
+        assert!(check("date SINCE 1965", &help, none));
+        assert!(check("year BEFORE 1966 AND year GREATER 1960", &help, none));
+        assert!(check("length LESS 2:30", &help, none));
+        assert!(!check("length GREATER 3:00", &help, none));
+        assert!(check("tracknumber EQUAL 3", &help, none));
+        assert!(check("genre MISSING", &help, none));
+        assert!(check("title PRESENT", &help, none));
+        assert!(check("rating MISSING", &help, none));
+        assert!(!check("rating GREATER 3", &help, none));
+        assert!(check("* HAS help", &help, none));
+        assert!(check("ALL", &help, none));
+    }
+
+    #[test]
+    fn brackets_not_and_or_combine_conditions() {
+        let help = song("Help!", "The Beatles", 1965, 139);
+        let none = Stats::default();
+        assert!(check(
+            "artist HAS beatles AND (date AFTER 1970 OR title IS help!)",
+            &help,
+            none
+        ));
+        assert!(!check(
+            "artist HAS beatles AND (date AFTER 1970 OR title IS yesterday)",
+            &help,
+            none
+        ));
+        assert!(check("NOT (artist HAS abba OR genre PRESENT)", &help, none));
+        assert!(!check("NOT artist HAS beatles", &help, none));
+        // Without AND, a new condition starts after the value.
+        assert!(check("artist HAS beatles title HAS help", &help, none));
+        assert!(!check(
+            "artist HAS beatles title HAS yesterday",
+            &help,
+            none
+        ));
+        // Old and new syntax mix.
+        assert!(check("help year GREATER 1960", &help, none));
+        assert!(check("-abba (artist:beatles)", &help, none));
+        // Lower-case words are plain search words, not keywords.
+        assert!(!check("beatles is great", &help, none));
+        // Brackets that do not close are forgiven.
+        assert!(check("(artist HAS beatles", &help, none));
+        assert!(check("artist HAS beatles)", &help, none));
+    }
+
+    #[test]
+    fn play_statistics_and_time_spans() {
+        let help = song("Help!", "The Beatles", 1965, 139);
+        let day = 86_400;
+        let recent = Stats {
+            plays: 4,
+            first: NOW - 40 * day,
+            last: NOW - 3 * day,
+        };
+        let never = Stats::default();
+        assert!(check("playcount GREATER 3", &help, recent));
+        assert!(check("play_count MISSING", &help, never));
+        assert!(check("playcount LESS 1", &help, never));
+        assert!(check("last_played DURING LAST 1 WEEK", &help, recent));
+        assert!(!check("last_played DURING LAST 2 DAYS", &help, recent));
+        assert!(!check("%first played% DURING LAST 2 WEEKS", &help, recent));
+        assert!(!check("last_played DURING LAST 2 WEEKS", &help, never));
+        assert!(check("last_played AFTER 2025", &help, recent));
+        assert!(check("last_played BEFORE 2027-01-01", &help, recent));
+        assert!(!check("last_played SINCE 2027", &help, recent));
+        let query = Query::compile_at("last_played DURING LAST 2 WEEKS", NOW);
+        assert!(query.uses_stats() && query.uses_time());
+        assert!(!Query::compile("artist HAS x").uses_stats());
+    }
+
+    #[test]
+    fn dates_are_read_as_spans() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(parse_date("2024"), Some((1_704_067_200.0, 1_735_689_600.0)));
+        assert_eq!(
+            parse_date("2024-02"),
+            Some((1_706_745_600.0, 1_709_251_200.0))
+        );
+        assert_eq!(parse_date("2024-13"), None);
+        assert_eq!(parse_number("3:30"), Some(210.0));
+        assert_eq!(parse_number("1965-08-06"), Some(1965.0));
+    }
+
+    #[test]
+    fn sort_by_orders_rows_and_keeps_missing_values_last() {
+        let a = song("A", "Zed", 1990, 100);
+        let b = song("B", "Abba", 1970, 300);
+        let mut c = song("C", "Moby", 1980, 200);
+        c.year = None;
+        let stats = |plays| Stats {
+            plays,
+            ..Stats::default()
+        };
+        let items = [item(&a, stats(1)), item(&b, stats(9)), item(&c, stats(5))];
+        let order = |text: &str| {
+            let query = Query::compile_at(text, NOW);
+            assert!(query.sorts(), "{text}");
+            let mut rows: Vec<&Item> = items.iter().collect();
+            rows.sort_by(|x, y| query.compare(x, y));
+            rows.iter()
+                .map(|item| item.track.unwrap().title.clone())
+                .collect::<String>()
+        };
+        assert_eq!(order("ALL SORT BY artist"), "BCA");
+        assert_eq!(order("SORT BY date"), "BAC");
+        assert_eq!(order("SORT DESCENDING BY date"), "ABC");
+        assert_eq!(order("ALL SORT DESCENDING BY playcount"), "BCA");
+        assert_eq!(order("length GREATER 50 SORT ASCENDING BY length"), "ACB");
+        let query = Query::compile_at("artist HAS a SORT BY title", NOW);
+        assert!(query.matches_item(&items[1]));
+        assert!(!Query::compile("sort by title").sorts());
     }
 }

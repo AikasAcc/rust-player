@@ -68,13 +68,26 @@ impl Player {
                         .open(&mut open)
                         .collapsible(false)
                         .show(ctx, |ui| {
-                            ui.label("Playlist name");
-                            ui.text_edit_singleline(name);
-                            ui.label("Query");
-                            ui.text_edit_singleline(query);
+                            let label = ui.label("Playlist name");
+                            ui.text_edit_singleline(name).labelled_by(label.id);
+                            let label = ui.label("Query");
+                            ui.add(
+                                egui::TextEdit::singleline(query)
+                                    .desired_width(420.0)
+                                    .hint_text("artist HAS beatles AND date BEFORE 1970"),
+                            )
+                            .labelled_by(label.id);
                             ui.small(
-                                "Fields: title, artist, album, albumartist, path, file, missing\n\
-                                 Example: artist:\"Miles Davis\" OR album:\"Kind of Blue\"",
+                                "Simple: artist:\"Miles Davis\" OR album:\"Kind of Blue\" -live\n\
+                                 Conditions: FIELD HAS / IS text, FIELD GREATER / LESS / EQUAL \
+                                 number,\nFIELD AFTER / BEFORE / SINCE date, FIELD MISSING / \
+                                 PRESENT, FIELD DURING LAST 2 WEEKS;\n\
+                                 combine with AND, OR, NOT and brackets; end with SORT BY \
+                                 FIELD or SORT DESCENDING BY FIELD.\n\
+                                 Fields: title, artist, album, album artist, genre, date, \
+                                 tracknumber, disc, length,\npath, filename, playcount, \
+                                 first_played, last_played.\n\
+                                 The playlist updates itself when the library changes.",
                             );
                             ui.horizontal(|ui| {
                                 submit = ui
@@ -85,10 +98,16 @@ impl Player {
                         });
                     if submit {
                         let query = query.trim().to_owned();
+                        // SORT BY decides the order, so the list shows it as is.
+                        let sorted = search::Query::compile(&query).sorts();
                         if let Some(list) = *target {
                             let playlist = &mut self.library.playlists[list];
                             playlist.name = name.trim().to_owned();
                             playlist.smart_query = Some(query);
+                            if sorted {
+                                playlist.sort = Sort::Added;
+                                playlist.descending = false;
+                            }
                         } else {
                             self.library.playlists.push(Playlist {
                                 ids: Vec::new(),
@@ -96,7 +115,7 @@ impl Player {
                                 tracks: Vec::new(),
                                 pinned: false,
                                 sidebar_position: None,
-                                sort: Sort::Album,
+                                sort: if sorted { Sort::Added } else { Sort::Album },
                                 descending: false,
                                 sort_format: String::new(),
                                 smart_query: Some(query),
