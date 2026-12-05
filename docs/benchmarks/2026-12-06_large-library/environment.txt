@@ -1,0 +1,9 @@
+date=2026-12-06
+before=feb114e (script panels), benchmark file from this change, sequential load shim
+after=feature/large-libraries working tree on top of feb114e
+rustc=rustc 1.100.0 (0ef1bc386 2026-11-09)
+cpu=AMD Ryzen 7 5700X (8 cores / 16 threads)
+ram=31.93 GiB
+os=Windows 11 Pro
+profile=release, --test-threads=1, three runs each
+units=value is microseconds, except rows ending in _mib (MiB of working set added)

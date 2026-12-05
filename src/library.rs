@@ -11,6 +11,45 @@ use std::{
 /// Normalized key used by every path lookup. Components remove separator
 /// differences; Windows additionally ignores letter case.
 pub(crate) fn path_key(path: &Path) -> String {
+    #[cfg(windows)]
+    if let Some(key) = drive_path_key(path) {
+        return key;
+    }
+    components_key(path)
+}
+
+/// `path_key` for the common `X:\...` path without walking `components()`,
+/// which took most of the time of a statistics query over a large library.
+/// Gives exactly what `components_key` gives, or `None` for other paths.
+#[cfg(windows)]
+fn drive_path_key(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    let bytes = text.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+    {
+        return None;
+    }
+    let mut value = String::with_capacity(text.len() + 8);
+    value.push_str(&text[..2]);
+    value.push_str("|\\|");
+    for part in text[3..].split(['\\', '/']) {
+        if !part.is_empty() && part != "." {
+            value.push_str(part);
+            value.push('|');
+        }
+    }
+    if value.is_ascii() {
+        value.make_ascii_lowercase();
+        Some(value)
+    } else {
+        Some(value.to_lowercase())
+    }
+}
+
+fn components_key(path: &Path) -> String {
     let mut value = String::new();
     for component in path.components() {
         value.push_str(&component.as_os_str().to_string_lossy());
@@ -325,35 +364,43 @@ pub struct ViewSpec<'a> {
 
 /// Case-sensitive text order in which digit runs compare as numbers, so
 /// "9" sorts before "10".
+///
+/// Works on bytes without allocating: UTF-8 keeps the order of characters,
+/// and an ASCII digit never occurs inside a longer character.
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    use std::cmp::Ordering;
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let digits_end = |text: &[u8], from: usize| {
+        from + text[from..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    fn without_zeros(digits: &[u8]) -> &[u8] {
+        let zeros = digits.iter().take_while(|&&byte| byte == b'0').count();
+        &digits[zeros..]
+    }
+    let (mut i, mut j) = (0, 0);
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
+        match (a.get(i), b.get(j)) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut digits = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        digits.push(c);
-                        it.next();
-                    }
-                    digits
-                };
-                let (x, y) = (take(&mut a), take(&mut b));
-                let (tx, ty) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
-                let ordering = tx.len().cmp(&ty.len()).then(tx.cmp(ty));
+                let (end_a, end_b) = (digits_end(a, i), digits_end(b, j));
+                let (x, y) = (without_zeros(&a[i..end_a]), without_zeros(&b[j..end_b]));
+                let ordering = x.len().cmp(&y.len()).then(x.cmp(y));
                 if ordering.is_ne() {
                     return ordering;
                 }
+                (i, j) = (end_a, end_b);
             }
             (Some(x), Some(y)) => {
                 if x != y {
-                    return x.cmp(&y);
+                    return x.cmp(y);
                 }
-                a.next();
-                b.next();
+                i += 1;
+                j += 1;
             }
         }
     }
@@ -1457,6 +1504,12 @@ mod view_format_tests {
         assert_eq!(natural_cmp("10", "9"), Greater);
         assert_eq!(natural_cmp("007", "7"), Equal);
         assert_eq!(natural_cmp("a", "ab"), Less);
+        // Characters past ASCII keep their order, digits next to them too.
+        assert_eq!(natural_cmp("é2", "é10"), Less);
+        assert_eq!(natural_cmp("zz", "é"), Less);
+        assert_eq!(natural_cmp("Ω", "é"), Greater);
+        assert_eq!(natural_cmp("disc 2 track 03", "disc 2 track 3a"), Less);
+        assert_eq!(natural_cmp("9x", "9"), Greater);
     }
 
     #[test]
@@ -1516,6 +1569,39 @@ mod view_format_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_quick_path_key_matches_the_component_walk() {
+        for path in [
+            r"C:\Music\Artist\01 Song.flac",
+            r"c:/Music//Artist/./01 Song.FLAC",
+            r"D:\Músik\ΣΑΣ\Björk – Jóga.flac",
+            r"E:\a\..\b\",
+            r"Z:\",
+            r"C:\x\.\.\y.",
+            r"C:\Mixed/Separators\\here/",
+        ] {
+            let path = Path::new(path);
+            assert_eq!(
+                drive_path_key(path).as_deref(),
+                Some(&*components_key(path)),
+                "{path:?}"
+            );
+        }
+        for path in [
+            r"C:relative\x",
+            r"\\server\share\x",
+            r"\\?\C:\x",
+            "Music/a.flac",
+            r".\a",
+            "/root",
+        ] {
+            let path = Path::new(path);
+            assert_eq!(drive_path_key(path), None, "{path:?}");
+            assert_eq!(path_key(path), components_key(path));
+        }
+    }
 
     #[test]
     fn duration_sort_keeps_unknown_tracks_last_and_ties_stable() {

@@ -1073,6 +1073,25 @@ fn invalidate_favorites_cache(
     }
 }
 
+/// Reads `library.json` and `listening.json` at once: with a large library
+/// each takes a noticeable part of the time before the window appears.
+fn read_library_files(
+    library_path: &std::path::Path,
+) -> (
+    std::io::Result<Library>,
+    std::io::Result<listening::Listening>,
+) {
+    let listening_path = library_path.with_file_name("listening.json");
+    std::thread::scope(|scope| {
+        let listening = scope.spawn(|| listening::Listening::load(&listening_path));
+        let library = Library::load(library_path);
+        let listening = listening
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("reading it failed")));
+        (library, listening)
+    })
+}
+
 impl Player {
     fn new(ctx: &egui::Context) -> Self {
         let data = paths::data_dir();
@@ -1083,7 +1102,8 @@ impl Player {
     /// temporary folder here, so they never touch the listener's library.
     fn open(ctx: &egui::Context, folder: &std::path::Path, problem: Option<String>) -> Self {
         let library_path = folder.join("library.json");
-        let (library, library_needs_backup, mut status) = match Library::load(&library_path) {
+        let (loaded_library, loaded_listening) = read_library_files(&library_path);
+        let (library, library_needs_backup, mut status) = match loaded_library {
             Ok(library) => (library, false, problem.unwrap_or_default()),
             Err(error) => (
                 Library::default(),
@@ -1092,21 +1112,20 @@ impl Player {
             ),
         };
         analysis::share(&library.dynamic_range);
-        let (listening, listening_needs_backup) =
-            match listening::Listening::load(&library_path.with_file_name("listening.json")) {
-                Ok(data) => (data, false),
-                Err(error) => {
-                    let message = format!("Could not load listening activity: {error}");
-                    if status.is_empty() {
-                        status = message;
-                    } else {
-                        // Both files can be corrupt; do not hide the more
-                        // important playlist error behind the listening one.
-                        status = format!("{status} · {message}");
-                    }
-                    (listening::Listening::default(), true)
+        let (listening, listening_needs_backup) = match loaded_listening {
+            Ok(data) => (data, false),
+            Err(error) => {
+                let message = format!("Could not load listening activity: {error}");
+                if status.is_empty() {
+                    status = message;
+                } else {
+                    // Both files can be corrupt; do not hide the more
+                    // important playlist error behind the listening one.
+                    status = format!("{status} · {message}");
                 }
-            };
+                (listening::Listening::default(), true)
+            }
+        };
         let queue_path = library_path.with_file_name("queue.json");
         let (play_queue, queue_needs_backup) = match play_queue::PlayQueue::load(&queue_path) {
             Ok(mut queue) => {

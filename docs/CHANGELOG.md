@@ -13,6 +13,12 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Large libraries**
+
+- **Changed:** Rust Player starts faster with large libraries. It now reads the playlists and the play statistics at the same time, and reads the statistics in less than half the time it took before. With 250,000 tracks the files are read in 0.6 s instead of 1.5 s.
+- **Changed:** Sorting by a custom format is about twice as fast. Searches and columns that use ratings or play counts are a little faster.
+- **Added:** Measurements with 100,000 and 250,000 generated tracks in `docs/LARGE-LIBRARIES.md`: start, search, sorting, smart playlists, the album list, saving and memory. The benchmark is `benchmarks::large_library_scale`.
+
 **Script panels**
 
 - **Added:** A new panel for the free layout, **Script panel**, whose content a Rhai script draws: text, rectangles, lines and the cover, with click handlers that play, pause, skip or seek. Similar to JScript Panel in foobar2000.

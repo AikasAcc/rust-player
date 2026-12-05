@@ -1,5 +1,6 @@
 use super::*;
 use std::hint::black_box;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Row {
@@ -33,6 +34,7 @@ struct ProcessUsage {
     kernel_micros: u128,
     page_faults: u32,
     peak_working_set: usize,
+    working_set: usize,
 }
 
 #[cfg(windows)]
@@ -62,17 +64,22 @@ fn process_usage() -> ProcessUsage {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
         ..Default::default()
     };
-    let (page_faults, peak_working_set) =
+    let (page_faults, peak_working_set, working_set) =
         if unsafe { GetProcessMemoryInfo(process, &mut memory, memory.cb) }.is_ok() {
-            (memory.PageFaultCount, memory.PeakWorkingSetSize)
+            (
+                memory.PageFaultCount,
+                memory.PeakWorkingSetSize,
+                memory.WorkingSetSize,
+            )
         } else {
-            (0, 0)
+            (0, 0, 0)
         };
     ProcessUsage {
         user_micros,
         kernel_micros,
         page_faults,
         peak_working_set,
+        working_set,
     }
 }
 
@@ -392,4 +399,299 @@ fn media_read_scale() {
         });
     }
     run.finish(&rows);
+}
+
+/// The tags of generated track `i`: 12 tracks per album, 4 albums per artist.
+fn generated_tags(i: usize) -> TrackInfo {
+    const GENRES: [&str; 8] = [
+        "Rock",
+        "Jazz",
+        "Pop",
+        "Classical",
+        "Electronic",
+        "Folk",
+        "Hip-Hop",
+        "Metal",
+    ];
+    let album = i / 12;
+    let artist = album / 4;
+    TrackInfo {
+        title: format!("Track {i} of album {album}"),
+        artist: format!("Artist {artist:05}"),
+        album: format!("Album {album:06}"),
+        album_artist: format!("Artist {artist:05}"),
+        genre: GENRES[artist % GENRES.len()].into(),
+        year: Some(1960 + (album % 60) as u16),
+        disc: Some(1),
+        number: Some((i % 12 + 1) as u32),
+        duration: Some(Duration::from_secs(120 + (i % 300) as u64)),
+        rating: i.is_multiple_of(7).then_some((i % 5 + 1) as u8),
+        ..TrackInfo::default()
+    }
+}
+
+/// A generated library of `n` tracks: one playlist, tags as a tag scan would
+/// find them, and listening data with a date added (and some plays) for
+/// every track, as Rust Player keeps it since ratings and statistics.
+fn large_library(n: usize) -> (Library, listening::Listening, Vec<TrackInfo>) {
+    let mut library = Library::default();
+    let mut listening = listening::Listening::default();
+    let mut tracks = Vec::with_capacity(n);
+    let list = &mut library.playlists[0];
+    list.sort = Sort::Album;
+    let now = listening::now();
+    for i in 0..n {
+        let album = i / 12;
+        let artist = album / 4;
+        let path = PathBuf::from(format!(
+            "D:/Music/Artist {artist:05}/Album {album:06}/{:02} Track {i}.flac",
+            i % 12 + 1
+        ));
+        list.tracks.push(path.clone());
+        list.ids.push(TrackId(i as u64 + 1));
+        tracks.push(generated_tags(i));
+        let song = listening.songs.entry(path).or_default();
+        song.added = now - (i as u64 % 400) * 86_400;
+        if i.is_multiple_of(3) {
+            song.plays = (i % 40) as u64 + 1;
+            song.first = song.added;
+            song.last = now - (i as u64 % 30) * 86_400;
+        }
+    }
+    library.rebuild_locations();
+    (library, listening, tracks)
+}
+
+/// Start, search, sorting, the album list and memory with 100,000 and
+/// 250,000 generated tracks. Rows ending in `_mib` hold the working set
+/// added since the size started, in MiB rather than µs.
+#[test]
+#[ignore = "Run individually with --ignored --nocapture --test-threads=1"]
+fn large_library_scale() {
+    let run = BenchRun::new("large_library");
+    let dir = tempfile::tempdir().unwrap();
+    let mut rows = Vec::new();
+    for n in [100_000, 250_000] {
+        let (library, listening, tags) = large_library(n);
+        let folder = dir.path().join(n.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let library_path = folder.join("library.json");
+        let listening_path = folder.join("listening.json");
+
+        let start = Instant::now();
+        let bytes = serde_json::to_vec(black_box(&library)).unwrap();
+        record(&mut rows, "save_library", n, start.elapsed().as_micros());
+        library::save_bytes(&bytes, &library_path).unwrap();
+        let start = Instant::now();
+        let bytes = serde_json::to_vec(black_box(&listening)).unwrap();
+        record(&mut rows, "save_listening", n, start.elapsed().as_micros());
+        library::save_bytes(&bytes, &listening_path).unwrap();
+        drop((library, listening));
+
+        // Start: the files the player reads before its window opens.
+        let start = Instant::now();
+        let library = Library::load(&library_path).unwrap();
+        record(&mut rows, "load_library", n, start.elapsed().as_micros());
+        let start = Instant::now();
+        let listening = listening::Listening::load(&listening_path).unwrap();
+        record(&mut rows, "load_listening", n, start.elapsed().as_micros());
+        assert_eq!(library.playlists[0].tracks.len(), n);
+        drop((library, listening));
+        // What the player does: both files at once.
+        let start = Instant::now();
+        let (library, listening) = read_library_files(&library_path);
+        record(&mut rows, "load_both", n, start.elapsed().as_micros());
+        let (library, listening) = (library.unwrap(), listening.unwrap());
+
+        // The tags arrive from the metadata cache; then the view is built.
+        let start = Instant::now();
+        let mut tags = tags;
+        for (track, path) in tags.iter_mut().zip(&library.playlists[0].tracks) {
+            track.prepare_search(path);
+        }
+        record(&mut rows, "prepare_search", n, start.elapsed().as_micros());
+        // The player moves the tags into the view, so the copy is not timed.
+        let copy = tags.clone();
+        let start = Instant::now();
+        let view = PlaylistView::for_list(copy, &library, &listening, 0);
+        record(&mut rows, "view_album", n, start.elapsed().as_micros());
+
+        let mut sorted = Library::default();
+        sorted.playlists = vec![library.playlists[0].clone()];
+        sorted.rebuild_locations();
+        for (scenario, sort, format) in [
+            ("sort_title", Sort::Title, ""),
+            ("sort_artist", Sort::Artist, ""),
+            ("sort_duration", Sort::Duration, ""),
+            ("sort_format_rating", Sort::Format, "%rating%|%artist%"),
+        ] {
+            sorted.playlists[0].sort = sort;
+            sorted.playlists[0].sort_format = format.into();
+            let copy = tags.clone();
+            let start = Instant::now();
+            let view = PlaylistView::for_list(copy, &sorted, &listening, 0);
+            record(&mut rows, scenario, n, start.elapsed().as_micros());
+            black_box(view);
+        }
+
+        let list = &library.playlists[0];
+        for (scenario, text) in [
+            ("search_word", "absent"),
+            ("search_artist", "artist 00042"),
+            ("search_query", "artist HAS 00042 AND %date% AFTER 1990"),
+            (
+                "search_rating",
+                "rating GREATER 3 SORT DESCENDING BY rating",
+            ),
+        ] {
+            let start = Instant::now();
+            let found = SearchResults::new(0, black_box(text), list, Some(&view), &listening);
+            record(&mut rows, scenario, n, start.elapsed().as_micros());
+            black_box(found.count);
+        }
+
+        let universe: Vec<SmartSource> = list
+            .tracks
+            .iter()
+            .zip(&tags)
+            .map(|(path, info)| SmartSource {
+                path: path.clone(),
+                info: info.clone(),
+                stats: listening.stats(path),
+            })
+            .collect();
+        let start = Instant::now();
+        let members = smart_query_members(
+            "added DURING LAST 2 WEEKS SORT BY artist",
+            black_box(&universe),
+            listening::now(),
+        );
+        record(&mut rows, "smart_playlist", n, start.elapsed().as_micros());
+        assert!(!members.is_empty());
+        drop(universe);
+
+        let items: Vec<_> = list
+            .tracks
+            .iter()
+            .zip(&tags)
+            .enumerate()
+            .map(|(index, (path, info))| {
+                (
+                    album_tree::Entry {
+                        list: 0,
+                        index,
+                        path: path.clone(),
+                    },
+                    info.clone(),
+                )
+            })
+            .collect();
+        let start = Instant::now();
+        let tree = album_tree::build("%album artist%|%album%", items).unwrap();
+        record(&mut rows, "album_list", n, start.elapsed().as_micros());
+
+        drop((tree, view, tags, library, listening));
+        // Memory in fresh processes: a heap keeps what it once held, so
+        // this process cannot show what each step needs.
+        for step in ["loaded", "view", "album_list"] {
+            let mib = memory_probe(&folder, n, step);
+            record(&mut rows, step_row(step), n, mib);
+        }
+    }
+    run.finish(&rows);
+}
+
+fn step_row(step: &str) -> &'static str {
+    match step {
+        "loaded" => "memory_loaded_mib",
+        "view" => "memory_view_mib",
+        _ => "memory_album_list_mib",
+    }
+}
+
+/// Runs `large_library_memory_probe` in a new process and returns the
+/// working set it reports, in MiB.
+fn memory_probe(folder: &Path, n: usize, step: &str) -> u128 {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "benchmarks::large_library_memory_probe",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("RP_PROBE_FOLDER", folder)
+        .env("RP_PROBE_TRACKS", n.to_string())
+        .env("RP_PROBE_STEP", step)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .find_map(|line| Some(line.split_once("PROBE_MIB ")?.1))
+        .and_then(|mib| mib.trim().parse().ok())
+        .unwrap_or_else(|| panic!("memory probe printed no result: {text}"))
+}
+
+/// Started by `large_library_scale`: loads the library like the player,
+/// then builds the playlist view and album list as far as `RP_PROBE_STEP`
+/// says, and prints how much the working set grew. Does nothing without it.
+#[test]
+#[ignore = "Started by large_library_scale"]
+fn large_library_memory_probe() {
+    let (Ok(folder), Ok(n), Ok(step)) = (
+        std::env::var("RP_PROBE_FOLDER"),
+        std::env::var("RP_PROBE_TRACKS"),
+        std::env::var("RP_PROBE_STEP"),
+    ) else {
+        return;
+    };
+    let n: usize = n.parse().unwrap();
+    let before = process_usage().working_set;
+    let (library, listening) = read_library_files(&Path::new(&folder).join("library.json"));
+    let (library, listening) = (library.unwrap(), listening.unwrap());
+    let mut kept: Vec<Box<dyn std::any::Any>> = Vec::new();
+    if step != "loaded" {
+        let tags: Vec<TrackInfo> = library.playlists[0]
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let mut tags = generated_tags(index);
+                tags.prepare_search(path);
+                tags
+            })
+            .collect();
+        assert_eq!(tags.len(), n);
+        if step == "album_list" {
+            let items = library.playlists[0]
+                .tracks
+                .iter()
+                .zip(&tags)
+                .enumerate()
+                .map(|(index, (path, info))| {
+                    (
+                        album_tree::Entry {
+                            list: 0,
+                            index,
+                            path: path.clone(),
+                        },
+                        info.clone(),
+                    )
+                })
+                .collect();
+            kept.push(Box::new(
+                album_tree::build("%album artist%|%album%", items).unwrap(),
+            ));
+        }
+        kept.push(Box::new(PlaylistView::for_list(
+            tags, &library, &listening, 0,
+        )));
+    }
+    let used = process_usage().working_set.saturating_sub(before);
+    println!(
+        "
+PROBE_MIB {}",
+        used >> 20
+    );
+    black_box((kept, library, listening));
 }

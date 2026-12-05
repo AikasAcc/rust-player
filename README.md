@@ -20,6 +20,8 @@ pinned in `rust-toolchain.toml`. Use `cargo run --locked` for a development run.
 For repeatable checks, `scripts/run-benchmarks.ps1` archives benchmark data and
 `scripts/run-frame-log.ps1` records an opt-in UI frame-time session; neither stops
 an already running player.
+[docs/LARGE-LIBRARIES.md](docs/LARGE-LIBRARIES.md) lists what start, search,
+sorting and memory cost with 100,000 and 250,000 tracks.
 
 Building from source requires the Windows SDK resource compiler with the MSVC toolchain, or MinGW-w64 `windres` and `ar` on PATH with the GNU toolchain. WavPack support additionally needs CMake and LLVM/libclang on PATH; `.cargo/config.toml` supplies the CMake policy level required by the bundled WavPack sources. The executable embeds the [Rust Player logo](assets/ATTRIBUTION.md) at 16 sizes. The app sets DPI-appropriate small and large window icons.
 

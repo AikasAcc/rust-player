@@ -105,28 +105,37 @@ impl Listening {
     /// Merges spellings of one file saved by older versions and builds the
     /// lookup index. Sorting first keeps the surviving spelling deterministic.
     fn merge_duplicate_songs(&mut self) {
-        let mut entries: Vec<_> = std::mem::take(&mut self.songs).into_iter().collect();
-        entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-        self.song_keys.clear();
-        for (path, song) in entries {
-            let key = crate::library::path_key(&path);
-            if let Some(existing) = self
-                .song_keys
-                .get(&key)
-                .and_then(|saved| self.songs.get_mut(saved))
-            {
-                existing.plays = existing.plays.saturating_add(song.plays);
-                existing.merge_times(&song);
-                if existing.title.trim().is_empty() {
-                    existing.title = song.title;
+        // Each key is made once, and paths are compared only between
+        // spellings of the same file: comparing paths component by component
+        // took most of the start-up with 250,000 songs.
+        let mut entries: Vec<(String, PathBuf, Song)> = std::mem::take(&mut self.songs)
+            .into_iter()
+            .map(|(path, song)| (crate::library::path_key(&path), path, song))
+            .collect();
+        entries.sort_unstable_by(|left, right| {
+            left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+        });
+        let mut merged: Vec<(String, PathBuf, Song)> = Vec::with_capacity(entries.len());
+        for (key, path, song) in entries {
+            match merged.last_mut() {
+                Some((last, _, existing)) if *last == key => {
+                    existing.plays = existing.plays.saturating_add(song.plays);
+                    existing.merge_times(&song);
+                    if existing.title.trim().is_empty() {
+                        existing.title = song.title;
+                    }
+                    if existing.artist.trim().is_empty() {
+                        existing.artist = song.artist;
+                    }
                 }
-                if existing.artist.trim().is_empty() {
-                    existing.artist = song.artist;
-                }
-            } else {
-                self.song_keys.insert(key, path.clone());
-                self.songs.insert(path, song);
+                _ => merged.push((key, path, song)),
             }
+        }
+        self.song_keys = HashMap::with_capacity(merged.len());
+        self.songs = HashMap::with_capacity(merged.len());
+        for (key, path, song) in merged {
+            self.song_keys.insert(key, path.clone());
+            self.songs.insert(path, song);
         }
     }
 

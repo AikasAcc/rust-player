@@ -32,7 +32,7 @@ test processes. They are neither UI frame times nor audio measurements.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-benchmarks.ps1
 ```
 
-The script runs all five ignored benchmarks and archives the result under
+The script runs all six ignored benchmarks and archives the result under
 `target/benchmark-runs/<timestamp>/`. To publish a run, copy its CSV files and
 `environment.txt` to `docs/benchmarks/<timestamp>/` and drop the `cwd=` line, which
 contains a local user path. The archive contains:
@@ -53,6 +53,7 @@ cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmar
 cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmarks::library_save_scale
 cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmarks::media_read_scale
 cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmarks::artwork_scale
+cargo test --release --locked -- --ignored --nocapture --test-threads=1 benchmarks::large_library_scale
 ```
 
 ## Process-level context of the latest run
