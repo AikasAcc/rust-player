@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod acoustid;
 mod album_tree;
 mod analysis;
 mod archive;
@@ -11,9 +12,11 @@ mod background;
 #[cfg(test)]
 mod benchmarks;
 mod convert;
+mod credentials;
 mod cue;
 mod diagnostics;
 mod digest;
+mod discogs;
 mod dock;
 mod dsp_ui;
 mod file_assoc;
@@ -42,6 +45,7 @@ mod search;
 mod settings;
 mod shortcuts;
 mod stream;
+mod tag_sources;
 mod tagging;
 mod taskbar;
 mod theme;
@@ -901,6 +905,8 @@ struct Player {
     tool_dialog: Option<ui::tools::ToolDialog>,
     abx: Option<ui::abx::Abx>,
     musicbrainz: Option<ui::tag_tools::MusicBrainzDialog>,
+    /// Discogs token and AcoustID key.
+    tag_keys: tag_sources::Keys,
     spectrum: visualize::Spectrum,
     /// When the spectrum was last updated, to let its bars fall smoothly.
     spectrum_at: Option<Instant>,
@@ -1101,6 +1107,7 @@ impl Player {
             tool_dialog: None,
             abx: None,
             musicbrainz: None,
+            tag_keys: tag_sources::Keys::load(ctx),
             spectrum: Default::default(),
             spectrum_at: None,
             spectrum_pass: u64::MAX,

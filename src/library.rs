@@ -637,6 +637,9 @@ pub struct Library {
     /// Open ZIP and 7z archives and play the music inside. Off by default.
     #[serde(default)]
     pub archives: bool,
+    /// Chromaprint's `fpcalc.exe` for AcoustID; found automatically when unset.
+    #[serde(default)]
+    pub fpcalc_path: Option<PathBuf>,
     /// Spectrum bars beside the volume control. Off by default.
     pub spectrum: bool,
     /// Draw the track's waveform in the seekbar. Off by default.
@@ -707,6 +710,7 @@ impl Default for Library {
             converter: Default::default(),
             ffmpeg_decoding: false,
             archives: false,
+            fpcalc_path: None,
             spectrum: false,
             waveform_seekbar: false,
             crossfade_seconds: 0,

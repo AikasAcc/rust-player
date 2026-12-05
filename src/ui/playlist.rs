@@ -569,7 +569,7 @@ impl Player {
                             if ui
                                 .add_enabled(
                                     idle,
-                                    egui::Button::new(format!("Tags from MusicBrainz…{suffix}")),
+                                    egui::Button::new(format!("Look up tags online…{suffix}")),
                                 )
                                 .clicked()
                             {

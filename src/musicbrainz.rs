@@ -7,12 +7,13 @@ use crate::library::TrackInfo;
 use lofty::tag::ItemKey;
 use serde::Deserialize;
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
-const USER_AGENT: &str = concat!(
+pub(crate) const USER_AGENT: &str = concat!(
     "RustPlayer/",
     env!("CARGO_PKG_VERSION"),
     " ( https://github.com/AikasAcc/rust-player )"
@@ -149,7 +150,9 @@ impl ReleaseHit {
         if !formats.is_empty() {
             parts.push(formats.join(" + "));
         }
-        parts.push(format!("{} tracks", self.track_count));
+        if self.track_count > 0 {
+            parts.push(format!("{} tracks", self.track_count));
+        }
         parts.join(" · ")
     }
 }
@@ -221,6 +224,23 @@ pub struct Genre {
     pub count: u32,
 }
 
+/// Where a release came from. Only MusicBrainz releases carry MusicBrainz IDs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    MusicBrainz,
+    Discogs,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::MusicBrainz => "MusicBrainz",
+            Source::Discogs => "Discogs",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Release {
     pub id: String,
@@ -235,6 +255,27 @@ pub struct Release {
     pub release_group: Option<ReleaseGroup>,
     #[serde(default)]
     pub genres: Vec<Genre>,
+    #[serde(skip)]
+    pub source: Source,
+    /// Further fields every matched file gets, such as label and catalog number.
+    #[serde(skip)]
+    pub extra: Vec<(ItemKey, String)>,
+    /// The front cover, when the source names one directly.
+    #[serde(skip)]
+    pub cover_url: Option<String>,
+}
+
+impl Release {
+    /// Where the front cover can be downloaded, if anywhere.
+    pub fn cover(&self) -> Option<String> {
+        match self.source {
+            Source::MusicBrainz => Some(format!(
+                "https://coverartarchive.org/release/{}/front-500",
+                self.id
+            )),
+            Source::Discogs => self.cover_url.clone(),
+        }
+    }
 }
 
 pub fn release(id: &str) -> Result<Release, String> {
@@ -250,16 +291,14 @@ pub fn release(id: &str) -> Result<Release, String> {
     )
 }
 
-/// The front cover from the Cover Art Archive, if the release has one.
-pub fn front_cover(release_id: &str) -> Result<Vec<u8>, String> {
+/// Downloads a front cover found by [`Release::cover`].
+pub fn download_cover(url: &str) -> Result<Vec<u8>, String> {
     let agent = crate::artwork::https_agent_with_timeout(Duration::from_secs(20));
     agent
-        .get(&format!(
-            "https://coverartarchive.org/release/{release_id}/front-500"
-        ))
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|error| format!("No cover in the Cover Art Archive: {error}"))?
+        .map_err(|error| format!("No front cover found: {error}"))?
         .body_mut()
         .with_config()
         .limit(16 * 1024 * 1024)
@@ -285,13 +324,18 @@ fn normalized(text: &str) -> String {
         .collect()
 }
 
-/// Matches local tracks to the release: by disc and track number first,
-/// then by title, and by order when the counts agree and nothing else
-/// matched. Unmatched files are returned separately.
+/// Recordings AcoustID heard in each file.
+pub type Heard = HashMap<PathBuf, HashSet<String>>;
+
+/// Matches local tracks to the release: by the recording AcoustID heard
+/// first, then by disc and track number, then by title, and by order when
+/// the counts agree and nothing else matched. Unmatched files are returned
+/// separately.
 pub fn match_tracks(
     release: &Release,
     tracks: &[(PathBuf, Option<TrackInfo>)],
     with_genre: bool,
+    heard: &Heard,
 ) -> (Vec<Match>, Vec<PathBuf>) {
     let flat: Vec<(&Medium, &Track)> = release
         .media
@@ -307,7 +351,21 @@ pub fn match_tracks(
             .find(|(index, (medium, track))| !used[*index] && wanted(medium, track))
             .map(|(index, _)| index)
     };
+    for (slot, (path, _)) in tracks.iter().enumerate() {
+        let Some(recordings) = heard.get(path) else {
+            continue;
+        };
+        if let Some(index) = find(&used, &|_, track| {
+            !track.recording.id.is_empty() && recordings.contains(&track.recording.id)
+        }) {
+            used[index] = true;
+            chosen[slot] = Some(index);
+        }
+    }
     for (slot, (_, info)) in tracks.iter().enumerate() {
+        if chosen[slot].is_some() {
+            continue;
+        }
         let Some(info) = info else { continue };
         let Some(number) = info.number else { continue };
         let disc = info.disc.unwrap_or(1);
@@ -368,16 +426,21 @@ pub fn match_tracks(
             (ItemKey::TrackTotal, medium.tracks.len().to_string()),
             (ItemKey::DiscNumber, medium.position.to_string()),
             (ItemKey::DiscTotal, release.media.len().max(1).to_string()),
-            (ItemKey::MusicBrainzReleaseId, release.id.clone()),
-            (ItemKey::MusicBrainzRecordingId, track.recording.id.clone()),
-            (ItemKey::MusicBrainzTrackId, track.id.clone()),
         ];
+        if release.source == Source::MusicBrainz {
+            fields.extend([
+                (ItemKey::MusicBrainzReleaseId, release.id.clone()),
+                (ItemKey::MusicBrainzRecordingId, track.recording.id.clone()),
+                (ItemKey::MusicBrainzTrackId, track.id.clone()),
+            ]);
+            if let Some(group) = &release.release_group {
+                fields.push((ItemKey::MusicBrainzReleaseGroupId, group.id.clone()));
+            }
+        }
         if let Some(date) = release.date.as_deref().filter(|date| !date.is_empty()) {
             fields.push((ItemKey::RecordingDate, date.to_owned()));
         }
-        if let Some(group) = &release.release_group {
-            fields.push((ItemKey::MusicBrainzReleaseGroupId, group.id.clone()));
-        }
+        fields.extend(release.extra.iter().cloned());
         if with_genre && !genre.is_empty() {
             fields.push((ItemKey::Genre, genre.clone()));
         }
@@ -474,7 +537,7 @@ mod tests {
             (PathBuf::from("c.flac"), Some(local("encore", None, None))),
             (PathBuf::from("x.flac"), Some(local("Bonus", None, Some(9)))),
         ];
-        let (matches, unmatched) = match_tracks(&release, &tracks, true);
+        let (matches, unmatched) = match_tracks(&release, &tracks, true, &Heard::new());
         assert_eq!(unmatched, [PathBuf::from("x.flac")]);
         assert_eq!(matches[0].title, "Duet");
         assert_eq!(matches[0].artist, "Band feat. Guest");
@@ -498,7 +561,7 @@ mod tests {
             get(&matches[1], ItemKey::MusicBrainzRecordingId).as_deref(),
             Some("r3")
         );
-        let (matches, _) = match_tracks(&release, &tracks, false);
+        let (matches, _) = match_tracks(&release, &tracks, false, &Heard::new());
         assert!(get(&matches[0], ItemKey::Genre).is_none());
     }
 
@@ -509,9 +572,32 @@ mod tests {
             .iter()
             .map(|name| (PathBuf::from(name), Some(local("?", None, None))))
             .collect();
-        let (matches, unmatched) = match_tracks(&release, &tracks, false);
+        let (matches, unmatched) = match_tracks(&release, &tracks, false, &Heard::new());
         assert!(unmatched.is_empty());
         assert_eq!(matches[2].title, "Encore!");
+    }
+
+    #[test]
+    fn heard_recordings_win_over_numbers() {
+        let release: Release = serde_json::from_str(RELEASE).unwrap();
+        let tracks = vec![(PathBuf::from("a.flac"), Some(local("?", Some(1), Some(1))))];
+        let heard = Heard::from([(PathBuf::from("a.flac"), HashSet::from(["r3".to_owned()]))]);
+        let (matches, _) = match_tracks(&release, &tracks, false, &heard);
+        assert_eq!(matches[0].title, "Encore!");
+    }
+
+    #[test]
+    fn other_sources_get_no_musicbrainz_ids() {
+        let mut release: Release = serde_json::from_str(RELEASE).unwrap();
+        release.source = Source::Discogs;
+        release.extra = vec![(ItemKey::Label, "Label".into())];
+        let tracks = vec![(PathBuf::from("a.flac"), Some(local("?", Some(1), Some(1))))];
+        let (matches, _) = match_tracks(&release, &tracks, false, &Heard::new());
+        let keys: Vec<&ItemKey> = matches[0].fields.iter().map(|(key, _)| key).collect();
+        assert!(keys.contains(&&ItemKey::Label));
+        assert!(!keys.contains(&&ItemKey::MusicBrainzReleaseId));
+        assert!(!keys.contains(&&ItemKey::MusicBrainzReleaseGroupId));
+        assert_eq!(release.cover(), None);
     }
 
     #[test]

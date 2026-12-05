@@ -13,6 +13,14 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**More tag sources**
+
+- **Added:** Right-click → **Look up tags online…** (before: **Tags from MusicBrainz…**) can now also search **Discogs**. Discogs releases fill in title, artists, album, numbers, date, genres and styles, label and catalog number, and the front cover if you want it. You see every new tag before anything is written.
+- **Added:** **Identify by sound** in the same window recognises tracks without usable tags: Chromaprint's `fpcalc.exe` fingerprints each file and AcoustID says which MusicBrainz recording it is. The album that most files belong to is offered first.
+- **Added:** **Settings → Integrations → Tag sources** for your Discogs token, your AcoustID API key and the place of `fpcalc.exe`. Token and key are kept in Windows Credential Manager and sent only to Discogs or AcoustID.
+- **Changed:** Nothing by default: without a token or key, the window works with MusicBrainz as before.
+- **Still not included:** `fpcalc.exe` is not shipped with Rust Player; get it from acoustid.org. Files inside archives can be identified but not tagged.
+
 **More formats**
 
 - **Added:** **Settings → Playback → Decode other formats with FFmpeg** plays Musepack, TAK, TTA, WMA, AC-3, DTS and other formats the player cannot decode itself, using an FFmpeg you installed (the one set for the converter, or on PATH). Seeking works; title, artist, album and duration come from `ffprobe`. Nothing is downloaded.

@@ -241,6 +241,8 @@ impl Player {
                             }
                         });
                         ui.separator();
+                        self.tag_source_settings(ui);
+                        ui.separator();
                         self.lastfm_settings(ui);
                     }
                     Page::About => {

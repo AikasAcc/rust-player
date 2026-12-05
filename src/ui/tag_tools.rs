@@ -1,6 +1,7 @@
-//! MusicBrainz lookup dialog and cover actions for selected tracks.
+//! Online tag lookup (MusicBrainz, Discogs, identification by sound through
+//! AcoustID) and cover actions for selected tracks.
 
-use crate::musicbrainz::{self, Release, ReleaseHit};
+use crate::musicbrainz::{self, Heard, Release, ReleaseHit, Source};
 use crate::*;
 use std::path::Path;
 
@@ -17,15 +18,33 @@ pub(crate) struct MusicBrainzDialog {
     release_rx: Option<mpsc::Receiver<Result<Release, String>>>,
     with_genre: bool,
     with_cover: bool,
+    source: Source,
+    discogs_token: String,
+    acoustid_key: String,
+    fpcalc: Option<PathBuf>,
+    /// Recordings AcoustID heard in the files.
+    heard: Heard,
+    identify_rx: Option<mpsc::Receiver<Identify>>,
+    identified: usize,
+    identify_error: Option<String>,
+}
+
+enum Identify {
+    Progress(usize),
+    Done(Result<(Heard, Vec<ReleaseHit>), String>),
 }
 
 impl MusicBrainzDialog {
     fn search(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let (artist, album) = (self.artist.clone(), self.album.clone());
+        let (source, token) = (self.source, self.discogs_token.clone());
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(musicbrainz::search(&artist, &album));
+            let _ = tx.send(match source {
+                Source::MusicBrainz => musicbrainz::search(&artist, &album),
+                Source::Discogs => crate::discogs::search(&artist, &album, &token),
+            });
             repaint.request_repaint();
         });
         self.hits = None;
@@ -40,14 +59,66 @@ impl MusicBrainzDialog {
         let Some(hit) = hits.get(index) else { return };
         let (tx, rx) = mpsc::channel();
         let id = hit.id.clone();
+        let (source, token) = (self.source, self.discogs_token.clone());
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(musicbrainz::release(&id));
+            let _ = tx.send(match source {
+                Source::MusicBrainz => musicbrainz::release(&id),
+                Source::Discogs => crate::discogs::release(&id, &token),
+            });
             repaint.request_repaint();
         });
         self.chosen = Some(index);
         self.release = None;
         self.release_rx = Some(rx);
+    }
+
+    /// Fingerprints every file with fpcalc and asks AcoustID which
+    /// recordings they are. Stops when the dialog closes.
+    fn identify(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let files: Vec<PathBuf> = self.tracks.iter().map(|(path, _)| path.clone()).collect();
+        let key = self.acoustid_key.clone();
+        let configured = self.fpcalc.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let fpcalc = crate::acoustid::locate(configured.as_deref()).ok_or(
+                    "fpcalc.exe was not found. Get it from acoustid.org/chromaprint and \
+                     set it under Settings → Integrations.",
+                )?;
+                let mut found = Vec::new();
+                let mut unreadable = None;
+                for (index, path) in files.iter().enumerate() {
+                    let print = crate::archive::local(path)
+                        .and_then(|local| crate::acoustid::fingerprint(&fpcalc, &local));
+                    match print {
+                        // A broken service or key fails every file, so stop.
+                        Ok(print) => {
+                            found.push((path.clone(), crate::acoustid::lookup(&key, &print)?))
+                        }
+                        Err(error) => {
+                            unreadable.get_or_insert(format!("{}: {error}", file_name(path)));
+                        }
+                    }
+                    if tx.send(Identify::Progress(index + 1)).is_err() {
+                        return Err(String::new());
+                    }
+                    repaint.request_repaint();
+                }
+                let (heard, hits) = crate::acoustid::rank(&found);
+                if hits.is_empty() {
+                    return Err(unreadable
+                        .unwrap_or_else(|| "AcoustID does not know these recordings.".into()));
+                }
+                Ok((heard, hits))
+            })();
+            let _ = tx.send(Identify::Done(result));
+            repaint.request_repaint();
+        });
+        self.identify_rx = Some(rx);
+        self.identified = 0;
+        self.identify_error = None;
     }
 }
 
@@ -85,6 +156,7 @@ impl Player {
             return;
         }
         let (artist, album) = musicbrainz::guess_terms(&tracks);
+        self.tag_keys.poll();
         let mut dialog = MusicBrainzDialog {
             tracks,
             artist,
@@ -96,6 +168,14 @@ impl Player {
             release_rx: None,
             with_genre: true,
             with_cover: false,
+            source: Source::MusicBrainz,
+            discogs_token: self.tag_keys.discogs.clone(),
+            acoustid_key: self.tag_keys.acoustid.clone(),
+            fpcalc: self.library.fpcalc_path.clone(),
+            heard: Heard::new(),
+            identify_rx: None,
+            identified: 0,
+            identify_error: None,
         };
         dialog.search(ctx);
         self.musicbrainz = Some(dialog);
@@ -106,6 +186,32 @@ impl Player {
         let Some(dialog) = &mut self.musicbrainz else {
             return;
         };
+        // Keys saved while the dialog is open count at once.
+        self.tag_keys.poll();
+        dialog.discogs_token.clone_from(&self.tag_keys.discogs);
+        dialog.acoustid_key.clone_from(&self.tag_keys.acoustid);
+        while let Some(rx) = &dialog.identify_rx
+            && let Ok(event) = rx.try_recv()
+        {
+            match event {
+                Identify::Progress(done) => dialog.identified = done,
+                Identify::Done(result) => {
+                    dialog.identify_rx = None;
+                    match result {
+                        Ok((heard, hits)) => {
+                            dialog.heard = heard;
+                            dialog.source = Source::MusicBrainz;
+                            dialog.hits_rx = None;
+                            dialog.hits = Some(Ok(hits));
+                            dialog.choose(0, ctx);
+                        }
+                        Err(error) => {
+                            dialog.identify_error = (!error.is_empty()).then_some(error);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(rx) = &dialog.hits_rx
             && let Ok(result) = rx.try_recv()
         {
@@ -125,13 +231,52 @@ impl Player {
         let mut open = true;
         let mut close = false;
         let mut write = None;
-        egui::Window::new("Tags from MusicBrainz")
+        egui::Window::new(format!("Tags from {}", dialog.source.label()))
+            .id(egui::Id::new("tag lookup"))
             .open(&mut open)
             .collapsible(false)
             .default_width(760.0)
             .default_height(520.0)
             .show(ctx, |ui| {
                 let mut search = false;
+                ui.horizontal(|ui| {
+                    for source in [Source::MusicBrainz, Source::Discogs] {
+                        search |= ui
+                            .selectable_value(&mut dialog.source, source, source.label())
+                            .changed();
+                    }
+                    ui.separator();
+                    let identifying = dialog.identify_rx.is_some();
+                    if ui
+                        .add_enabled(
+                            !identifying && !dialog.acoustid_key.is_empty(),
+                            egui::Button::new("Identify by sound"),
+                        )
+                        .on_hover_text(
+                            "Fingerprints the files with Chromaprint's fpcalc and asks \
+                             AcoustID which MusicBrainz recordings they are. Works without \
+                             tags.",
+                        )
+                        .on_disabled_hover_text(
+                            "Needs your AcoustID API key under Settings → Integrations.",
+                        )
+                        .clicked()
+                    {
+                        dialog.identify(ctx);
+                    }
+                    if identifying {
+                        ui.spinner();
+                        ui.weak(format!(
+                            "{} of {} files",
+                            dialog.identified,
+                            dialog.tracks.len()
+                        ));
+                    } else if let Some(error) = &dialog.identify_error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    } else if !dialog.heard.is_empty() {
+                        ui.weak(format!("Heard {} files", dialog.heard.len()));
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Artist");
                     search |= ui
@@ -155,7 +300,7 @@ impl Player {
                     None => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.weak("Searching MusicBrainz…");
+                            ui.weak(format!("Searching {}…", dialog.source.label()));
                         });
                     }
                     Some(Err(error)) => {
@@ -202,15 +347,20 @@ impl Player {
                         Some(Ok(release)) => {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut dialog.with_genre, "Genres");
-                                ui.checkbox(
-                                    &mut dialog.with_cover,
-                                    "Front cover from the Cover Art Archive",
+                                let cover = match release.source {
+                                    Source::MusicBrainz => "Front cover from the Cover Art Archive",
+                                    Source::Discogs => "Front cover from Discogs",
+                                };
+                                ui.add_enabled(
+                                    release.cover().is_some(),
+                                    egui::Checkbox::new(&mut dialog.with_cover, cover),
                                 );
                             });
                             let (matches, unmatched) = musicbrainz::match_tracks(
                                 release,
                                 &dialog.tracks,
                                 dialog.with_genre,
+                                &dialog.heard,
                             );
                             let old: HashMap<&Path, &library::TrackInfo> = dialog
                                 .tracks
@@ -286,15 +436,21 @@ impl Player {
                                             if matches.len() == 1 { "file" } else { "files" }
                                         )),
                                     )
-                                    .on_hover_text(
-                                        "Writes title, artists, album, numbers, date and \
-                                         MusicBrainz IDs into the files.",
-                                    )
+                                    .on_hover_text(match release.source {
+                                        Source::MusicBrainz => {
+                                            "Writes title, artists, album, numbers, date and \
+                                             MusicBrainz IDs into the files."
+                                        }
+                                        Source::Discogs => {
+                                            "Writes title, artists, album, numbers, date, label \
+                                             and catalog number into the files."
+                                        }
+                                    })
                                     .clicked()
                                 {
                                     write = Some((
                                         matches,
-                                        dialog.with_cover.then(|| release.id.clone()),
+                                        release.cover().filter(|_| dialog.with_cover),
                                     ));
                                 }
                                 if ui.button("Cancel").clicked() {
@@ -317,14 +473,14 @@ impl Player {
     fn write_musicbrainz(
         &mut self,
         matches: Vec<musicbrainz::Match>,
-        cover_release: Option<String>,
+        cover_url: Option<String>,
         ctx: &egui::Context,
     ) {
         let total = matches.len();
         let (tx, rx) = mpsc::channel();
         let paint = ctx.clone();
         std::thread::spawn(move || {
-            let cover = cover_release.map(|id| musicbrainz::front_cover(&id));
+            let cover = cover_url.map(|url| musicbrainz::download_cover(&url));
             for (index, found) in matches.iter().enumerate() {
                 let mut result = tagging::write_fields(&found.path, &found.fields);
                 if result.is_ok()
