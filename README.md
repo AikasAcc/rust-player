@@ -111,7 +111,7 @@ Rust Player can also be a UPnP device itself. **Settings → Integrations → UP
 - **Share playlists with other devices (media server):** TVs, phones and other players in the local network see your playlists and can play their local files. Streams, CUE tracks and files inside archives are not offered.
 - **Let other devices play music here (renderer):** apps such as BubbleUPnP, foobar2000 or Windows "Cast to device" can send a track to Rust Player and control play, pause, seeking and volume. Tracks sent this way are kept in the **UPnP renderer** playlist.
 
-Both use one port (8881 by default) and are announced in the local network. Windows may ask whether Rust Player may pass the firewall. UPnP has no passwords, so every device in the local network can use what you turn on; Rust Player does not answer addresses outside the local network.
+Both use one port (8881 by default) and are announced in the local network. Windows may ask whether Rust Player may pass the firewall; another firewall such as Portmaster must also allow incoming connections from the local network for `rust-player.exe`. UPnP has no passwords, so every device in the local network can use what you turn on; Rust Player does not answer addresses outside the local network.
 
 **Tools → Rip audio CD…** reads an audio CD, finds it on MusicBrainz by its disc ID, lets you correct the names, and saves the tracks with any converter format into the folder and file name pattern you choose. Each track is compared with AccurateRip; for that, enter your drive's read offset (as listed by AccurateRip) in the window once. Tracks are read to a temporary file first and removed after saving.
 
@@ -220,6 +220,8 @@ Rust Player can be controlled from a web browser, for example on your phone. It 
 3. Open the address shown there and enter the **Access token**. The browser keeps it as a cookie.
 
 The page shows the current track and position, play, pause, stop, previous and next, volume and mute, and your playlists; tapping a track plays it. Requests from addresses outside the local network are not answered. The token is stored in Windows Credential Manager; **New token** logs out every browser that used the old one. Scripts can use the same JSON API with `Authorization: Bearer <token>`; see [docs/REMOTE-CONTROL.md](docs/REMOTE-CONTROL.md).
+
+**If the phone cannot open the page** although it works on this computer: a second firewall (for example Portmaster, ESET, Norton or Bitdefender) may block incoming connections before Windows sees them. Allow incoming connections from the local network for `rust-player.exe` there. A firewall rule belongs to one EXE file, so a copy in another folder needs its own. The phone must also be in the same network, not in a guest Wi-Fi.
 
 ## Playback and local data
 

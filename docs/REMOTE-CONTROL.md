@@ -18,6 +18,10 @@ control** is on. The web page at `/` uses the same API that scripts can use.
 - **Other sites:** a `POST` that carries an `Origin` header for another
   site gets `403`, so other web pages cannot send commands through your
   browser.
+- **Other firewalls:** a firewall besides Windows' own (for example
+  Portmaster) may block incoming connections before Windows sees them. If
+  the page opens on this computer but not on a phone, allow incoming
+  connections from the local network for `rust-player.exe` there.
 - **Encryption:** there is none, so the token is readable in the local
   network. Use the option only in a network you trust.
 

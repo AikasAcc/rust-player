@@ -100,7 +100,7 @@ Both players ran the same synthetic track with the 10,000-track fixture. The por
 
 The headless tests drive both over 127.0.0.1. These checks need a real network and other devices:
 
-- Turn on **Allow remote control over HTTP** with **Allow other devices in the local network**. Allow the firewall question, open the shown address on a phone, log in with the token and use play, pause, next, seek, volume and the playlist list. **New token** must log the phone out.
+- Turn on **Allow remote control over HTTP** with **Allow other devices in the local network**. Allow the firewall question (and incoming connections in any other firewall, such as Portmaster), check that the shown address is the computer's home-network address and not a VPN or tunnel adapter's, open it on a phone, log in with the token and use play, pause, next, seek, volume and the playlist list. **New token** must log the phone out.
 - Turn on the media server. A TV, VLC (**Local network → Universal Plug'n'Play**) or BubbleUPnP should list "Rust Player", show the playlists and play and seek in a FLAC and an MP3 file.
 - Turn on the renderer. From BubbleUPnP or foobar2000 (foo_upnp), send a track to "Rust Player", then pause, seek and change the volume from the app; the app must follow changes made in Rust Player's window. The track appears in the **UPnP renderer** playlist.
 - Turn both off: other devices should drop "Rust Player" from their lists within a minute.
