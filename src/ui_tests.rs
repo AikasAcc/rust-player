@@ -1260,11 +1260,13 @@ fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
     // moving on to the next entry of the renderer's playlist.
     let send = |test: &mut TestPlayer, path: &str, action: &'static str| {
         let (control, url) = (base.clone(), format!("{sender}{path}"));
+        // The same address and details find the entry that is already there.
+        let metadata = if path == "/sent.wav" { metadata } else { "" };
         while_running(test, move || {
             let arguments = match action {
                 "SetAVTransportURI" => format!(
                     "<InstanceID>0</InstanceID><CurrentURI>{url}</CurrentURI>\
-                     <CurrentURIMetaData></CurrentURIMetaData>"
+                     <CurrentURIMetaData>{metadata}</CurrentURIMetaData>"
                 ),
                 "Seek" => "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit>\
                            <Target>0:00:19.700</Target>"
@@ -1289,11 +1291,13 @@ fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
             .get(&list)
             .is_some_and(|view| view.tracks.len() == 2)
     });
+    // The renderer's playlist keeps the order the tracks came in.
     let first = {
         let player = test.player();
-        player.library.playlists[list].ids[player.views[&list].order[0]]
+        assert_eq!(player.views[&list].order, [0, 1]);
+        player.library.playlists[list].ids[0]
     };
-    test.player().start(first, &ctx);
+    send(&mut test, "/sent.wav", "SetAVTransportURI");
     test.wait_for("the first entry with another after it", |player| {
         player
             .playing
@@ -1316,4 +1320,170 @@ fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
     });
     let answer = send(&mut test, "", "GetTransportInfo");
     assert!(answer.contains(">STOPPED<"), "{answer}");
+}
+
+#[test]
+fn the_openhome_queue_is_the_renderer_playlist_on_both_sides() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _audio = audio_lock();
+    let wav = test_servers::wav(20.0);
+    let sender = test_servers::serve(move |request, _| {
+        if request.path.starts_with("/song") {
+            test_servers::Answer::File(wav.clone(), "audio/wav")
+        } else {
+            test_servers::Answer::Missing
+        }
+    });
+    let mut test = TestPlayer::with_library(|library| {
+        library.dlna = dlna::Settings {
+            renderer: true,
+            openhome: true,
+            port: 0,
+            ..dlna::Settings::default()
+        };
+    });
+    test.wait_for("the renderer", |player| {
+        matches!(
+            player.dlna.as_ref().map(dlna::Server::status),
+            Some(dlna::Status::Running { .. })
+        )
+    });
+    let Some(dlna::Status::Running { address, .. }) =
+        test.player().dlna.as_ref().map(dlna::Server::status)
+    else {
+        unreachable!()
+    };
+    let base = format!("http://{address}");
+    let call = |test: &mut TestPlayer, action: &'static str, arguments: String| {
+        let control = base.clone();
+        while_running(test, move || {
+            dlna::tests::soap(
+                &control,
+                "/renderer/playlist/control",
+                "urn:av-openhome-org:service:Playlist:1",
+                action,
+                &arguments,
+            )
+        })
+    };
+    let value = |answer: &str, name: &str| -> String {
+        let start = answer.find(&format!("<{name}>")).expect(answer) + name.len() + 2;
+        let end = answer[start..].find(&format!("</{name}>")).expect(answer);
+        answer[start..start + end].to_owned()
+    };
+    let ids = |test: &mut TestPlayer| -> Vec<u32> {
+        let answer = call(test, "IdArray", String::new());
+        STANDARD
+            .decode(value(&answer, "Array"))
+            .unwrap()
+            .chunks(4)
+            .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()))
+            .collect()
+    };
+
+    let control = base.clone();
+    let description = while_running(&mut test, move || {
+        ureq::get(&format!("{control}/renderer/description.xml"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+    });
+    assert!(
+        description.contains("<serviceId>urn:av-openhome-org:serviceId:Playlist</serviceId>")
+            && description.contains("urn:av-openhome-org:service:Product:1"),
+        "{description}"
+    );
+
+    // The phone adds tracks; the PC shows them in the same order.
+    let insert = |test: &mut TestPlayer, after: u32, song: &str, title: &str| -> u32 {
+        let metadata = dlna::escape(&format!(
+            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" \
+             xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+             xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"x\">\
+             <dc:title>{title}</dc:title><upnp:albumArtURI>http://cover/{title}.jpg</upnp:albumArtURI>\
+             </item></DIDL-Lite>"
+        ));
+        let answer = call(
+            test,
+            "Insert",
+            format!(
+                "<AfterId>{after}</AfterId><Uri>{sender}/{song}.wav</Uri><Metadata>{metadata}</Metadata>"
+            ),
+        );
+        value(&answer, "NewId").parse().expect(&answer)
+    };
+    let first = insert(&mut test, 0, "song1", "First");
+    let second = insert(&mut test, first, "song2", "Second");
+    let zeroth = insert(&mut test, 0, "song0", "Zeroth");
+    assert_eq!(ids(&mut test), [zeroth, first, second]);
+    let list = test
+        .player()
+        .library
+        .playlists
+        .iter()
+        .position(|playlist| playlist.name == dlna::RENDERER_PLAYLIST)
+        .expect("the renderer's playlist");
+    let titles = |player: &mut Player| -> Vec<String> {
+        player.library.playlists[list]
+            .tracks
+            .iter()
+            .map(|path| stream::media(path).unwrap().title)
+            .collect()
+    };
+    assert_eq!(titles(test.player()), ["Zeroth", "First", "Second"]);
+    // What the phone sent comes back, cover art included.
+    let read = call(
+        &mut test,
+        "ReadList",
+        format!("<IdList>{first} {second}</IdList>"),
+    );
+    assert!(
+        read.contains("http://cover/First.jpg") && read.contains("http://cover/Second.jpg"),
+        "{read}"
+    );
+
+    // Playing an entry, then the queue moves on by itself.
+    call(&mut test, "SeekId", format!("<Value>{first}</Value>"));
+    let entry = |player: &Player, index: usize| player.library.playlists[list].ids[index];
+    test.wait_for("the first entry", |player| {
+        player
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.id == entry(player, 1))
+            && !player.opening()
+    });
+    let state = call(&mut test, "TransportState", String::new());
+    assert!(state.contains("<Value>Playing</Value>"), "{state}");
+    let id = call(&mut test, "Id", String::new());
+    assert_eq!(value(&id, "Value"), first.to_string());
+    call(&mut test, "SeekSecondAbsolute", "<Value>19</Value>".into());
+    test.wait_for("the next entry", |player| {
+        player
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.id == entry(player, 2))
+            && !player.opening()
+    });
+
+    // Deleting the playing entry stops it.
+    call(&mut test, "DeleteId", format!("<Value>{second}</Value>"));
+    test.wait_for("the stop", |player| player.playing.is_none());
+    assert_eq!(ids(&mut test), [zeroth, first]);
+
+    // A change on the PC reaches the phone.
+    let token = value(&call(&mut test, "IdArray", String::new()), "Token");
+    test.player().remove_tracks(list, &[0]);
+    let changed = call(
+        &mut test,
+        "IdArrayChanged",
+        format!("<Token>{token}</Token>"),
+    );
+    assert!(changed.contains("<Value>true</Value>"), "{changed}");
+    assert_eq!(ids(&mut test), [first]);
+
+    call(&mut test, "DeleteAll", String::new());
+    assert!(test.player().library.playlists[list].tracks.is_empty());
+    assert!(ids(&mut test).is_empty());
 }

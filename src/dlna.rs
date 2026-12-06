@@ -4,6 +4,10 @@
 //!   devices (ContentDirectory, files with range requests).
 //! - **Renderer:** lets other devices play a track here (AVTransport,
 //!   RenderingControl), with the events control points expect.
+//! - **OpenHome queue (optional):** the renderer also offers the OpenHome
+//!   services (Product, Playlist, Time, Info, Volume). Control points such
+//!   as BubbleUPnP then keep their queue here, in the "UPnP renderer"
+//!   playlist, so the phone and Rust Player show and play the same list.
 //!
 //! Both are off by default. They share one HTTP port, announce themselves
 //! over SSDP and answer addresses of the local network only. UPnP has no
@@ -20,6 +24,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -39,6 +44,13 @@ const CDS: &str = "urn:schemas-upnp-org:service:ContentDirectory:1";
 const CMS: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
 const AVT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 const RCS: &str = "urn:schemas-upnp-org:service:RenderingControl:1";
+const OH_PRODUCT: &str = "urn:av-openhome-org:service:Product:1";
+const OH_PLAYLIST: &str = "urn:av-openhome-org:service:Playlist:1";
+const OH_TIME: &str = "urn:av-openhome-org:service:Time:1";
+const OH_INFO: &str = "urn:av-openhome-org:service:Info:1";
+const OH_VOLUME: &str = "urn:av-openhome-org:service:Volume:1";
+/// The most entries the OpenHome queue takes.
+const TRACKS_MAX: usize = 1000;
 const SSDP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const MAX_AGE: u32 = 1800;
 const MAX_BODY: usize = 64 * 1024;
@@ -101,6 +113,9 @@ pub struct Settings {
     /// The name other devices show.
     pub name: String,
     pub port: u16,
+    /// Also offer the OpenHome services, so control points keep their
+    /// queue in the renderer's playlist.
+    pub openhome: bool,
     /// Made once, so other devices recognise Rust Player after a restart.
     pub server_uuid: String,
     pub renderer_uuid: String,
@@ -113,6 +128,7 @@ impl Default for Settings {
             renderer: false,
             name: "Rust Player".into(),
             port: 8881,
+            openhome: false,
             server_uuid: String::new(),
             renderer_uuid: String::new(),
         }
@@ -177,6 +193,33 @@ pub enum Ask {
     /// One offered track and its playlist.
     Item(TrackId),
     Command(Command),
+    /// A change of the OpenHome queue.
+    Queue(QueueChange),
+}
+
+/// What an OpenHome control point changes in the queue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueueChange {
+    /// Adds a track after this entry, or at the start.
+    Insert {
+        after: Option<TrackId>,
+        uri: String,
+        track: MediaTrack,
+    },
+    Delete(TrackId),
+    DeleteAll,
+    /// Plays this entry, or resumes or starts the queue when `None`.
+    Play(Option<TrackId>),
+    Repeat(bool),
+    Shuffle(bool),
+}
+
+/// One entry of the OpenHome queue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueueEntry {
+    pub id: TrackId,
+    pub uri: String,
+    pub track: MediaTrack,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +227,7 @@ pub enum Answer {
     Playlists(Vec<(String, usize)>),
     Items { total: usize, items: Vec<Item> },
     Item(Option<(usize, Item)>),
+    Inserted(TrackId),
     Done,
 }
 
@@ -212,6 +256,12 @@ pub struct Playback {
     pub muted: bool,
     /// Changes whenever the library does.
     pub generation: u64,
+    /// The renderer's playlist while the OpenHome queue is on.
+    pub queue: Vec<QueueEntry>,
+    /// The queue entry that plays, or played last.
+    pub current: Option<TrackId>,
+    pub repeat: bool,
+    pub shuffle: bool,
 }
 
 impl Default for Playback {
@@ -223,6 +273,10 @@ impl Default for Playback {
             volume: 0,
             muted: false,
             generation: 0,
+            queue: Vec::new(),
+            current: None,
+            repeat: false,
+            shuffle: false,
         }
     }
 }
@@ -234,6 +288,92 @@ struct Transport {
     metadata: String,
     /// Set but not started yet; Play starts it.
     pending: bool,
+}
+
+/// OpenHome numbers queue entries with small numbers; Rust Player's
+/// entry IDs are larger, so the server gives each one a number.
+#[derive(Default)]
+struct OpenHome {
+    numbers: HashMap<TrackId, u32>,
+    tracks: HashMap<u32, TrackId>,
+    last: u32,
+    /// The details a control point sent with a track, cover art included,
+    /// handed back as they came.
+    metadata: HashMap<TrackId, String>,
+    /// Changes whenever the list of numbers does.
+    token: u32,
+    array: Vec<u32>,
+    /// Counts track changes, for the Info and Time services.
+    track_count: u32,
+    current: Option<TrackId>,
+}
+
+impl OpenHome {
+    fn number(&mut self, track: TrackId) -> u32 {
+        if let Some(number) = self.numbers.get(&track) {
+            return *number;
+        }
+        self.last += 1;
+        self.numbers.insert(track, self.last);
+        self.tracks.insert(self.last, track);
+        self.last
+    }
+
+    fn update(&mut self, playback: &Playback) {
+        let array: Vec<u32> = playback
+            .queue
+            .iter()
+            .map(|entry| self.number(entry.id))
+            .collect();
+        if array != self.array {
+            self.array = array;
+            self.token = self.token.wrapping_add(1);
+            let kept: Vec<TrackId> = playback.queue.iter().map(|entry| entry.id).collect();
+            self.metadata.retain(|track, _| kept.contains(track));
+        }
+        if playback.current != self.current {
+            self.current = playback.current;
+            self.track_count = self.track_count.wrapping_add(1);
+        }
+    }
+
+    /// The entry with this number, if it is in the queue.
+    fn entry<'a>(&self, playback: &'a Playback, number: u32) -> Option<&'a QueueEntry> {
+        let track = self.tracks.get(&number)?;
+        playback.queue.iter().find(|entry| entry.id == *track)
+    }
+
+    /// The details of an entry as DIDL-Lite: what the control point sent,
+    /// or made from the entry's tags.
+    fn metadata(&mut self, entry: &QueueEntry) -> String {
+        if let Some(metadata) = self.metadata.get(&entry.id) {
+            return metadata.clone();
+        }
+        let track = &entry.track;
+        let mut extra = String::new();
+        if !track.artist.is_empty() {
+            let artist = escape(&track.artist);
+            let _ = write!(
+                extra,
+                "<upnp:artist>{artist}</upnp:artist><dc:creator>{artist}</dc:creator>"
+            );
+        }
+        if !track.album.is_empty() {
+            let _ = write!(extra, "<upnp:album>{}</upnp:album>", escape(&track.album));
+        }
+        let duration = track
+            .duration
+            .map(|duration| format!(" duration=\"{}\"", upnp_time(duration)))
+            .unwrap_or_default();
+        didl(&format!(
+            "<item id=\"{}\" parentID=\"0\" restricted=\"1\"><dc:title>{}</dc:title>\
+             <upnp:class>object.item.audioItem.musicTrack</upnp:class>{extra}\
+             <res protocolInfo=\"http-get:*:*:*\"{duration}>{}</res></item>",
+            self.number(entry.id),
+            escape(&track.title),
+            escape(&entry.uri),
+        ))
+    }
 }
 
 struct Subscriber {
@@ -265,6 +405,7 @@ struct Shared {
     wake: Arc<dyn Fn() + Send + Sync>,
     playback: Mutex<(Playback, Instant)>,
     transport: Mutex<Transport>,
+    openhome: Mutex<OpenHome>,
     subscribers: Mutex<Vec<Subscriber>>,
 }
 
@@ -312,6 +453,7 @@ impl Server {
             wake: Arc::new(wake),
             playback: Mutex::new((Playback::default(), Instant::now())),
             transport: Mutex::new(Transport::default()),
+            openhome: Mutex::new(OpenHome::default()),
             subscribers: Mutex::new(Vec::new()),
         });
         let status = Arc::new(Mutex::new(Status::Starting));
@@ -400,6 +542,7 @@ impl Server {
 
     /// The UI thread reports the player's state here.
     pub fn publish(&self, playback: Playback) {
+        self.shared.openhome.lock().unwrap().update(&playback);
         let mut stored = self.shared.playback.lock().unwrap();
         if stored.0 != playback || playback.state == "PLAYING" {
             *stored = (playback, Instant::now());
@@ -467,6 +610,16 @@ const RENDERER_SERVICES: &[(&str, &str, &str)] = &[
     (RCS, "rcs", "RenderingControl"),
     (CMS, "cms", "ConnectionManager"),
 ];
+const OPENHOME_RENDERER_SERVICES: &[(&str, &str, &str)] = &[
+    (AVT, "avt", "AVTransport"),
+    (RCS, "rcs", "RenderingControl"),
+    (CMS, "cms", "ConnectionManager"),
+    (OH_PRODUCT, "product", "Product"),
+    (OH_PLAYLIST, "playlist", "Playlist"),
+    (OH_TIME, "time", "Time"),
+    (OH_INFO, "info", "Info"),
+    (OH_VOLUME, "volume", "Volume"),
+];
 
 fn devices(settings: &Settings) -> Vec<Device> {
     let mut devices = Vec::new();
@@ -483,7 +636,11 @@ fn devices(settings: &Settings) -> Vec<Device> {
             path: "renderer",
             kind: RENDERER_TYPE,
             uuid: settings.renderer_uuid.clone(),
-            services: RENDERER_SERVICES,
+            services: if settings.openhome {
+                OPENHOME_RENDERER_SERVICES
+            } else {
+                RENDERER_SERVICES
+            },
         });
     }
     devices
@@ -493,10 +650,15 @@ fn description(settings: &Settings, device: &Device) -> String {
     let mut services = String::new();
     for (kind, short, id) in device.services {
         let path = device.path;
+        let space = if kind.starts_with("urn:av-openhome-org:") {
+            "urn:av-openhome-org:serviceId"
+        } else {
+            "urn:upnp-org:serviceId"
+        };
         let _ = write!(
             services,
             "<service><serviceType>{kind}</serviceType>\
-             <serviceId>urn:upnp-org:serviceId:{id}</serviceId>\
+             <serviceId>{space}:{id}</serviceId>\
              <SCPDURL>/{path}/{short}.xml</SCPDURL>\
              <controlURL>/{path}/{short}/control</controlURL>\
              <eventSubURL>/{path}/{short}/event</eventSubURL></service>"
@@ -532,6 +694,11 @@ fn scpd(short: &str) -> Option<&'static str> {
         "cms" => include_str!("dlna/connection-manager.xml"),
         "avt" => include_str!("dlna/av-transport.xml"),
         "rcs" => include_str!("dlna/rendering-control.xml"),
+        "product" => include_str!("dlna/oh-product.xml"),
+        "playlist" => include_str!("dlna/oh-playlist.xml"),
+        "time" => include_str!("dlna/oh-time.xml"),
+        "info" => include_str!("dlna/oh-info.xml"),
+        "volume" => include_str!("dlna/oh-volume.xml"),
         _ => return None,
     })
 }
@@ -671,6 +838,11 @@ fn control(
         CDS => content_directory(&action, &arguments, request, shared),
         AVT => av_transport(&action, &arguments, shared),
         RCS => rendering_control(&action, &arguments, shared),
+        OH_PRODUCT => oh_product(&action, shared),
+        OH_PLAYLIST => oh_playlist(&action, &arguments, shared),
+        OH_TIME => oh_time(&action, shared),
+        OH_INFO => oh_info(&action, shared),
+        OH_VOLUME => oh_volume(&action, &arguments, shared),
         _ => connection_manager(&action, renderer),
     };
     match result {
@@ -1064,6 +1236,303 @@ fn rendering_control(action: &str, arguments: &Arguments, shared: &Shared) -> Ac
     }
 }
 
+// ---------------------------------------------------------------- OpenHome
+
+fn truth(value: bool) -> String {
+    if value { "true" } else { "false" }.into()
+}
+
+fn flag(text: &str) -> Result<bool, (u16, String)> {
+    match text.trim() {
+        "1" | "true" | "True" | "yes" => Ok(true),
+        "0" | "false" | "False" | "no" => Ok(false),
+        _ => Err((402, "Invalid Args".into())),
+    }
+}
+
+fn number(text: &str) -> Result<u32, (u16, String)> {
+    text.trim()
+        .parse()
+        .map_err(|_| (402, "Invalid Args".to_owned()))
+}
+
+fn seconds(time: Duration) -> String {
+    time.as_secs().to_string()
+}
+
+fn oh_state(playback: &Playback) -> &'static str {
+    match playback.state {
+        "PLAYING" => "Playing",
+        "PAUSED_PLAYBACK" => "Paused",
+        "TRANSITIONING" => "Buffering",
+        _ => "Stopped",
+    }
+}
+
+const SOURCE_XML: &str = "<SourceList><Source><Name>Playlist</Name><Type>Playlist</Type>\
+                          <Visible>true</Visible></Source></SourceList>";
+
+fn oh_product(action: &str, shared: &Shared) -> ActionResult {
+    let name = || shared.settings.name.clone();
+    let url = || crate::PROJECT_URL.to_owned();
+    Ok(match action {
+        "Manufacturer" => vec![
+            ("Name", "Rust Player".into()),
+            ("Info", String::new()),
+            ("Url", url()),
+            ("ImageUri", String::new()),
+        ],
+        "Model" => vec![
+            ("Name", "Rust Player".into()),
+            ("Info", env!("CARGO_PKG_VERSION").into()),
+            ("Url", url()),
+            ("ImageUri", String::new()),
+        ],
+        "Product" => vec![
+            ("Room", name()),
+            ("Name", name()),
+            ("Info", String::new()),
+            ("Url", String::new()),
+            ("ImageUri", String::new()),
+        ],
+        "Standby" => vec![("Value", truth(false))],
+        "SetStandby" | "SetSourceIndexByName" => Vec::new(),
+        "SourceCount" => vec![("Value", "1".into())],
+        "SourceXml" => vec![("Value", SOURCE_XML.into())],
+        "SourceIndex" | "SourceXmlChangeCount" => vec![("Value", "0".into())],
+        "SetSourceIndex" => Vec::new(),
+        "Source" => vec![
+            ("SystemName", "Playlist".into()),
+            ("Type", "Playlist".into()),
+            ("Name", "Playlist".into()),
+            ("Visible", truth(true)),
+        ],
+        "Attributes" => vec![("Value", "Info Time Volume".into())],
+        _ => return Err((401, "Invalid Action".into())),
+    })
+}
+
+fn oh_playlist(action: &str, arguments: &Arguments, shared: &Shared) -> ActionResult {
+    let command = |command| player(shared.ask(Ask::Command(command))).map(|_| Vec::new());
+    let change = |change| player(shared.ask(Ask::Queue(change)));
+    let missing = || (800, "Id not found".to_owned());
+    let playback = shared.playback();
+    match action {
+        "Play" => change(QueueChange::Play(None)).map(|_| Vec::new()),
+        "Pause" => command(Command::Pause),
+        "Stop" => command(Command::Stop),
+        "Next" => command(Command::Next),
+        "Previous" => command(Command::Previous),
+        "SetRepeat" => {
+            change(QueueChange::Repeat(flag(arguments.get("Value"))?)).map(|_| Vec::new())
+        }
+        "SetShuffle" => {
+            change(QueueChange::Shuffle(flag(arguments.get("Value"))?)).map(|_| Vec::new())
+        }
+        "Repeat" => Ok(vec![("Value", truth(playback.repeat))]),
+        "Shuffle" => Ok(vec![("Value", truth(playback.shuffle))]),
+        "SeekSecondAbsolute" => command(Command::Seek(Duration::from_secs(
+            number(arguments.get("Value"))?.into(),
+        ))),
+        "SeekSecondRelative" => {
+            let by: i64 = arguments
+                .get("Value")
+                .trim()
+                .parse()
+                .map_err(|_| (402, "Invalid Args".to_owned()))?;
+            let target = (playback.position.as_secs() as i64 + by).max(0) as u64;
+            command(Command::Seek(Duration::from_secs(target)))
+        }
+        "SeekId" => {
+            let wanted = number(arguments.get("Value"))?;
+            let track = {
+                let openhome = shared.openhome.lock().unwrap();
+                openhome.entry(&playback, wanted).ok_or_else(missing)?.id
+            };
+            change(QueueChange::Play(Some(track))).map(|_| Vec::new())
+        }
+        "SeekIndex" => {
+            let index = number(arguments.get("Value"))? as usize;
+            let track = playback.queue.get(index).ok_or_else(missing)?.id;
+            change(QueueChange::Play(Some(track))).map(|_| Vec::new())
+        }
+        "TransportState" => Ok(vec![("Value", oh_state(&playback).into())]),
+        "Id" => {
+            let mut openhome = shared.openhome.lock().unwrap();
+            let id = playback.current.map_or(0, |track| openhome.number(track));
+            Ok(vec![("Value", id.to_string())])
+        }
+        "Read" => {
+            let wanted = number(arguments.get("Id"))?;
+            let mut openhome = shared.openhome.lock().unwrap();
+            let entry = openhome
+                .entry(&playback, wanted)
+                .ok_or_else(missing)?
+                .clone();
+            Ok(vec![
+                ("Uri", entry.uri.clone()),
+                ("Metadata", openhome.metadata(&entry)),
+            ])
+        }
+        "ReadList" => {
+            let mut openhome = shared.openhome.lock().unwrap();
+            let mut list = String::from("<TrackList>");
+            for wanted in arguments
+                .get("IdList")
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter_map(|id| id.parse().ok())
+            {
+                let Some(entry) = openhome.entry(&playback, wanted).cloned() else {
+                    continue;
+                };
+                let metadata = openhome.metadata(&entry);
+                let _ = write!(
+                    list,
+                    "<Entry><Id>{wanted}</Id><Uri>{}</Uri><Metadata>{}</Metadata></Entry>",
+                    escape(&entry.uri),
+                    escape(&metadata)
+                );
+            }
+            list.push_str("</TrackList>");
+            Ok(vec![("TrackList", list)])
+        }
+        "Insert" => {
+            let after = number(arguments.get("AfterId"))?;
+            let after = if after == 0 {
+                None
+            } else {
+                let openhome = shared.openhome.lock().unwrap();
+                Some(openhome.entry(&playback, after).ok_or_else(missing)?.id)
+            };
+            if playback.queue.len() >= TRACKS_MAX {
+                return Err((801, "Playlist full".into()));
+            }
+            let uri = arguments.get("Uri").trim().to_owned();
+            if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+                return Err((716, "Only http addresses can be played".into()));
+            }
+            let metadata = arguments.get("Metadata").to_owned();
+            let track = crate::upnp::didl_track(&metadata);
+            let Answer::Inserted(new) = change(QueueChange::Insert { after, uri, track })? else {
+                return Err((501, "The track was not added".into()));
+            };
+            let mut openhome = shared.openhome.lock().unwrap();
+            if !metadata.trim().is_empty() {
+                openhome.metadata.insert(new, metadata);
+            }
+            Ok(vec![("NewId", openhome.number(new).to_string())])
+        }
+        "DeleteId" => {
+            let wanted = number(arguments.get("Value"))?;
+            let track = {
+                let openhome = shared.openhome.lock().unwrap();
+                openhome.entry(&playback, wanted).ok_or_else(missing)?.id
+            };
+            change(QueueChange::Delete(track)).map(|_| Vec::new())
+        }
+        "DeleteAll" => change(QueueChange::DeleteAll).map(|_| Vec::new()),
+        "TracksMax" => Ok(vec![("Value", TRACKS_MAX.to_string())]),
+        "IdArray" => {
+            let openhome = shared.openhome.lock().unwrap();
+            Ok(vec![
+                ("Token", openhome.token.to_string()),
+                ("Array", id_array(&openhome.array)),
+            ])
+        }
+        "IdArrayChanged" => {
+            let token = number(arguments.get("Token"))?;
+            let changed = shared.openhome.lock().unwrap().token != token;
+            Ok(vec![("Value", truth(changed))])
+        }
+        "ProtocolInfo" => Ok(vec![("Value", protocol_list())]),
+        _ => Err((401, "Invalid Action".into())),
+    }
+}
+
+/// The queue's numbers as OpenHome sends them: big-endian, in Base64.
+fn id_array(numbers: &[u32]) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bytes: Vec<u8> = numbers.iter().flat_map(|id| id.to_be_bytes()).collect();
+    STANDARD.encode(bytes)
+}
+
+fn oh_time(action: &str, shared: &Shared) -> ActionResult {
+    if action != "Time" {
+        return Err((401, "Invalid Action".into()));
+    }
+    let playback = shared.playback();
+    let count = shared.openhome.lock().unwrap().track_count;
+    Ok(vec![
+        ("TrackCount", count.to_string()),
+        ("Duration", seconds(playback.length.unwrap_or_default())),
+        ("Seconds", seconds(playback.position)),
+    ])
+}
+
+/// The playing queue entry and its details, if any.
+fn current_entry(shared: &Shared, playback: &Playback) -> (String, String) {
+    let Some(entry) = playback
+        .current
+        .and_then(|track| playback.queue.iter().find(|entry| entry.id == track))
+    else {
+        return (String::new(), String::new());
+    };
+    let metadata = shared.openhome.lock().unwrap().metadata(entry);
+    (entry.uri.clone(), metadata)
+}
+
+fn oh_info(action: &str, shared: &Shared) -> ActionResult {
+    let playback = shared.playback();
+    let count = shared.openhome.lock().unwrap().track_count.to_string();
+    Ok(match action {
+        "Counters" => vec![
+            ("TrackCount", count.clone()),
+            ("DetailsCount", count),
+            ("MetatextCount", "0".into()),
+        ],
+        "Track" => {
+            let (uri, metadata) = current_entry(shared, &playback);
+            vec![("Uri", uri), ("Metadata", metadata)]
+        }
+        "Details" => vec![
+            ("Duration", seconds(playback.length.unwrap_or_default())),
+            ("BitRate", "0".into()),
+            ("BitDepth", "0".into()),
+            ("SampleRate", "0".into()),
+            ("Lossless", truth(false)),
+            ("CodecName", String::new()),
+        ],
+        "Metatext" => vec![("Value", String::new())],
+        _ => return Err((401, "Invalid Action".into())),
+    })
+}
+
+fn oh_volume(action: &str, arguments: &Arguments, shared: &Shared) -> ActionResult {
+    let command = |command| player(shared.ask(Ask::Command(command))).map(|_| Vec::new());
+    let playback = shared.playback();
+    match action {
+        "Characteristics" => Ok(vec![
+            ("VolumeMax", "100".into()),
+            ("VolumeUnity", "100".into()),
+            ("VolumeSteps", "100".into()),
+            ("VolumeMilliDbPerStep", "500".into()),
+            ("BalanceMax", "0".into()),
+            ("FadeMax", "0".into()),
+        ]),
+        "SetVolume" => {
+            let volume = number(arguments.get("Value"))?.min(100) as u8;
+            command(Command::Volume(volume))
+        }
+        "VolumeInc" => command(Command::Volume(playback.volume.saturating_add(1).min(100))),
+        "VolumeDec" => command(Command::Volume(playback.volume.saturating_sub(1))),
+        "Volume" => Ok(vec![("Value", playback.volume.to_string())]),
+        "SetMute" => command(Command::Mute(flag(arguments.get("Value"))?)),
+        "Mute" => Ok(vec![("Value", truth(playback.muted))]),
+        "VolumeLimit" => Ok(vec![("Value", "100".into())]),
+        _ => Err((401, "Invalid Action".into())),
+    }
+}
+
 // ------------------------------------------------------------------ events
 
 fn subscribe(
@@ -1177,6 +1646,84 @@ fn event_body(service: &str, renderer: bool, shared: &Shared) -> String {
             ),
         ),
         CDS => property("SystemUpdateID", &playback.generation.to_string()),
+        OH_PRODUCT => {
+            let name = &shared.settings.name;
+            properties(&[
+                ("ManufacturerName", "Rust Player"),
+                ("ManufacturerInfo", ""),
+                ("ManufacturerUrl", crate::PROJECT_URL),
+                ("ManufacturerImageUri", ""),
+                ("ModelName", "Rust Player"),
+                ("ModelInfo", env!("CARGO_PKG_VERSION")),
+                ("ModelUrl", crate::PROJECT_URL),
+                ("ModelImageUri", ""),
+                ("ProductRoom", name),
+                ("ProductName", name),
+                ("ProductInfo", ""),
+                ("ProductUrl", ""),
+                ("ProductImageUri", ""),
+                ("Standby", "false"),
+                ("SourceIndex", "0"),
+                ("SourceCount", "1"),
+                ("SourceXml", SOURCE_XML),
+                ("Attributes", "Info Time Volume"),
+            ])
+        }
+        OH_PLAYLIST => {
+            let (id, token_array) = {
+                let mut openhome = shared.openhome.lock().unwrap();
+                let id = playback.current.map_or(0, |track| openhome.number(track));
+                (id, id_array(&openhome.array))
+            };
+            properties(&[
+                ("TransportState", oh_state(&playback)),
+                ("Repeat", &truth(playback.repeat)),
+                ("Shuffle", &truth(playback.shuffle)),
+                ("Id", &id.to_string()),
+                ("IdArray", &token_array),
+                ("TracksMax", &TRACKS_MAX.to_string()),
+                ("ProtocolInfo", &protocol_list()),
+            ])
+        }
+        OH_TIME => {
+            let count = shared.openhome.lock().unwrap().track_count;
+            properties(&[
+                ("TrackCount", &count.to_string()),
+                ("Duration", &seconds(playback.length.unwrap_or_default())),
+                ("Seconds", &seconds(playback.position)),
+            ])
+        }
+        OH_INFO => {
+            let count = shared.openhome.lock().unwrap().track_count.to_string();
+            let (uri, metadata) = current_entry(shared, &playback);
+            properties(&[
+                ("TrackCount", &count),
+                ("DetailsCount", &count),
+                ("MetatextCount", "0"),
+                ("Uri", &uri),
+                ("Metadata", &metadata),
+                ("Duration", &seconds(playback.length.unwrap_or_default())),
+                ("BitRate", "0"),
+                ("BitDepth", "0"),
+                ("SampleRate", "0"),
+                ("Lossless", "false"),
+                ("CodecName", ""),
+                ("Metatext", ""),
+            ])
+        }
+        OH_VOLUME => properties(&[
+            ("Volume", &playback.volume.to_string()),
+            ("Mute", &truth(playback.muted)),
+            ("Balance", "0"),
+            ("Fade", "0"),
+            ("VolumeLimit", "100"),
+            ("VolumeMax", "100"),
+            ("VolumeUnity", "100"),
+            ("VolumeSteps", "100"),
+            ("VolumeMilliDbPerStep", "500"),
+            ("BalanceMax", "0"),
+            ("FadeMax", "0"),
+        ]),
         _ => {
             let (source, sink) = protocols(renderer);
             properties(&[
@@ -1420,10 +1967,34 @@ impl crate::Player {
                 self.dlna = Some(Server::start(settings, move || wake.request_repaint()));
             }
         }
+        if self.dlna.is_none() {
+            return;
+        }
+        if let Some(playing) = &self.playing
+            && self.renderer_list() == self.library.locate(playing.id).map(|(list, _)| list)
+        {
+            self.dlna_last = Some(playing.id);
+        }
+        self.publish_dlna();
+        let requests = self.dlna.as_ref().map(Server::requests).unwrap_or_default();
+        for request in requests {
+            let reply = self.dlna_reply(&request.ask, ctx);
+            // The answer reflects the change, so the control point that
+            // asks again right away sees the new queue.
+            self.publish_dlna();
+            request.answer(reply);
+        }
+    }
+
+    fn publish_dlna(&self) {
         let Some(server) = &self.dlna else {
             return;
         };
         let now = self.script_now();
+        let queue = self.dlna_queue_entries();
+        let current = self
+            .dlna_last
+            .filter(|id| queue.iter().any(|entry| entry.id == *id));
         server.publish(Playback {
             state: if self.opening() {
                 "TRANSITIONING"
@@ -1439,11 +2010,182 @@ impl crate::Player {
             volume: (self.library.volume * 100.0).round().clamp(0.0, 100.0) as u8,
             muted: self.library.muted,
             generation: self.library_generation,
+            queue,
+            current,
+            repeat: self.library.repeat != crate::gapless_ui::Repeat::Off,
+            shuffle: self.library.shuffle,
         });
-        for request in server.requests() {
-            let reply = self.dlna_reply(&request.ask, ctx);
-            request.answer(reply);
+    }
+
+    /// The renderer's playlist, if there is one.
+    fn renderer_list(&self) -> Option<usize> {
+        self.library.playlists.iter().position(|playlist| {
+            playlist.name == RENDERER_PLAYLIST
+                && playlist.smart_query.is_none()
+                && !playlist.album_list
+                && playlist.watch_folder.is_none()
+        })
+    }
+
+    /// The renderer's playlist, made when it is missing.
+    fn make_renderer_list(&mut self) -> usize {
+        if let Some(list) = self.renderer_list() {
+            return list;
         }
+        self.library.playlists.push(crate::library::Playlist {
+            ids: Vec::new(),
+            name: RENDERER_PLAYLIST.into(),
+            tracks: Vec::new(),
+            pinned: false,
+            sidebar_position: None,
+            // In the order the tracks came, like the sender's queue.
+            sort: crate::library::Sort::Added,
+            descending: false,
+            sort_format: String::new(),
+            smart_query: None,
+            album_list: false,
+            watch_folder: None,
+        });
+        self.library.rebuild_locations();
+        self.library.playlists.len() - 1
+    }
+
+    /// The OpenHome queue: the renderer's playlist, while the queue is on.
+    fn dlna_queue_entries(&self) -> Vec<QueueEntry> {
+        let settings = &self.library.dlna;
+        let Some(list) = self
+            .renderer_list()
+            .filter(|_| settings.renderer && settings.openhome)
+        else {
+            return Vec::new();
+        };
+        let playlist = &self.library.playlists[list];
+        playlist
+            .tracks
+            .iter()
+            .zip(&playlist.ids)
+            .map(|(path, id)| QueueEntry {
+                id: *id,
+                uri: crate::stream::url(path).to_owned(),
+                track: crate::stream::media(path).unwrap_or_else(|| MediaTrack {
+                    title: crate::library::file_title(path),
+                    ..MediaTrack::default()
+                }),
+            })
+            .collect()
+    }
+
+    /// Carries out a change of the OpenHome queue.
+    fn dlna_queue(&mut self, change: &QueueChange, ctx: &eframe::egui::Context) -> Reply {
+        let list = self.make_renderer_list();
+        let in_queue = |player: &Self, id: TrackId| {
+            player
+                .library
+                .locate(id)
+                .filter(|(found, _)| *found == list)
+                .map(|(_, index)| index)
+                .ok_or_else(|| "The track is not in the queue".to_owned())
+        };
+        let playing_here = |player: &Self| {
+            player
+                .playing
+                .as_ref()
+                .is_some_and(|playing| in_queue(player, playing.id).is_ok())
+        };
+        match change {
+            QueueChange::Insert { after, uri, track } => {
+                let index = match after {
+                    Some(after) => in_queue(self, *after)? + 1,
+                    None => 0,
+                };
+                // Rust Player plays the queue in the sender's order.
+                let playlist = &mut self.library.playlists[list];
+                playlist.sort = crate::library::Sort::Added;
+                playlist.descending = false;
+                let entry = crate::stream::media_entry(uri, track);
+                return Ok(Answer::Inserted(self.insert_entry(list, index, entry)));
+            }
+            QueueChange::Delete(id) => {
+                let index = in_queue(self, *id)?;
+                if self
+                    .playing
+                    .as_ref()
+                    .is_some_and(|playing| playing.id == *id)
+                {
+                    self.stop();
+                }
+                self.remove_tracks(list, &[index]);
+            }
+            QueueChange::DeleteAll => {
+                if playing_here(self) {
+                    self.stop();
+                }
+                let all: Vec<usize> = (0..self.library.playlists[list].tracks.len()).collect();
+                self.remove_tracks(list, &all);
+                self.dlna_last = None;
+            }
+            QueueChange::Play(Some(id)) => {
+                in_queue(self, *id)?;
+                self.dlna_sent = None;
+                self.start(*id, ctx);
+            }
+            QueueChange::Play(None) => {
+                if playing_here(self) {
+                    self.dlna_command(Command::Play(None), ctx)?;
+                } else {
+                    let first = self.library.playlists[list].ids.first().copied();
+                    let start = self
+                        .dlna_last
+                        .filter(|id| in_queue(self, *id).is_ok())
+                        .or(first);
+                    if let Some(id) = start {
+                        self.dlna_sent = None;
+                        self.start(id, ctx);
+                    }
+                }
+            }
+            QueueChange::Repeat(on) => {
+                self.library.repeat = if *on {
+                    crate::gapless_ui::Repeat::All
+                } else {
+                    crate::gapless_ui::Repeat::Off
+                };
+                self.save();
+            }
+            QueueChange::Shuffle(on) => {
+                if self.library.shuffle != *on {
+                    self.toggle_shuffle();
+                }
+            }
+        }
+        Ok(Answer::Done)
+    }
+
+    /// Puts an entry into a playlist at `index` and returns its ID.
+    fn insert_entry(&mut self, list: usize, index: usize, entry: PathBuf) -> TrackId {
+        self.record_edit(list);
+        let id = loop {
+            let candidate = TrackId(rand::random());
+            if self.library.locate(candidate).is_none() {
+                break candidate;
+            }
+        };
+        let playlist = &mut self.library.playlists[list];
+        let index = index.min(playlist.tracks.len());
+        playlist.tracks.insert(index, entry);
+        playlist.ids.insert(index, id);
+        // The view is read again with the new row.
+        self.indexing.remove(&list);
+        self.views.remove(&list);
+        self.library.rebuild_locations();
+        if self.order_list == Some(list)
+            && let Some(playing) = self.playing.as_ref().map(|playing| playing.id)
+        {
+            self.plan(playing);
+        }
+        self.library_generation += 1;
+        self.save();
+        id
     }
 
     fn dlna_item(&self, list: usize, index: usize, path: &Path) -> Option<Item> {
@@ -1517,6 +2259,14 @@ impl crate::Player {
                 ctx.request_repaint();
                 Ok(Answer::Done)
             }
+            Ask::Queue(change) => {
+                if !(self.library.dlna.renderer && self.library.dlna.openhome) {
+                    return Err("The OpenHome queue is off".into());
+                }
+                let answer = self.dlna_queue(change, ctx)?;
+                ctx.request_repaint();
+                Ok(answer)
+            }
         }
     }
 
@@ -1560,41 +2310,16 @@ impl crate::Player {
     pub(crate) fn playing_sent_track(&self) -> bool {
         self.dlna.is_some()
             && self.library.dlna.renderer
-            && self.playing.as_ref().is_some_and(|playing| {
-                self.library
-                    .locate(playing.id)
-                    .is_some_and(|(list, _)| self.library.playlists[list].name == RENDERER_PLAYLIST)
-            })
+            && self
+                .playing
+                .as_ref()
+                .is_some_and(|playing| Some(playing.id) == self.dlna_sent)
     }
 
     /// Plays a track another device sent, from the renderer's playlist.
     fn play_sent_track(&mut self, uri: &str, track: &MediaTrack, ctx: &eframe::egui::Context) {
         let entry = crate::stream::media_entry(uri, track);
-        let list = match self.library.playlists.iter().position(|playlist| {
-            playlist.name == RENDERER_PLAYLIST
-                && playlist.smart_query.is_none()
-                && !playlist.album_list
-                && playlist.watch_folder.is_none()
-        }) {
-            Some(list) => list,
-            None => {
-                self.library.playlists.push(crate::library::Playlist {
-                    ids: Vec::new(),
-                    name: RENDERER_PLAYLIST.into(),
-                    tracks: Vec::new(),
-                    pinned: false,
-                    sidebar_position: None,
-                    sort: crate::library::Sort::Album,
-                    descending: false,
-                    sort_format: String::new(),
-                    smart_query: None,
-                    album_list: false,
-                    watch_folder: None,
-                });
-                self.library.rebuild_locations();
-                self.library.playlists.len() - 1
-            }
-        };
+        let list = self.make_renderer_list();
         let index = match self.library.playlists[list]
             .tracks
             .iter()
@@ -1607,6 +2332,7 @@ impl crate::Player {
             }
         };
         if let Some(id) = self.library.track_id((list, index)) {
+            self.dlna_sent = Some(id);
             self.start(id, ctx);
         }
     }
@@ -1638,6 +2364,19 @@ impl crate::Player {
                  \"UPnP renderer\" playlist.",
             )
             .changed();
+        if settings.renderer {
+            ui.indent("openhome", |ui| {
+                changed |= ui
+                    .checkbox(
+                        &mut settings.openhome,
+                        "Keep the queue here (OpenHome)",
+                    )
+                    .on_hover_text(
+                        "Apps such as BubbleUPnP then keep their queue in the \"UPnP                          renderer\" playlist: the phone and Rust Player show the same list,                          and Rust Player plays it on by itself, also when the phone is off.",
+                    )
+                    .changed();
+            });
+        }
         if !settings.enabled() {
             return changed;
         }
@@ -1700,6 +2439,7 @@ pub(crate) mod tests {
             renderer,
             name: "Test & Player".into(),
             port: 0,
+            openhome: false,
             server_uuid: new_uuid(),
             renderer_uuid: new_uuid(),
         }
@@ -1779,6 +2519,7 @@ pub(crate) mod tests {
                         commands.lock().unwrap().push(command.clone());
                         Ok(Answer::Done)
                     }
+                    Ask::Queue(_) => Err("No queue here".into()),
                 };
                 request.answer(reply);
             }

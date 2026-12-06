@@ -13,6 +13,10 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Added**
+
+- **Added:** A shared queue for apps such as BubbleUPnP (OpenHome). Turn on **Settings → Integrations → UPnP / DLNA → Keep the queue here (OpenHome)**; it is off by default. The app then keeps its queue in the **UPnP renderer** playlist: the phone and Rust Player show the same list, adding, removing and skipping work from both sides, and Rust Player plays the list on by itself, also when the phone is off. Cover art the app sent is shown on the phone again.
+
 **Fixes found while testing**
 
 - **Fixed:** With a VPN or a network accelerator running (one that routes all traffic through an address such as 198.18.0.1), Settings showed that address for the remote control and the UPnP devices, and the UPnP devices announced themselves there. Phones and TVs in the home network could not reach it. Rust Player now uses the computer's address in the home network.

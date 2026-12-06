@@ -110,6 +110,7 @@ Rust Player can also be a UPnP device itself. **Settings → Integrations → UP
 
 - **Share playlists with other devices (media server):** TVs, phones and other players in the local network see your playlists and can play their local files. Streams, CUE tracks and files inside archives are not offered.
 - **Let other devices play music here (renderer):** apps such as BubbleUPnP, foobar2000 or Windows "Cast to device" can send a track to Rust Player and control play, pause, seeking and volume. Tracks sent this way are kept in the **UPnP renderer** playlist.
+  - **Keep the queue here (OpenHome):** off by default. Apps that know OpenHome, such as BubbleUPnP, then keep their whole queue in the **UPnP renderer** playlist. The phone and Rust Player show the same list, changes on either side appear on the other, and Rust Player plays the list on by itself, also when the phone is off. Cover art the app sends with a track is handed back to it. The playlist keeps the order the tracks were added in.
 
 Both use one port (8881 by default) and are announced in the local network. Windows may ask whether Rust Player may pass the firewall; another firewall such as Portmaster must also allow incoming connections from the local network for `rust-player.exe`. UPnP has no passwords, so every device in the local network can use what you turn on; Rust Player does not answer addresses outside the local network.
 

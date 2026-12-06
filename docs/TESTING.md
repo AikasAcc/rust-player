@@ -103,6 +103,7 @@ The headless tests drive both over 127.0.0.1. These checks need a real network a
 - Turn on **Allow remote control over HTTP** with **Allow other devices in the local network**. Allow the firewall question (and incoming connections in any other firewall, such as Portmaster), check that the shown address is the computer's home-network address and not a VPN or tunnel adapter's, open it on a phone, log in with the token and use play, pause, next, seek, volume and the playlist list. **New token** must log the phone out.
 - Turn on the media server. A TV, VLC (**Local network → Universal Plug'n'Play**) or BubbleUPnP should list "Rust Player", show the playlists and play and seek in a FLAC and an MP3 file.
 - Turn on the renderer. From BubbleUPnP or foobar2000 (foo_upnp), send a track to "Rust Player", then pause, seek and change the volume from the app; the app must follow changes made in Rust Player's window. The track appears in the **UPnP renderer** playlist.
+- Turn on **Keep the queue here (OpenHome)** and restart BubbleUPnP. Add several tracks to its queue: they appear in the **UPnP renderer** playlist in the same order, with cover art on the phone. Skip, pause, seek and let a track end: Rust Player moves on by itself. Remove a track on the PC and on the phone: the other side follows. Close BubbleUPnP: the queue keeps playing.
 - Turn both off: other devices should drop "Rust Player" from their lists within a minute.
 
 ## SACD images

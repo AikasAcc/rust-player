@@ -994,6 +994,11 @@ struct Player {
     dlna: Option<dlna::Server>,
     /// The device name while it is being edited in Settings.
     dlna_name_draft: Option<String>,
+    /// The entry a UPnP control point sent with SetAVTransportURI; it stops
+    /// at its end, because the sender keeps the queue.
+    dlna_sent: Option<TrackId>,
+    /// The OpenHome queue entry that played last.
+    dlna_last: Option<TrackId>,
     global_hotkeys: Option<hotkeys::GlobalHotkeys>,
     /// Bindings last sent to the hotkey thread.
     hotkeys_applied: Option<Vec<hotkeys::Binding>>,
@@ -1248,6 +1253,8 @@ impl Player {
             remote_renew_token: false,
             dlna: None,
             dlna_name_draft: None,
+            dlna_sent: None,
+            dlna_last: None,
             global_hotkeys: None,
             hotkeys_applied: None,
             hotkey_recording: None,
