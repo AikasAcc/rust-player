@@ -272,7 +272,9 @@ impl Response {
 fn answer(request: &HttpRequest, shared: &Shared) -> Response {
     route(request, shared)
         .header("X-Frame-Options: DENY")
-        .header("Referrer-Policy: no-referrer")
+        // Not `no-referrer`: with it, browsers send `Origin: null` on the
+        // page's own form posts, which `same_origin` has to refuse.
+        .header("Referrer-Policy: same-origin")
         .header(
             "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; \
              frame-ancestors 'none'",
@@ -885,6 +887,32 @@ mod tests {
             ),
         );
         assert_eq!(status, 200);
+        // The login form of the page itself, as a browser posts it.
+        let body = format!("token={token}");
+        let (status, head, _) = call(
+            &server,
+            &seen,
+            address,
+            format!(
+                "POST /login HTTP/1.1\r\nHost: 127.0.0.1:1\r\nOrigin: http://127.0.0.1:1\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(status, 303);
+        assert!(head.contains("Referrer-Policy: same-origin"), "{head}");
+        // A sandboxed frame of another site posts with `Origin: null`.
+        let (status, _, _) = call(
+            &server,
+            &seen,
+            address,
+            format!(
+                "POST /api/next HTTP/1.1\r\nHost: 127.0.0.1:1\r\nOrigin: null\r\n\
+                 Authorization: Bearer {token}\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 403);
         let (status, _, _) = call(
             &server,
             &seen,

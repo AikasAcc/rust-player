@@ -13,6 +13,11 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**Fixes found while testing**
+
+- **Fixed:** DSF and DFF files showed a length 64 times too short, for example 4.7 seconds for a five-minute track. The seek bar and the length column now show the real length. This bug was present since DSD playback was added.
+- **Fixed:** The login page of the remote control could not be used in a browser: it answered "Request from another site". Logging in and out from a phone or browser works now.
+
 **SACD images**
 
 - **Added:** SACD images (`.iso`) open like a CUE sheet: every track of the stereo area becomes a playlist entry with its title, performer and the album name from the disc. Discs with only a multichannel area show that area instead.

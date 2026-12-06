@@ -107,7 +107,7 @@ The headless tests drive both over 127.0.0.1. These checks need a real network a
 
 ## SACD images
 
-The tests use small images that Rust Player writes itself. With real SACD rips:
+The tests use small images that Rust Player writes itself. `$env:RP_FIXTURES = "<folder>"; cargo test write_sample_files -- --ignored` writes such an image, a DST image and an eight-second DSF into a folder, to add them to the running player. With real SACD rips:
 
 - Add a stereo SACD image with plain DSD. Check the track titles, performers and album, the length of each track, playback as PCM and as DoP, and seeking near the end of a long track.
 - Add an image that has only a multichannel area, and one that is DST-compressed. The first should list its tracks; starting a track of the second must show the DST message, not noise.

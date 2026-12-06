@@ -618,6 +618,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// Writes sample images for checks in the running player:
+    /// `RP_FIXTURES=<folder> cargo test write_sample_files -- --ignored`.
+    #[test]
+    #[ignore = "Writes sample files into the folder in RP_FIXTURES"]
+    fn write_sample_files_sacd() {
+        let folder = PathBuf::from(std::env::var("RP_FIXTURES").unwrap());
+        write_image(&folder.join("album.iso"), [75, 150], false);
+        write_image(&folder.join("dst.iso"), [75, 150], true);
+    }
+
     #[test]
     fn an_image_imports_as_tracks_with_tags_and_plays_as_pcm() {
         use crate::audio::decoder::Source;

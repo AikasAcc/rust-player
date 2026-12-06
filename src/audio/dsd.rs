@@ -50,9 +50,11 @@ fn open_container(path: &Path) -> Result<(DsdReader, u32, usize, Option<Duration
     if rate == 0 || !(1..=32).contains(&channels) {
         return Err("Unsupported DSD stream format".into());
     }
+    // `audio_length()` counts the bytes of all channels; each byte holds
+    // eight one-bit samples of one channel.
     let bytes = reader.audio_length();
     let duration =
-        Duration::try_from_secs_f64(bytes as f64 / (channels as f64 * 8.0 * rate as f64))
+        Duration::try_from_secs_f64(bytes as f64 * 8.0 / (channels as f64 * rate as f64))
             .ok()
             .filter(|duration| !duration.is_zero());
     Ok((reader, rate, channels, duration))
@@ -479,6 +481,15 @@ pub(crate) mod tests {
         tag
     }
 
+    /// Writes a silent DSF of about eight seconds for checks in the running
+    /// player: `RP_FIXTURES=<folder> cargo test write_sample_files -- --ignored`.
+    #[test]
+    #[ignore = "Writes sample files into the folder in RP_FIXTURES"]
+    fn write_sample_files_dsf() {
+        let folder = std::path::PathBuf::from(std::env::var("RP_FIXTURES").unwrap());
+        write_dsf(&folder.join("silence.dsf"), 700, None);
+    }
+
     /// Minimal DSF: stereo DSD64, planar blocks of 4096 bytes, 0x69 silence.
     pub(crate) fn write_dsf(path: &Path, blocks: usize, tag: Option<&[u8]>) {
         let bytes_per_channel = blocks * 4096;
@@ -518,7 +529,10 @@ pub(crate) mod tests {
         assert_eq!(info.rate, 88_200);
         assert_eq!(info.channels, 2);
         assert_eq!(info.kind, SampleKind::Float32);
-        assert!(duration.is_some_and(|duration| duration > Duration::ZERO));
+        // 4096 bytes per channel are 32,768 one-bit samples at 2,822,400 Hz.
+        let expected = 4096.0 * 8.0 / 2_822_400.0;
+        let seconds = duration.unwrap().as_secs_f64();
+        assert!((seconds - expected).abs() < 1e-6, "{seconds} s");
         let samples = source.next::<f32>().unwrap().expect("PCM block");
         // The first block loses the filter's group delay, so fewer than 1024
         // whole frames survive; later blocks and `finish` emit the rest.

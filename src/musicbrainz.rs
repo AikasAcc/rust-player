@@ -41,17 +41,14 @@ fn get_json<T: serde::de::DeserializeOwned>(
     query: &[(&str, &str)],
 ) -> Result<T, String> {
     #[cfg(test)]
-    {
-        let _ = query;
-        crate::test_servers::web(url).and_then(|bytes| {
+    if !crate::test_servers::live() {
+        return crate::test_servers::web(url).and_then(|bytes| {
             serde_json::from_slice(&bytes).map_err(|error| format!("MusicBrainz: {error}"))
-        })
+        });
     }
-    #[cfg(not(test))]
     get_json_online(url, query)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn get_json_online<T: serde::de::DeserializeOwned>(
     url: &str,
     query: &[(&str, &str)],
@@ -668,6 +665,7 @@ mod tests {
     #[test]
     #[ignore]
     fn musicbrainz_finds_a_known_release() {
+        crate::test_servers::go_live();
         let hits = search("Radiohead", "OK Computer").unwrap();
         assert!(!hits.is_empty());
         let release = release(&hits[0].id).unwrap();
@@ -678,6 +676,7 @@ mod tests {
     #[test]
     #[ignore]
     fn musicbrainz_finds_a_cd_by_disc_id() {
+        crate::test_servers::go_live();
         let id = "1zOfzhFgYPD05pEMZa8j5o.dR.g-";
         let releases = by_disc(id, "").unwrap();
         assert!(!releases.is_empty());

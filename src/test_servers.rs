@@ -200,6 +200,21 @@ pub fn answer_web(url_start: &str, body: impl Into<Vec<u8>>) {
         .push((url_start.to_owned(), body.into()));
 }
 
+thread_local! {
+    static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lets the calling test thread reach the real services. Only for tests
+/// marked `#[ignore]` that are run by hand.
+pub fn go_live() {
+    LIVE.with(|live| live.set(true));
+}
+
+/// Whether the calling test thread may reach the real services.
+pub fn live() -> bool {
+    LIVE.with(std::cell::Cell::get)
+}
+
 pub fn web(url: &str) -> Result<Vec<u8>, String> {
     WEB.lock()
         .unwrap()

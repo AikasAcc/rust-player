@@ -377,12 +377,12 @@ pub fn verify(pressings: &[Vec<(u32, u32)>], index: usize, crc: &ArCrc) -> Verdi
 /// Fetches the AccurateRip results for the disc; `None` when it is unknown.
 pub fn accuraterip(toc: &Toc) -> Result<Option<Vec<u8>>, String> {
     #[cfg(test)]
-    return Ok(crate::test_servers::web(&toc.accuraterip_url()).ok());
-    #[cfg(not(test))]
+    if !crate::test_servers::live() {
+        return Ok(crate::test_servers::web(&toc.accuraterip_url()).ok());
+    }
     accuraterip_online(toc)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn accuraterip_online(toc: &Toc) -> Result<Option<Vec<u8>>, String> {
     let agent = crate::artwork::https_agent_with_timeout(std::time::Duration::from_secs(15));
     match agent
@@ -762,6 +762,7 @@ mod tests {
     #[test]
     #[ignore]
     fn accuraterip_knows_a_common_disc() {
+        crate::test_servers::go_live();
         let answer = accuraterip(&ok_computer()).unwrap().expect("disc is known");
         let pressings = parse_accuraterip(&answer);
         assert!(!pressings.is_empty());
