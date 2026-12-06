@@ -18,6 +18,7 @@ mod cue;
 mod diagnostics;
 mod digest;
 mod discogs;
+mod dlna;
 mod dock;
 mod dsp_ui;
 mod file_assoc;
@@ -27,6 +28,7 @@ mod gain;
 mod gapless_ui;
 mod hotkeys;
 mod http_file;
+mod http_server;
 mod lastfm;
 mod layout;
 mod library;
@@ -987,6 +989,10 @@ struct Player {
     remote: Option<remote::Server>,
     /// Replace the saved remote access token when the server starts next.
     remote_renew_token: bool,
+    /// UPnP media server and renderer while one is turned on in Settings.
+    dlna: Option<dlna::Server>,
+    /// The device name while it is being edited in Settings.
+    dlna_name_draft: Option<String>,
     global_hotkeys: Option<hotkeys::GlobalHotkeys>,
     /// Bindings last sent to the hotkey thread.
     hotkeys_applied: Option<Vec<hotkeys::Binding>>,
@@ -1239,6 +1245,8 @@ impl Player {
             media_keys: Err("Windows media session not initialized".into()),
             remote: None,
             remote_renew_token: false,
+            dlna: None,
+            dlna_name_draft: None,
             global_hotkeys: None,
             hotkeys_applied: None,
             hotkey_recording: None,
@@ -3392,6 +3400,7 @@ impl Player {
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
         self.sync_remote(ctx);
+        self.sync_dlna(ctx);
         self.sync_global_hotkeys(ctx);
         self.run_global_hotkeys(ctx);
         self.handle_shortcuts(ctx);
@@ -3518,6 +3527,7 @@ impl Player {
 
     fn exit(&mut self) {
         self.remote = None;
+        self.dlna = None;
         self.observe_lastfm();
         if self.volume_changed {
             self.save();

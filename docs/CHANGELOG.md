@@ -13,6 +13,13 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**UPnP media server and renderer**
+
+- **Added:** Rust Player can share its playlists in the local network as a UPnP/DLNA media server. Other devices see each playlist as a folder and play its local files, with seeking.
+- **Added:** Rust Player can be a UPnP renderer: other devices send it a track and control play, pause, stop, seeking, volume and mute, and see its state change. Tracks sent here are kept in the **UPnP renderer** playlist.
+- **Added:** Both are in **Settings → Integrations → UPnP / DLNA**, off by default, with the name other devices show and the port. They answer only addresses of the local network and accept only http addresses to play.
+- **Changed:** The remote control and the UPnP devices share one small web server inside Rust Player. Nothing changes for the remote control.
+
 **Remote control**
 
 - **Added:** A small web page and JSON API to control Rust Player from a browser or script: play, pause, stop, previous and next, seek, volume and mute, the playlists, and playing a track from them. Similar to beefweb for foobar2000.

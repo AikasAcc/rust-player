@@ -96,6 +96,15 @@ Single trial on Windows x64 with an AMD Ryzen 7 5700X. Startup measures time to 
 
 Both players ran the same synthetic track with the 10,000-track fixture. The portable foobar2000 profile contained all 10,000 distinct synthetic filenames. Its large-list working set was sampled during playback after import. These single runs have different startup and working-set sampling conditions.
 
+## Remote control and UPnP devices
+
+The headless tests drive both over 127.0.0.1. These checks need a real network and other devices:
+
+- Turn on **Allow remote control over HTTP** with **Allow other devices in the local network**. Allow the firewall question, open the shown address on a phone, log in with the token and use play, pause, next, seek, volume and the playlist list. **New token** must log the phone out.
+- Turn on the media server. A TV, VLC (**Local network → Universal Plug'n'Play**) or BubbleUPnP should list "Rust Player", show the playlists and play and seek in a FLAC and an MP3 file.
+- Turn on the renderer. From BubbleUPnP or foobar2000 (foo_upnp), send a track to "Rust Player", then pause, seek and change the volume from the app; the app must follow changes made in Rust Player's window. The track appears in the **UPnP renderer** playlist.
+- Turn both off: other devices should drop "Rust Player" from their lists within a minute.
+
 ## Saved themes and backgrounds
 
 - Start with an existing settings file that has no saved themes. Change colors or font, create a named theme, apply and restart. Load it, rename it, duplicate it, and delete one copy. Cancel a second edit and verify that the previously applied theme and saved names return.

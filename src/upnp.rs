@@ -98,7 +98,7 @@ fn search(wait: Duration) -> Result<Vec<String>, String> {
     Ok(locations)
 }
 
-fn servers_at(locations: &[String]) -> Vec<Server> {
+pub(crate) fn servers_at(locations: &[String]) -> Vec<Server> {
     let agent = agent();
     let mut servers: Vec<Server> = locations
         .iter()
@@ -296,7 +296,7 @@ fn read_browse(answer: &str) -> Result<(Vec<Entry>, usize), String> {
 }
 
 /// "H:MM:SS.fff" as UPnP writes durations.
-fn duration(text: &str) -> Option<Duration> {
+pub(crate) fn duration(text: &str) -> Option<Duration> {
     let mut parts = text.trim().split(':');
     let hours: f64 = parts.next()?.parse().ok()?;
     let minutes: f64 = parts.next()?.parse().ok()?;
@@ -305,9 +305,40 @@ fn duration(text: &str) -> Option<Duration> {
     (total.is_finite() && total >= 0.0).then(|| Duration::from_secs_f64(total))
 }
 
+/// The tags in the DIDL-Lite metadata a control point sends with a track;
+/// empty when there is none or it cannot be read.
+pub(crate) fn didl_track(metadata: &str) -> MediaTrack {
+    let Ok(didl) = xml::parse(metadata) else {
+        return MediaTrack::default();
+    };
+    let Some(item) = didl.find("item") else {
+        return MediaTrack::default();
+    };
+    let text = |name: &str| {
+        item.child(name)
+            .map(|element| element.text().trim().to_owned())
+            .unwrap_or_default()
+    };
+    let artist = text("artist");
+    MediaTrack {
+        title: text("title"),
+        artist: if artist.is_empty() {
+            text("creator")
+        } else {
+            artist
+        },
+        album: text("album"),
+        duration: item
+            .all("res")
+            .iter()
+            .find_map(|res| res.attr("duration").and_then(duration)),
+        number: text("originalTrackNumber").parse().ok(),
+    }
+}
+
 /// A small XML reader: enough for device descriptions, SOAP answers and
 /// DIDL-Lite. Names are kept without their namespace prefix.
-mod xml {
+pub(crate) mod xml {
     #[derive(Debug, Default)]
     pub struct Element {
         pub name: String,
@@ -329,7 +360,7 @@ mod xml {
                 .map(|(_, value)| value.as_str())
         }
 
-        fn elements(&self) -> impl Iterator<Item = &Element> {
+        pub fn elements(&self) -> impl Iterator<Item = &Element> {
             self.children.iter().filter_map(|node| match node {
                 Node::Element(element) => Some(element),
                 Node::Text(_) => None,

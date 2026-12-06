@@ -17,7 +17,8 @@ dsd-reader, dsd-pcm, id3, wavpack and symphonia-opus (MPL-2.0, with the
 Symphonia 0.6 core it is built on), notify (CC0-1.0), egui_dock (MIT),
 clack-host and clack-extensions (MIT OR Apache-2.0, the CLAP plugin host with
 clap-sys), base64 (MIT OR Apache-2.0), zip (MIT, for ZIP archives) and
-sevenz-rust2 with lzma-rust2 (Apache-2.0, for 7z archives); winresource is a build dependency on
+sevenz-rust2 with lzma-rust2 (Apache-2.0, for 7z archives) and socket2 (MIT OR
+Apache-2.0, for the UPnP announcements); winresource is a build dependency on
 Windows. egui_kittest (MIT OR Apache-2.0, with kittest and AccessKit's
 consumer) is a development dependency for the headless UI tests and is not part
 of the program. Their transitive dependencies are resolved in `Cargo.lock`. The

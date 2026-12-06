@@ -11,14 +11,14 @@
 //! The server never touches the player itself: it forwards each request to
 //! the UI thread and waits for the answer there.
 
+use crate::http_server::{self, Request as HttpRequest, Response, network_ip};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -28,9 +28,7 @@ use std::{
 /// Credential Manager target of the access token.
 const TOKEN_TARGET: &str = "RustPlayer/RemoteControl";
 const COOKIE: &str = "rp_token";
-const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 4 * 1024;
-const MAX_CONNECTIONS: usize = 16;
 /// The most tracks one page of a playlist returns.
 pub const MAX_PAGE: usize = 500;
 const PAGE: &str = include_str!("remote/page.html");
@@ -173,16 +171,17 @@ impl Server {
                         unsaved,
                     };
                     wake();
-                    serve(
+                    let shared = Shared {
+                        token,
+                        sender,
+                        wake,
+                    };
+                    http_server::serve(
                         listener,
-                        Shared {
-                            token,
-                            local_network: settings.local_network,
-                            sender,
-                            wake,
-                            active: Arc::new(AtomicUsize::new(0)),
-                        },
+                        settings.local_network,
+                        MAX_BODY,
                         &stop,
+                        Arc::new(move |request: &HttpRequest| answer(request, &shared)),
                     );
                 })
                 .ok()
@@ -210,9 +209,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Status::Running { address, .. } = self.status() {
-            // Wakes the blocking accept so the thread sees the stop flag.
-            let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), address.port());
-            let _ = TcpStream::connect_timeout(&local, Duration::from_millis(500));
+            http_server::wake(address.port());
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -256,239 +253,30 @@ fn listen(settings: &Settings) -> Result<TcpListener, String> {
         .map_err(|error| format!("Could not open port {}: {error}", settings.port))
 }
 
-/// This computer's address in the local network. Connecting a UDP socket
-/// sends nothing; it only picks the interface a packet would leave from.
-fn network_ip() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
-}
-
-/// Whether a request from `ip` is answered.
-pub fn allowed(ip: IpAddr, local_network: bool) -> bool {
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        ip => ip,
-    };
-    if ip.is_loopback() {
-        return true;
-    }
-    if !local_network {
-        return false;
-    }
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-        // Unique local (fc00::/7) and link-local (fe80::/10) addresses.
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
-        }
-    }
-}
-
 struct Shared {
     token: String,
-    local_network: bool,
     sender: mpsc::Sender<Request>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    active: Arc<AtomicUsize>,
-}
-
-/// Counts an open connection until it is dropped.
-struct Active(Arc<AtomicUsize>);
-
-impl Drop for Active {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn serve(listener: TcpListener, shared: Shared, stop: &AtomicBool) {
-    let shared = Arc::new(shared);
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(stream) = stream else {
-            continue;
-        };
-        let allowed = stream
-            .peer_addr()
-            .is_ok_and(|peer| allowed(peer.ip(), shared.local_network));
-        if !allowed || shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            if allowed {
-                shared.active.fetch_sub(1, Ordering::SeqCst);
-            }
-            let _ = stream.shutdown(Shutdown::Both);
-            continue;
-        }
-        let active = Active(shared.active.clone());
-        let shared = shared.clone();
-        let _ = std::thread::Builder::new()
-            .name("remote request".into())
-            .spawn(move || {
-                let _active = active;
-                connection(stream, &shared);
-            });
-    }
-}
-
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl HttpRequest {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn cookie(&self, name: &str) -> Option<&str> {
-        self.header("cookie")?.split(';').find_map(|pair| {
-            let (key, value) = pair.trim().split_once('=')?;
-            (key == name).then_some(value)
-        })
-    }
-
-    fn query(&self, name: &str) -> Option<String> {
-        url::form_urlencoded::parse(self.query.as_bytes())
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.into_owned())
-    }
-}
-
-fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
-    let mut data = Vec::new();
-    let mut buffer = [0; 2048];
-    let head_end = loop {
-        if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
-            break end;
-        }
-        if data.len() > MAX_HEAD {
-            return None;
-        }
-        let read = stream.read(&mut buffer).ok()?;
-        if read == 0 {
-            return None;
-        }
-        data.extend_from_slice(&buffer[..read]);
-    };
-    let head = std::str::from_utf8(&data[..head_end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let mut first = lines.next()?.split(' ');
-    let (method, target) = (first.next()?.to_owned(), first.next()?);
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            Some((key.trim().to_owned(), value.trim().to_owned()))
-        })
-        .collect();
-    let length: usize = headers
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-        .map_or(Some(0), |(_, value)| value.parse().ok())?;
-    if length > MAX_BODY {
-        return None;
-    }
-    let mut body = data[head_end + 4..].to_vec();
-    while body.len() < length {
-        let read = stream.read(&mut buffer).ok()?;
-        if read == 0 {
-            return None;
-        }
-        body.extend_from_slice(&buffer[..read]);
-    }
-    body.truncate(length);
-    Some(HttpRequest {
-        method,
-        path: path.to_owned(),
-        query: query.to_owned(),
-        headers,
-        body,
-    })
-}
-
-struct Response {
-    status: u16,
-    content_type: &'static str,
-    headers: Vec<String>,
-    body: Vec<u8>,
 }
 
 impl Response {
-    fn new(status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
-        Self {
-            status,
-            content_type,
-            headers: Vec::new(),
-            body: body.into(),
-        }
-    }
-
-    fn json(status: u16, value: &Value) -> Self {
-        Self::new(status, "application/json", value.to_string())
-    }
-
-    fn error(status: u16, message: &str) -> Self {
-        Self::json(status, &json!({ "error": message }))
-    }
-
     fn redirect(cookie: String) -> Self {
-        let mut response = Self::new(303, "text/plain", "");
-        response.headers.push("Location: /".into());
-        response.headers.push(format!("Set-Cookie: {cookie}"));
-        response
+        Self::new(303, "text/plain", "")
+            .header("Location: /")
+            .header(format!("Set-Cookie: {cookie}"))
     }
 }
 
-fn write_response(stream: &mut TcpStream, response: &Response) {
-    let reason = match response.status {
-        200 => "OK",
-        303 => "See Other",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Service Unavailable",
-    };
-    let mut head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n\
-         Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; \
-         frame-ancestors 'none'\r\nConnection: close\r\n",
-        response.status,
-        response.content_type,
-        response.body.len()
-    );
-    for header in &response.headers {
-        head.push_str(header);
-        head.push_str("\r\n");
-    }
-    head.push_str("\r\n");
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&response.body);
-    let _ = stream.flush();
-}
-
-fn connection(mut stream: TcpStream, shared: &Shared) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let response = match read_request(&mut stream) {
-        Some(request) => route(&request, shared),
-        None => Response::error(400, "Bad request"),
-    };
-    write_response(&mut stream, &response);
-    let _ = stream.shutdown(Shutdown::Both);
+/// `route` with the headers that keep the page out of other sites' frames
+/// and scripts.
+fn answer(request: &HttpRequest, shared: &Shared) -> Response {
+    route(request, shared)
+        .header("X-Frame-Options: DENY")
+        .header("Referrer-Policy: no-referrer")
+        .header(
+            "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; \
+             frame-ancestors 'none'",
+        )
 }
 
 /// Compares in time that does not depend on where the texts differ.
@@ -896,6 +684,10 @@ impl crate::Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+    };
 
     fn http(address: SocketAddr, request: &str) -> (u16, String, String) {
         let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), address.port());
@@ -1115,28 +907,6 @@ mod tests {
         let (server, address, ..) = test_server();
         drop(server);
         TcpListener::bind((Ipv4Addr::LOCALHOST, address.port())).unwrap();
-    }
-
-    #[test]
-    fn only_local_addresses_are_answered() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        assert!(allowed(ip("127.0.0.1"), false));
-        assert!(allowed(ip("::1"), false));
-        assert!(!allowed(ip("192.168.1.20"), false));
-        for local in [
-            "192.168.1.20",
-            "10.0.0.5",
-            "172.16.3.4",
-            "169.254.1.1",
-            "fd12::1",
-            "fe80::1",
-            "::ffff:192.168.0.2",
-        ] {
-            assert!(allowed(ip(local), true), "{local}");
-        }
-        for public in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
-            assert!(!allowed(ip(public), true), "{public}");
-        }
     }
 
     #[test]

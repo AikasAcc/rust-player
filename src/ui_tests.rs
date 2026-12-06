@@ -1107,3 +1107,141 @@ fn remote_control_is_off_until_turned_on() {
     assert!(test.has_text("Allow remote control over HTTP"));
     assert!(test.player().remote.is_none());
 }
+
+/// Runs `work` on another thread while the player runs frames, so it can
+/// answer what `work` asks it over the network.
+fn while_running<T: Send + 'static>(
+    test: &mut TestPlayer,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let worker = std::thread::spawn(work);
+    let start = Instant::now();
+    while !worker.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(30), "no answer");
+        test.harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    worker.join().unwrap()
+}
+
+#[test]
+fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
+    let _audio = audio_lock();
+    let folder = tempfile::tempdir().unwrap();
+    let local = folder.path().join("local song.wav");
+    std::fs::write(&local, test_servers::wav(1.0)).unwrap();
+    let wav = test_servers::wav(20.0);
+    let sender = test_servers::serve(move |request, _| {
+        if request.path == "/sent.wav" {
+            test_servers::Answer::File(wav.clone(), "audio/wav")
+        } else {
+            test_servers::Answer::Missing
+        }
+    });
+    let mut test = TestPlayer::with_library(|library| {
+        library.dlna = dlna::Settings {
+            server: true,
+            renderer: true,
+            port: 0,
+            ..dlna::Settings::default()
+        };
+    });
+    let ctx = test.harness.ctx.clone();
+    test.player().import(vec![local], &ctx);
+    test.wait_for("the import and the devices", |player| {
+        player.imports.is_empty()
+            && matches!(
+                player.dlna.as_ref().map(dlna::Server::status),
+                Some(dlna::Status::Running { .. })
+            )
+    });
+    assert!(
+        !test.player().library.dlna.server_uuid.is_empty(),
+        "made once and saved"
+    );
+    let Some(dlna::Status::Running { address, .. }) =
+        test.player().dlna.as_ref().map(dlna::Server::status)
+    else {
+        unreachable!()
+    };
+    let base = format!("http://{address}");
+
+    let avt = "urn:schemas-upnp-org:service:AVTransport:1";
+    let (url, control) = (format!("{sender}/sent.wav"), base.clone());
+    let metadata = "&lt;DIDL-Lite xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/&quot; \
+        xmlns:dc=&quot;http://purl.org/dc/elements/1.1/&quot;&gt;&lt;item id=&quot;1&quot;&gt;\
+        &lt;dc:title&gt;Sent Song&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;";
+    while_running(&mut test, move || {
+        dlna::tests::soap(
+            &control,
+            "/renderer/avt/control",
+            avt,
+            "SetAVTransportURI",
+            &format!(
+                "<InstanceID>0</InstanceID><CurrentURI>{url}</CurrentURI>\
+                 <CurrentURIMetaData>{metadata}</CurrentURIMetaData>"
+            ),
+        );
+        dlna::tests::soap(
+            &control,
+            "/renderer/avt/control",
+            avt,
+            "Play",
+            "<InstanceID>0</InstanceID><Speed>1</Speed>",
+        )
+    });
+    test.wait_for("the sent track", |player| player.playing.is_some());
+    let list = test
+        .player()
+        .library
+        .playlists
+        .iter()
+        .position(|playlist| playlist.name == dlna::RENDERER_PLAYLIST)
+        .expect("the renderer's playlist");
+    assert_eq!(test.player().library.playlists[list].tracks.len(), 1);
+    assert_eq!(
+        test.player().playing.as_ref().unwrap().media.title,
+        "Sent Song"
+    );
+
+    let control = base.clone();
+    let answer = while_running(&mut test, move || {
+        dlna::tests::soap(
+            &control,
+            "/renderer/avt/control",
+            avt,
+            "GetTransportInfo",
+            "<InstanceID>0</InstanceID>",
+        )
+    });
+    assert!(answer.contains(">PLAYING<"), "{answer}");
+    let control = base.clone();
+    while_running(&mut test, move || {
+        dlna::tests::soap(
+            &control,
+            "/renderer/rcs/control",
+            "urn:schemas-upnp-org:service:RenderingControl:1",
+            "SetVolume",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>30</DesiredVolume>",
+        )
+    });
+    assert_eq!(test.player().library.volume, 0.3);
+
+    // The media server offers local files, not the track another device sent.
+    let location = format!("{base}/server/description.xml");
+    let (top, tracks) = while_running(&mut test, move || {
+        let server = upnp::servers_at(&[location]).remove(0);
+        let top = upnp::browse(&server, "0").unwrap();
+        let tracks = upnp::browse(&server, "pl-0").unwrap();
+        (top, tracks)
+    });
+    assert!(top.len() >= 2, "{top:?}");
+    assert!(
+        matches!(&top[list], upnp::Entry::Folder { title, children: Some(0), .. } if title == dlna::RENDERER_PLAYLIST),
+        "{top:?}"
+    );
+    assert!(
+        matches!(&tracks[..], [upnp::Entry::Track { track, .. }] if track.title == "local song"),
+        "{tracks:?}"
+    );
+}

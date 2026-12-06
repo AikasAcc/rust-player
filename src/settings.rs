@@ -246,6 +246,8 @@ impl Player {
                         self.lastfm_settings(ui);
                         ui.separator();
                         changed |= self.remote_settings(ui);
+                        ui.separator();
+                        changed |= self.dlna_settings(ui);
                     }
                     Page::About => {
                         ui.label(concat!("Rust Player ", env!("CARGO_PKG_VERSION")));

@@ -650,6 +650,8 @@ pub struct Library {
     pub plugins: Vec<crate::plugins::PluginConfig>,
     /// HTTP remote control. Off by default.
     pub remote: crate::remote::Settings,
+    /// UPnP media server and renderer. Both off by default.
+    pub dlna: crate::dlna::Settings,
     pub favorites: Option<usize>,
     /// Source TrackId for each entry of the Favorites playlist.
     /// `None` marks a legacy entry that is still matched by path.
@@ -752,6 +754,7 @@ impl Default for Library {
             font: None,
             plugins: Vec::new(),
             remote: Default::default(),
+            dlna: Default::default(),
             favorites: None,
             favorite_ids: Vec::new(),
             volume: 0.7,

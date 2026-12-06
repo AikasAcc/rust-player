@@ -106,6 +106,13 @@ To fix tags, right-click → **Edit tags…** (separate several artists or genre
 
 **Tools → Media servers…** searches the local network for UPnP/DLNA media servers. Open a server and its folders, then double-click a track to play it, or use **Play** or **Add to playlist** for the whole folder. The tracks are read over HTTP from the server, with seeking; their tags come from the server. Rust Player only searches while the window is open and opens no port of its own.
 
+Rust Player can also be a UPnP device itself. **Settings → Integrations → UPnP / DLNA** has two switches, both off by default:
+
+- **Share playlists with other devices (media server):** TVs, phones and other players in the local network see your playlists and can play their local files. Streams, CUE tracks and files inside archives are not offered.
+- **Let other devices play music here (renderer):** apps such as BubbleUPnP, foobar2000 or Windows "Cast to device" can send a track to Rust Player and control play, pause, seeking and volume. Tracks sent this way are kept in the **UPnP renderer** playlist.
+
+Both use one port (8881 by default) and are announced in the local network. Windows may ask whether Rust Player may pass the firewall. UPnP has no passwords, so every device in the local network can use what you turn on; Rust Player does not answer addresses outside the local network.
+
 **Tools → Rip audio CD…** reads an audio CD, finds it on MusicBrainz by its disc ID, lets you correct the names, and saves the tracks with any converter format into the folder and file name pattern you choose. Each track is compared with AccurateRip; for that, enter your drive's read offset (as listed by AccurateRip) in the window once. Tracks are read to a temporary file first and removed after saving.
 
 **Settings → Appearance** can add a spectrum beside the volume control and draw the track's waveform in the seekbar. Both are off by default; waveforms are computed in the background and kept for next time. Its **Layout** row moves the playlists, the queue and track panel and the playback controls to either side (or hides the panel), with the presets Classic, Mirrored and Focus. **Free layout** turns the panels (library, playlists, playlist, album list, queue, track, cover, lyrics, spectrum, script panel) into tabs you can drag into splits and stacks, also several of a kind; **Edit layout** unlocks moving, adding and closing them.

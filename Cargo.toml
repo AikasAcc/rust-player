@@ -47,6 +47,8 @@ base64 = "0.23"
 # Deflate for ZIP, LZMA/LZMA2 for 7z.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27.0", default-features = false }
+# Shares the SSDP port 1900 with Windows for the UPnP devices (MIT OR Apache-2.0).
+socket2 = "0.6"
 
 [dev-dependencies]
 # Headless UI tests. kittest turns on egui's AccessKit support, and
