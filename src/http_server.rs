@@ -38,15 +38,145 @@ pub fn allowed(ip: IpAddr, local_network: bool) -> bool {
     }
 }
 
-/// This computer's address in the local network. Connecting a UDP socket
-/// sends nothing; it only picks the interface a packet would leave from.
+/// This computer's address in the home network: the address other devices
+/// there can reach. Prefers a private address on an adapter with a gateway,
+/// so VPN and tunnel adapters (Tailscale, network accelerators that route
+/// everything through 198.18.0.1, Hyper-V switches) are not shown. The
+/// answer is kept for a few seconds because the settings ask every frame.
 pub fn network_ip() -> Option<IpAddr> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, Option<IpAddr>)>> = Mutex::new(None);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((when, ip)) = *cache
+        && when.elapsed() < Duration::from_secs(5)
+    {
+        return ip;
+    }
+    let ip = choose_network_ip(&adapters(), routed_ip());
+    *cache = Some((Instant::now(), ip));
+    ip
+}
+
+/// The address a packet to the internet would leave from. Connecting a UDP
+/// socket sends nothing; it only picks the interface.
+fn routed_ip() -> Option<IpAddr> {
     let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket
         .connect((std::net::Ipv4Addr::new(192, 0, 2, 1), 9))
         .ok()?;
     let ip = socket.local_addr().ok()?.ip();
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+/// One IPv4 address of a network adapter.
+#[derive(Clone, Debug, PartialEq)]
+struct AdapterAddress {
+    ip: std::net::Ipv4Addr,
+    /// The adapter has a default gateway: it leads to a real network.
+    gateway: bool,
+    /// A tunnel or virtual adapter (VPN, accelerator).
+    tunnel: bool,
+    metric: u32,
+}
+
+/// Picks the address other devices in the home network can reach, or the
+/// routed address when no adapter looks like a home network.
+fn choose_network_ip(adapters: &[AdapterAddress], routed: Option<IpAddr>) -> Option<IpAddr> {
+    adapters
+        .iter()
+        .filter(|address| address.ip.is_private())
+        .min_by_key(|address| {
+            (
+                !address.gateway,
+                address.tunnel,
+                routed != Some(IpAddr::V4(address.ip)),
+                address.metric,
+            )
+        })
+        .map(|address| IpAddr::V4(address.ip))
+        .or(routed)
+}
+
+/// The IPv4 addresses of the adapters that are up.
+#[cfg(windows)]
+fn adapters() -> Vec<AdapterAddress> {
+    use windows::Win32::{
+        Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR},
+        NetworkManagement::{
+            IpHelper::{
+                GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+                GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_PROP_VIRTUAL,
+                IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+            },
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::{AF_INET, SOCKADDR_IN},
+    };
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    // u64 keeps the buffer aligned for the structures written into it.
+    let mut buffer: Vec<u64> = vec![0; 2048];
+    let mut result = NO_ERROR.0;
+    for _ in 0..3 {
+        let mut size = (buffer.len() * 8) as u32;
+        // SAFETY: the buffer is `size` bytes long and suitably aligned.
+        result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_INET.0),
+                flags,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                &mut size,
+            )
+        };
+        if result != ERROR_BUFFER_OVERFLOW.0 {
+            break;
+        }
+        buffer = vec![0; (size as usize).div_ceil(8)];
+    }
+    if result != NO_ERROR.0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut adapter = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    // SAFETY: GetAdaptersAddresses filled the buffer with a linked list of
+    // adapters and their addresses that lives as long as the buffer.
+    unsafe {
+        while let Some(current) = adapter.as_ref() {
+            adapter = current.Next;
+            if current.OperStatus != IfOperStatusUp || current.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+                continue;
+            }
+            let tunnel = matches!(current.IfType, IF_TYPE_TUNNEL | IF_TYPE_PROP_VIRTUAL);
+            let gateway = !current.FirstGatewayAddress.is_null();
+            let mut unicast = current.FirstUnicastAddress;
+            while let Some(address) = unicast.as_ref() {
+                unicast = address.Next;
+                let socket = address.Address.lpSockaddr;
+                if socket.is_null() || (*socket).sa_family != AF_INET {
+                    continue;
+                }
+                let socket = &*socket.cast::<SOCKADDR_IN>();
+                found.push(AdapterAddress {
+                    ip: std::net::Ipv4Addr::from(u32::from_be(socket.sin_addr.S_un.S_addr)),
+                    gateway,
+                    tunnel,
+                    metric: current.Ipv4Metric,
+                });
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn adapters() -> Vec<AdapterAddress> {
+    Vec::new()
 }
 
 pub struct Request {
@@ -332,6 +462,61 @@ pub fn wake(port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn adapter(ip: &str, gateway: bool, tunnel: bool, metric: u32) -> AdapterAddress {
+        AdapterAddress {
+            ip: ip.parse().unwrap(),
+            gateway,
+            tunnel,
+            metric,
+        }
+    }
+
+    #[test]
+    fn the_home_network_address_is_shown_instead_of_a_tunnel() {
+        let ip = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+        // A network accelerator routes everything through 198.18.0.1; the
+        // phone can only reach the Ethernet or Wi-Fi address.
+        let adapters = [
+            adapter("172.22.16.1", false, false, 15),
+            adapter("192.168.9.232", true, false, 25),
+            adapter("198.18.0.1", false, true, 1),
+            adapter("192.168.9.128", true, false, 35),
+            adapter("169.254.83.107", false, true, 5),
+        ];
+        assert_eq!(
+            choose_network_ip(&adapters, ip("198.18.0.1")),
+            ip("192.168.9.232")
+        );
+        // With two home-network adapters, the one the system routes through.
+        assert_eq!(
+            choose_network_ip(&adapters, ip("192.168.9.128")),
+            ip("192.168.9.128")
+        );
+        // A private address of a VPN loses to the same kind without one.
+        let vpn = [
+            adapter("10.8.0.2", true, true, 1),
+            adapter("192.168.1.20", true, false, 50),
+        ];
+        assert_eq!(choose_network_ip(&vpn, ip("10.8.0.2")), ip("192.168.1.20"));
+        // Nothing that looks like a home network: keep the routed address.
+        assert_eq!(
+            choose_network_ip(&[adapter("100.70.1.2", true, true, 1)], ip("100.70.1.2")),
+            ip("100.70.1.2")
+        );
+        assert_eq!(choose_network_ip(&[], None), None);
+    }
+
+    #[test]
+    fn network_ip_is_never_a_tunnel_address_when_a_home_network_exists() {
+        let found = adapters();
+        let home = found
+            .iter()
+            .any(|a| a.gateway && !a.tunnel && a.ip.is_private());
+        if let (true, Some(IpAddr::V4(ip))) = (home, network_ip()) {
+            assert!(ip.is_private(), "{ip}");
+        }
+    }
 
     #[test]
     fn only_local_addresses_are_answered() {

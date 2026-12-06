@@ -11,6 +11,12 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## Unreleased
+
+**Fixes found while testing**
+
+- **Fixed:** With a VPN or a network accelerator running (one that routes all traffic through an address such as 198.18.0.1), Settings showed that address for the remote control and the UPnP devices, and the UPnP devices announced themselves there. Phones and TVs in the home network could not reach it. Rust Player now uses the computer's address in the home network.
+
 ## v0.10.0-rc2
 
 The second preview of v0.10.0. It is marked as a pre-release on GitHub; the in-app updater of stable versions does not offer it. Everything below is new since v0.10.0-rc1.
