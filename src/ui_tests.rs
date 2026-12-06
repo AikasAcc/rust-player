@@ -1143,7 +1143,7 @@ fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
     std::fs::write(&local, test_servers::wav(1.0)).unwrap();
     let wav = test_servers::wav(20.0);
     let sender = test_servers::serve(move |request, _| {
-        if request.path == "/sent.wav" {
+        if matches!(request.path.as_str(), "/sent.wav" | "/second.wav") {
             test_servers::Answer::File(wav.clone(), "audio/wav")
         } else {
             test_servers::Answer::Missing
@@ -1255,4 +1255,65 @@ fn upnp_renderer_plays_what_another_device_sends_and_the_server_lists_it() {
         matches!(&tracks[..], [upnp::Entry::Track { track, .. }] if track.title == "local song"),
         "{tracks:?}"
     );
+
+    // The sender keeps the order: a sent track stops at its end instead of
+    // moving on to the next entry of the renderer's playlist.
+    let send = |test: &mut TestPlayer, path: &str, action: &'static str| {
+        let (control, url) = (base.clone(), format!("{sender}{path}"));
+        while_running(test, move || {
+            let arguments = match action {
+                "SetAVTransportURI" => format!(
+                    "<InstanceID>0</InstanceID><CurrentURI>{url}</CurrentURI>\
+                     <CurrentURIMetaData></CurrentURIMetaData>"
+                ),
+                "Seek" => "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit>\
+                           <Target>0:00:19.700</Target>"
+                    .into(),
+                _ => "<InstanceID>0</InstanceID><Speed>1</Speed>".into(),
+            };
+            dlna::tests::soap(&control, "/renderer/avt/control", avt, action, &arguments)
+        })
+    };
+    send(&mut test, "/second.wav", "SetAVTransportURI");
+    test.wait_for("the second sent track", |player| {
+        player.library.playlists[list].tracks.len() == 2
+            && player.playing.is_some()
+            && !player.opening()
+    });
+    // Start the entry the playlist's order puts first, so another follows.
+    test.player().library.selected = list;
+    test.player().request_index(list, &ctx);
+    test.wait_for("the renderer's playlist view", |player| {
+        player
+            .views
+            .get(&list)
+            .is_some_and(|view| view.tracks.len() == 2)
+    });
+    let first = {
+        let player = test.player();
+        player.library.playlists[list].ids[player.views[&list].order[0]]
+    };
+    test.player().start(first, &ctx);
+    test.wait_for("the first entry with another after it", |player| {
+        player
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.id == first)
+            && !player.opening()
+            && player.next_cursor().is_some()
+    });
+    send(&mut test, "", "Seek");
+    test.wait_for("the end of the sent track", |player| {
+        assert!(
+            player
+                .playing
+                .as_ref()
+                .is_none_or(|playing| playing.id == first)
+                && !player.opening(),
+            "moved on to another entry"
+        );
+        player.playing.is_none()
+    });
+    let answer = send(&mut test, "", "GetTransportInfo");
+    assert!(answer.contains(">STOPPED<"), "{answer}");
 }

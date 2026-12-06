@@ -240,6 +240,8 @@ struct Subscriber {
     sid: String,
     callback: String,
     service: &'static str,
+    /// Whether the renderer's services were subscribed, not the server's.
+    renderer: bool,
     expires: Instant,
     seq: u32,
     /// The last event body sent; a new one is sent when it changes.
@@ -568,8 +570,12 @@ fn route(request: &HttpRequest, shared: &Shared) -> Response {
             "text/xml; charset=\"utf-8\"",
             scpd(short).unwrap_or_default(),
         ),
-        ("POST", _, Some("control"), Some((kind, ..))) => control(request, kind, shared),
-        ("SUBSCRIBE", _, Some("event"), Some((kind, ..))) => subscribe(request, kind, shared),
+        ("POST", _, Some("control"), Some((kind, ..))) => {
+            control(request, kind, device.kind == RENDERER_TYPE, shared)
+        }
+        ("SUBSCRIBE", _, Some("event"), Some((kind, ..))) => {
+            subscribe(request, kind, device.kind == RENDERER_TYPE, shared)
+        }
         ("UNSUBSCRIBE", _, Some("event"), Some(_)) => {
             let sid = request.header("sid").unwrap_or_default();
             let mut subscribers = shared.subscribers.lock().unwrap();
@@ -651,7 +657,12 @@ fn soap_fault(code: u16, description: &str) -> Response {
     )
 }
 
-fn control(request: &HttpRequest, service: &'static str, shared: &Shared) -> Response {
+fn control(
+    request: &HttpRequest,
+    service: &'static str,
+    renderer: bool,
+    shared: &Shared,
+) -> Response {
     let Some((action, arguments)) = soap_action(&request.body) else {
         return soap_fault(401, "Invalid Action");
     };
@@ -660,7 +671,7 @@ fn control(request: &HttpRequest, service: &'static str, shared: &Shared) -> Res
         CDS => content_directory(&action, &arguments, request, shared),
         AVT => av_transport(&action, &arguments, shared),
         RCS => rendering_control(&action, &arguments, shared),
-        _ => connection_manager(&action, shared),
+        _ => connection_manager(&action, renderer),
     };
     match result {
         Ok(values) => soap_answer(service, &action, &values),
@@ -687,17 +698,22 @@ fn player(reply: Reply) -> Result<Answer, (u16, String)> {
     reply.map_err(|error| (501, error))
 }
 
-fn connection_manager(action: &str, shared: &Shared) -> ActionResult {
-    // One device describes both roles' connection managers the same way,
-    // except for the direction.
-    let renderer = !shared.settings.server;
+/// The formats a device sends (server) or accepts (renderer).
+fn protocols(renderer: bool) -> (String, String) {
+    if renderer {
+        (String::new(), protocol_list())
+    } else {
+        (protocol_list(), String::new())
+    }
+}
+
+/// Both devices have a connection manager; they differ in the direction.
+/// Control points only send tracks to a renderer whose list of accepted
+/// formats fits, so the renderer must not answer like the server.
+fn connection_manager(action: &str, renderer: bool) -> ActionResult {
     Ok(match action {
         "GetProtocolInfo" => {
-            let (source, sink) = if renderer {
-                (String::new(), protocol_list())
-            } else {
-                (protocol_list(), String::new())
-            };
+            let (source, sink) = protocols(renderer);
             vec![("Source", source), ("Sink", sink)]
         }
         "GetCurrentConnectionIDs" => vec![("ConnectionIDs", "0".into())],
@@ -921,10 +937,13 @@ fn av_transport(action: &str, arguments: &Arguments, shared: &Shared) -> ActionR
             Ok(Vec::new())
         }
         "Play" => {
+            // After the track ended, Play starts it again.
+            let stopped = shared.playback().state == "STOPPED";
             let start = {
                 let mut transport = shared.transport.lock().unwrap();
-                std::mem::take(&mut transport.pending)
-                    .then(|| (transport.uri.clone(), transport.metadata.clone()))
+                let start =
+                    std::mem::take(&mut transport.pending) || stopped && !transport.uri.is_empty();
+                start.then(|| (transport.uri.clone(), transport.metadata.clone()))
             };
             command(Command::Play(start.map(|(uri, metadata)| {
                 let track = crate::upnp::didl_track(&metadata);
@@ -932,7 +951,13 @@ fn av_transport(action: &str, arguments: &Arguments, shared: &Shared) -> ActionR
             })))
         }
         "Pause" => command(Command::Pause),
-        "Stop" => command(Command::Stop),
+        "Stop" => {
+            command(Command::Stop)?;
+            // Play after Stop starts the address from the beginning again.
+            let mut transport = shared.transport.lock().unwrap();
+            transport.pending = !transport.uri.is_empty();
+            Ok(Vec::new())
+        }
         "Next" => command(Command::Next),
         "Previous" => command(Command::Previous),
         "Seek" => {
@@ -1041,7 +1066,12 @@ fn rendering_control(action: &str, arguments: &Arguments, shared: &Shared) -> Ac
 
 // ------------------------------------------------------------------ events
 
-fn subscribe(request: &HttpRequest, service: &'static str, shared: &Shared) -> Response {
+fn subscribe(
+    request: &HttpRequest,
+    service: &'static str,
+    renderer: bool,
+    shared: &Shared,
+) -> Response {
     let timeout = request
         .header("timeout")
         .and_then(|timeout| timeout.trim().strip_prefix("Second-"))
@@ -1083,6 +1113,7 @@ fn subscribe(request: &HttpRequest, service: &'static str, shared: &Shared) -> R
             sid: sid.clone(),
             callback,
             service,
+            renderer,
             expires,
             seq: 0,
             last: String::new(),
@@ -1097,16 +1128,23 @@ fn subscribe(request: &HttpRequest, service: &'static str, shared: &Shared) -> R
 
 /// The event body for a service's subscribers: the values that change,
 /// without the position, so a playing track sends nothing every second.
-fn event_body(service: &str, shared: &Shared) -> String {
+fn event_body(service: &str, renderer: bool, shared: &Shared) -> String {
     let playback = shared.playback();
-    let property = |name: &str, value: &str| {
-        format!(
+    let properties = |values: &[(&str, &str)]| {
+        let mut body = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-             <e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">\
-             <e:property><{name}>{}</{name}></e:property></e:propertyset>",
-            escape(value)
-        )
+             <e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">",
+        );
+        for (name, value) in values {
+            let _ = write!(
+                body,
+                "<e:property><{name}>{}</{name}></e:property>",
+                escape(value)
+            );
+        }
+        body + "</e:propertyset>"
     };
+    let property = |name: &str, value: &str| properties(&[(name, value)]);
     match service {
         AVT => {
             let transport = shared.transport.lock().unwrap().clone();
@@ -1139,7 +1177,14 @@ fn event_body(service: &str, shared: &Shared) -> String {
             ),
         ),
         CDS => property("SystemUpdateID", &playback.generation.to_string()),
-        _ => property("CurrentConnectionIDs", "0"),
+        _ => {
+            let (source, sink) = protocols(renderer);
+            properties(&[
+                ("SourceProtocolInfo", &source),
+                ("SinkProtocolInfo", &sink),
+                ("CurrentConnectionIDs", "0"),
+            ])
+        }
     }
 }
 
@@ -1152,7 +1197,7 @@ fn send_events(shared: &Shared, stop: &AtomicBool) {
             subscribers
                 .iter_mut()
                 .filter_map(|subscriber| {
-                    let body = event_body(subscriber.service, shared);
+                    let body = event_body(subscriber.service, subscriber.renderer, shared);
                     if body == subscriber.last {
                         return None;
                     }
@@ -1509,6 +1554,19 @@ impl crate::Player {
         Ok(())
     }
 
+    /// Whether the playing track was sent by another device while the
+    /// renderer is on. Such a track stops at its end instead of moving on
+    /// in the renderer's playlist: the sender plays its next track itself.
+    pub(crate) fn playing_sent_track(&self) -> bool {
+        self.dlna.is_some()
+            && self.library.dlna.renderer
+            && self.playing.as_ref().is_some_and(|playing| {
+                self.library
+                    .locate(playing.id)
+                    .is_some_and(|(list, _)| self.library.playlists[list].name == RENDERER_PLAYLIST)
+            })
+    }
+
     /// Plays a track another device sent, from the renderer's playlist.
     fn play_sent_track(&mut self, uri: &str, track: &MediaTrack, ctx: &eframe::egui::Context) {
         let entry = crate::stream::media_entry(uri, track);
@@ -1802,7 +1860,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_renderer_takes_an_address_and_reports_its_state() {
-        let server = Server::start(settings(false, true), || {});
+        // Both devices on, as most people use them.
+        let server = Server::start(settings(true, true), || {});
         let address = running(&server);
         let base = format!("http://{address}");
         let (commands, done) = (Mutex::new(Vec::new()), AtomicBool::new(false));
@@ -1852,6 +1911,10 @@ pub(crate) mod tests {
                 "Play",
                 "<InstanceID>0</InstanceID><Speed>1</Speed>",
             );
+            server.publish(Playback {
+                state: "PLAYING",
+                ..Playback::default()
+            });
             soap(
                 &base,
                 avt,
@@ -1912,8 +1975,22 @@ pub(crate) mod tests {
                 "<InstanceID>0</InstanceID>",
             );
             assert!(answer.contains("a.flac?x=1&amp;y=2</TrackURI>"), "{answer}");
+            // Control points send nothing to a renderer that accepts no format.
             let cms = soap(&base, "/renderer/cms/control", CMS, "GetProtocolInfo", "");
             assert!(cms.contains("<Sink>http-get:*:audio/mpeg:*,"), "{cms}");
+            assert!(cms.contains("<Source></Source>"), "{cms}");
+            let cms = soap(&base, "/server/cms/control", CMS, "GetProtocolInfo", "");
+            assert!(cms.contains("<Source>http-get:*:audio/mpeg:*,"), "{cms}");
+            assert!(cms.contains("<Sink></Sink>"), "{cms}");
+            // Play after Stop starts the sent address again.
+            soap(&base, avt, AVT, "Stop", "<InstanceID>0</InstanceID>");
+            soap(
+                &base,
+                avt,
+                AVT,
+                "Play",
+                "<InstanceID>0</InstanceID><Speed>1</Speed>",
+            );
             done.store(true, Ordering::SeqCst);
         });
         assert_eq!(
@@ -1933,6 +2010,17 @@ pub(crate) mod tests {
                 Command::Seek(Duration::from_secs(65)),
                 Command::Volume(30),
                 Command::Mute(true),
+                Command::Stop,
+                Command::Play(Some((
+                    "http://192.168.1.9/a.flac?x=1&y=2".into(),
+                    MediaTrack {
+                        title: "Sent Song".into(),
+                        artist: "Sender".into(),
+                        album: String::new(),
+                        duration: Some(Duration::from_millis(62_500)),
+                        number: None,
+                    }
+                ))),
             ]
         );
     }

@@ -16,6 +16,8 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 **Fixes found while testing**
 
 - **Fixed:** With a VPN or a network accelerator running (one that routes all traffic through an address such as 198.18.0.1), Settings showed that address for the remote control and the UPnP devices, and the UPnP devices announced themselves there. Phones and TVs in the home network could not reach it. Rust Player now uses the computer's address in the home network.
+- **Fixed:** With both UPnP options on, the renderer told other devices that it accepts no file types. Apps such as BubbleUPnP then sent no tracks to Rust Player: only Stop worked, not playing, skipping or the next track.
+- **Fixed:** A track another device sent now stops at its end, so the sending app plays its next track itself. Before, Rust Player moved on to older entries of the "UPnP renderer" playlist. Play after Stop starts the sent track again instead of a track from the selected playlist.
 
 ## v0.10.0-rc2
 

@@ -3456,7 +3456,11 @@ impl Player {
             .as_ref()
             .is_some_and(|playing| playing.sink.empty())
         {
-            self.advance_automatic(ctx);
+            if self.playing_sent_track() {
+                self.stop();
+            } else {
+                self.advance_automatic(ctx);
+            }
         }
         self.poll_stream_title();
         if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused())
