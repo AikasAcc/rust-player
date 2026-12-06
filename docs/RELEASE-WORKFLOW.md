@@ -22,7 +22,8 @@ The scripts in `scripts/` deliberately stop at the package boundary.
 
 ## Current release state
 
-- Preview: **v0.10.0-rc1**, `prerelease = true`: foobar2000-style title formatting and columns, Opus, global hotkeys, album list and folder watching, renaming files by pattern, converter, multi-value tags and MusicBrainz, spectrum and waveform seekbar, faster search and scans, portable mode, crossfade and layout presets. Promotion to v0.10.0 needs the listening test and the manual checklist.
+- Preview: **v0.10.0-rc2**, `prerelease = true`: everything since rc1 (internet radio, free layout, DSP chain and CLAP plugins, small analysis tools, FFmpeg formats and archives, Discogs/AcoustID tags, CD ripping, UPnP client, server and renderer, DoP, queries, ratings, plugin API v2, script panels, remote control, large-library speed-ups, SACD images) and two fixes from end-to-end tests. Promotion to v0.10.0 needs the listening test, the manual checklist and the network and hardware checks listed in its release notes.
+- Superseded preview: **v0.10.0-rc1**, `prerelease = true`: foobar2000-style title formatting and columns, Opus, global hotkeys, album list and folder watching, renaming files by pattern, converter, multi-value tags and MusicBrainz, spectrum and waveform seekbar, faster search and scans, portable mode, crossfade and layout presets. Promotion to v0.10.0 needs the listening test and the manual checklist.
 - Stable: **v0.9.0**, `prerelease = false`, tag `v0.9.0` at commit `b6ae3a7`: background track opening, faster startup with long listening histories, more lyrics services, optional automatic lyrics saving, removal of the Last.fm love buttons. Its four assets (ZIP, EXE and their `.sha256` files) were checked against the local package after upload; the separately attached `CHANGELOG.md` and `RELEASE-NOTES-NEXT.md` were removed afterwards because both are inside the ZIP.
 - Previous stable: **v0.8.1**, Windows x64 startup performance patch.
 - Previous stable: **v0.8.0**, tag `v0.8.0`.
@@ -163,4 +164,4 @@ unverified and do not repeat it in future release bodies.
 - Android: no build, no artifact, no tag. The untracked `android/` tree is untouched by this workflow.
 - Automatic commits, pushes, merges, tags and releases.
 - Signing the unsigned executable and SmartScreen reputation.
-- Native DSD/DoP (DSF/DFF and DSD inside WavPack are decoded to PCM), ASIO, VST and UPnP.
+- Native DSD over ASIO without DoP, DSD inside WavPack, ASIO in the release ZIP, and VST.

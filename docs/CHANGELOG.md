@@ -11,7 +11,9 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
-## Unreleased
+## v0.10.0-rc2
+
+The second preview of v0.10.0. It is marked as a pre-release on GitHub; the in-app updater of stable versions does not offer it. Everything below is new since v0.10.0-rc1.
 
 **Fixes found while testing**
 
@@ -95,8 +97,8 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 - **Added:** **Tools → Media servers…** finds UPnP/DLNA media servers on your local network (a NAS, MinimServer, Plex, Jellyfin, Windows Media Player sharing and others), lets you open their folders and plays or adds their tracks.
 - **Added:** Tracks from a media server keep their title, artist, album, number and length in the playlist, and you can seek in them.
-- **Changed:** Nothing by default: the network is only searched while the window is open. Rust Player stays a controller; it opens no port and does not share your music.
-- **Still not included:** Acting as a renderer or as a server for other devices, cover art from the server, and converting or analysing tracks from a server.
+- **Changed:** Nothing by default: the network is only searched while the window is open.
+- **Still not included:** Cover art from the server, and converting or analysing tracks from a server. (Acting as a server or renderer: see **UPnP media server and renderer** above.)
 
 **CD ripping**
 
