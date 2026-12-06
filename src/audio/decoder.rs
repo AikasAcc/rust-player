@@ -426,56 +426,70 @@ impl Source {
         let local = crate::archive::local(audio)?;
         let audio = local.as_path();
         let extension = audio.extension().and_then(|extension| extension.to_str());
-        let (inner, info, full_duration) =
-            if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ape")) {
-                let (source, format, duration) =
-                    super::ape::ApeSource::open(audio, options.replay_gain.factor(audio))?;
-                (Inner::Ape(Box::new(source)), format, duration)
-            } else if extension.is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
-            }) {
-                if options.dop_possible() {
-                    let (source, format, duration) = super::dsd::DopSource::open(audio)?;
-                    (Inner::Dop(Box::new(source)), format, duration)
-                } else {
-                    let (source, format, duration) =
-                        super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
-                    (Inner::Dsd(Box::new(source)), format, duration)
-                }
-            } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wv")) {
-                let (source, format, duration) =
-                    super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
-                (Inner::Wavpack(Box::new(source)), format, duration)
-            } else if super::ffmpeg::handles(audio) {
-                let (source, format, duration) =
-                    super::ffmpeg::FfmpegSource::open(audio, options.replay_gain.factor(audio))?;
-                (Inner::Ffmpeg(Box::new(source)), format, duration)
+        let (inner, info, full_duration) = if extension
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ape"))
+        {
+            let (source, format, duration) =
+                super::ape::ApeSource::open(audio, options.replay_gain.factor(audio))?;
+            (Inner::Ape(Box::new(source)), format, duration)
+        } else if crate::sacd::is_iso(audio) {
+            let number = cue
+                .as_ref()
+                .map(|track| track.number)
+                .ok_or("Add the SACD image to a playlist to play its tracks")?;
+            let origin = super::dsd::Origin::Iso(audio.to_path_buf(), number);
+            if options.dop_possible() {
+                let (source, format, duration) = super::dsd::DopSource::open_origin(origin)?;
+                (Inner::Dop(Box::new(source)), format, duration)
             } else {
-                let opened = open_format(audio).and_then(|reader| {
-                    symphonia_source(
-                        reader,
-                        options.verify_flac && cue.is_none(),
+                let (source, format, duration) = super::dsd::DsdSource::open_origin(origin, None)?;
+                (Inner::Dsd(Box::new(source)), format, duration)
+            }
+        } else if extension.is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("dsf") || extension.eq_ignore_ascii_case("dff")
+        }) {
+            if options.dop_possible() {
+                let (source, format, duration) = super::dsd::DopSource::open(audio)?;
+                (Inner::Dop(Box::new(source)), format, duration)
+            } else {
+                let (source, format, duration) =
+                    super::dsd::DsdSource::open(audio, options.replay_gain.factor(audio))?;
+                (Inner::Dsd(Box::new(source)), format, duration)
+            }
+        } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wv")) {
+            let (source, format, duration) =
+                super::wavpack::WavpackSource::open(audio, options.replay_gain.factor(audio))?;
+            (Inner::Wavpack(Box::new(source)), format, duration)
+        } else if super::ffmpeg::handles(audio) {
+            let (source, format, duration) =
+                super::ffmpeg::FfmpegSource::open(audio, options.replay_gain.factor(audio))?;
+            (Inner::Ffmpeg(Box::new(source)), format, duration)
+        } else {
+            let opened = open_format(audio).and_then(|reader| {
+                symphonia_source(
+                    reader,
+                    options.verify_flac && cue.is_none(),
+                    options.replay_gain.factor(audio),
+                )
+            });
+            match opened {
+                Ok((source, info, duration)) => (Inner::Symphonia(source), info, duration),
+                // A file the built-in decoders reject may still be one
+                // FFmpeg reads, such as an unusual codec in a known container.
+                Err(error) if super::ffmpeg::program().is_some() => {
+                    match super::ffmpeg::FfmpegSource::open(
+                        audio,
                         options.replay_gain.factor(audio),
-                    )
-                });
-                match opened {
-                    Ok((source, info, duration)) => (Inner::Symphonia(source), info, duration),
-                    // A file the built-in decoders reject may still be one
-                    // FFmpeg reads, such as an unusual codec in a known container.
-                    Err(error) if super::ffmpeg::program().is_some() => {
-                        match super::ffmpeg::FfmpegSource::open(
-                            audio,
-                            options.replay_gain.factor(audio),
-                        ) {
-                            Ok((source, format, duration)) => {
-                                (Inner::Ffmpeg(Box::new(source)), format, duration)
-                            }
-                            Err(_) => return Err(error),
+                    ) {
+                        Ok((source, format, duration)) => {
+                            (Inner::Ffmpeg(Box::new(source)), format, duration)
                         }
+                        Err(_) => return Err(error),
                     }
-                    Err(error) => return Err(error),
                 }
-            };
+                Err(error) => return Err(error),
+            }
+        };
         Self::finish(inner, info, full_duration, cue)
     }
 
@@ -490,7 +504,7 @@ impl Source {
         let Inner::Dop(dop) = self.inner else {
             return Ok(self);
         };
-        let (source, info, _) = super::dsd::DsdSource::open(dop.path(), None)?;
+        let (source, info, _) = super::dsd::DsdSource::open_origin(dop.origin().clone(), None)?;
         let cue = self.remaining_frames.is_some();
         let mut source = Self {
             inner: Inner::Dsd(Box::new(source)),

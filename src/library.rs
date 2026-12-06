@@ -99,7 +99,7 @@ pub fn timed_lyrics(text: &str) -> Vec<(Duration, String)> {
 
 pub const AUDIO: &[&str] = &[
     "mp3", "mp1", "mp2", "flac", "wav", "ogg", "m4a", "aac", "alac", "aiff", "aif", "aifc", "caf",
-    "mka", "mkv", "opus", "webm", "ape", "dsf", "dff", "wv", "cue",
+    "mka", "mkv", "opus", "webm", "ape", "dsf", "dff", "wv", "cue", "iso",
 ];
 
 /// Extensions for file dialogs: the built-in formats, plus FFmpeg's and
@@ -1382,6 +1382,20 @@ impl Media {
             return Self::stream(path);
         }
         let cue = crate::cue::resolve(path).ok().flatten();
+        if let Some(track) = cue
+            .as_ref()
+            .filter(|track| crate::sacd::is_iso(&track.audio))
+        {
+            // An SACD image has no tags beyond its own text.
+            return Self {
+                title: track.title.clone(),
+                tagged_title: true,
+                artist: track.artist.clone(),
+                album: track.album.clone(),
+                track_number: Some(track.number),
+                ..Self::default()
+            };
+        }
         let path = cue.as_ref().map_or(path, |track| track.audio.as_path());
         let local = crate::archive::local(path).unwrap_or_else(|_| path.to_path_buf());
         let path = local.as_path();

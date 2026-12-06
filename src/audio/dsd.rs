@@ -18,15 +18,24 @@ use symphonia::core::conv::ConvertibleSample;
 
 use super::decoder::{SampleKind, SourceFormat, frames_for};
 
-pub(super) struct DsdSource {
-    path: PathBuf,
-    iter: DsdIter,
-    decimator: Decimator,
-    channels: usize,
+/// Where DSD bytes come from: a DSF/DFF file, or a track of an SACD image.
+#[derive(Clone, Debug)]
+pub(crate) enum Origin {
+    File(PathBuf),
+    Iso(PathBuf, u32),
+}
+
+enum Blocks {
+    File(DsdIter),
+    Iso(Box<crate::sacd::TrackReader>),
+}
+
+/// Interleaved MSB-first DSD bytes from either origin.
+struct Stream {
+    origin: Origin,
+    blocks: Blocks,
     out_block: u32,
-    pending: Vec<f64>,
-    decoded: Vec<f64>,
-    drained: bool,
+    channels: usize,
 }
 
 fn open_container(path: &Path) -> Result<(DsdReader, u32, usize, Option<Duration>), String> {
@@ -56,21 +65,119 @@ fn iterator(reader: &DsdReader, out_block: u32) -> Result<DsdIter, String> {
         .map_err(|error| error.to_string())
 }
 
+impl Stream {
+    /// The stream, its DSD rate in Hz and its duration.
+    fn open(origin: &Origin) -> Result<(Self, u32, Option<Duration>), String> {
+        match origin {
+            Origin::File(path) => {
+                let (reader, rate, channels, duration) = open_container(path)?;
+                let input_block = reader.block_size().max(1);
+                // A smaller output block keeps seeks fine-grained; it must
+                // divide the container's block size exactly.
+                let out_block = [4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
+                    .into_iter()
+                    .find(|&size| size <= input_block && input_block % size == 0)
+                    .unwrap_or(1);
+                let iter = iterator(&reader, out_block)?;
+                Ok((
+                    Self {
+                        origin: origin.clone(),
+                        blocks: Blocks::File(iter),
+                        out_block,
+                        channels,
+                    },
+                    rate,
+                    duration,
+                ))
+            }
+            Origin::Iso(path, number) => {
+                let (reader, duration) = crate::sacd::TrackReader::open(path, *number)?;
+                let channels = reader.channels();
+                Ok((
+                    Self {
+                        origin: origin.clone(),
+                        blocks: Blocks::Iso(Box::new(reader)),
+                        out_block: 1,
+                        channels,
+                    },
+                    crate::sacd::RATE,
+                    Some(duration),
+                ))
+            }
+        }
+    }
+
+    /// The next bytes; empty when a block held none, `None` at the end.
+    fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+        match &mut self.blocks {
+            Blocks::File(iter) => Ok(iter.next().map(|(_, buffers)| {
+                buffers
+                    .into_iter()
+                    .next()
+                    .map(Vec::from)
+                    .unwrap_or_default()
+            })),
+            Blocks::Iso(reader) => reader.next_block(),
+        }
+    }
+
+    /// Moves to `bytes_per_channel` into the track. A file moves to the
+    /// block before and returns that block and how many bytes per channel
+    /// of it to drop; an SACD track moves exactly.
+    fn seek(&mut self, bytes_per_channel: u64) -> Result<Option<(Vec<u8>, usize)>, String> {
+        let path = match (&mut self.blocks, &self.origin) {
+            (Blocks::Iso(reader), _) => {
+                reader.seek(bytes_per_channel)?;
+                return Ok(None);
+            }
+            (Blocks::File(_), Origin::File(path)) => path.clone(),
+            (Blocks::File(_), Origin::Iso(..)) => unreachable!("an SACD track is read as Iso"),
+        };
+        let block = u64::from(self.out_block);
+        let skip = bytes_per_channel / block;
+        let remainder = (bytes_per_channel % block) as usize;
+        let (reader, _, _, _) = open_container(&path)?;
+        let mut iter = iterator(&reader, self.out_block)?;
+        for _ in 0..skip {
+            if iter.next().is_none() {
+                break;
+            }
+        }
+        self.blocks = Blocks::File(iter);
+        if remainder > 0
+            && let Some(bytes) = self.next()?
+            && !bytes.is_empty()
+        {
+            return Ok(Some((bytes, remainder)));
+        }
+        Ok(None)
+    }
+}
+
+pub(super) struct DsdSource {
+    stream: Stream,
+    decimator: Decimator,
+    channels: usize,
+    pending: Vec<f64>,
+    decoded: Vec<f64>,
+    drained: bool,
+}
+
 impl DsdSource {
     pub(super) fn open(
         path: &Path,
         gain: Option<f32>,
     ) -> Result<(Self, SourceFormat, Option<Duration>), String> {
-        let (reader, rate, channels, duration) = open_container(path)?;
+        Self::open_origin(Origin::File(path.to_path_buf()), gain)
+    }
+
+    pub(super) fn open_origin(
+        origin: Origin,
+        gain: Option<f32>,
+    ) -> Result<(Self, SourceFormat, Option<Duration>), String> {
+        let (stream, rate, duration) = Stream::open(&origin)?;
+        let channels = stream.channels;
         let decimator = Decimator::new(rate, channels).map_err(|error| error.to_string())?;
-        let input_block = reader.block_size().max(1);
-        // A smaller output block keeps seeks fine-grained; it must divide the
-        // container's block size exactly.
-        let out_block = [4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .find(|&size| size <= input_block && input_block % size == 0)
-            .unwrap_or(1);
-        let iter = iterator(&reader, out_block)?;
         let mask = if channels >= 32 {
             u32::MAX
         } else {
@@ -87,11 +194,9 @@ impl DsdSource {
         };
         Ok((
             Self {
-                path: path.to_path_buf(),
-                iter,
+                stream,
                 decimator,
                 channels,
-                out_block,
                 pending: Vec::new(),
                 decoded: Vec::new(),
                 drained: false,
@@ -118,16 +223,14 @@ impl DsdSource {
             if self.drained {
                 return Ok(None);
             }
-            let Some((_, buffers)) = self.iter.next() else {
+            let Some(bytes) = self.stream.next()? else {
                 self.decoded.clear();
                 self.decimator.finish(&mut self.decoded);
                 self.pending.append(&mut self.decoded);
                 self.drained = true;
                 break;
             };
-            if let Some(bytes) = buffers.first() {
-                self.convert(bytes)?;
-            }
+            self.convert(&bytes)?;
         }
         Ok(Some(
             std::mem::take(&mut self.pending)
@@ -141,28 +244,13 @@ impl DsdSource {
         let frames = frames_for(position, self.decimator.output_rate());
         let factor = u64::from(self.decimator.factor());
         let bytes_per_channel = frames.saturating_mul(factor) / 8;
-        let block = u64::from(self.out_block);
-        let skip = bytes_per_channel / block;
-        let remainder = (bytes_per_channel % block) as usize;
-
-        let (reader, _, _, _) = open_container(&self.path)?;
-        let mut iter = iterator(&reader, self.out_block)?;
-        for _ in 0..skip {
-            if iter.next().is_none() {
-                break;
-            }
-        }
-        self.iter = iter;
+        let first = self.stream.seek(bytes_per_channel)?;
         self.decimator.reset();
         self.pending.clear();
         self.decoded.clear();
         self.drained = false;
-
-        if remainder > 0
-            && let Some((_, buffers)) = self.iter.next()
-            && let Some(bytes) = buffers.first()
-        {
-            self.convert(bytes)?;
+        if let Some((bytes, remainder)) = first {
+            self.convert(&bytes)?;
             let drop_frames = remainder as u64 * 8 / factor;
             if let Ok(drop) = usize::try_from(drop_frames.saturating_mul(self.channels as u64)) {
                 self.pending.drain(..drop.min(self.pending.len()));
@@ -181,10 +269,8 @@ pub const DOP: &str = "DoP";
 /// any change to the samples on the way turns it into noise, so this source
 /// is only used for untouched (bit-perfect) Exclusive or ASIO output.
 pub(super) struct DopSource {
-    path: PathBuf,
-    iter: DsdIter,
+    stream: Stream,
     channels: usize,
-    out_block: u32,
     /// Interleaved bytes not yet packed (less than one DoP frame).
     carry: Vec<u8>,
     /// The marker of the next frame: 0x05 when false, 0xFA when true.
@@ -218,13 +304,14 @@ pub(super) fn pack_dop(
 
 impl DopSource {
     pub(super) fn open(path: &Path) -> Result<(Self, SourceFormat, Option<Duration>), String> {
-        let (reader, rate, channels, duration) = open_container(path)?;
-        let input_block = reader.block_size().max(1);
-        let out_block = [4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .find(|&size| size <= input_block && input_block % size == 0)
-            .unwrap_or(1);
-        let iter = iterator(&reader, out_block)?;
+        Self::open_origin(Origin::File(path.to_path_buf()))
+    }
+
+    pub(super) fn open_origin(
+        origin: Origin,
+    ) -> Result<(Self, SourceFormat, Option<Duration>), String> {
+        let (stream, rate, duration) = Stream::open(&origin)?;
+        let channels = stream.channels;
         let mask = if channels >= 32 {
             u32::MAX
         } else {
@@ -241,10 +328,8 @@ impl DopSource {
         };
         Ok((
             Self {
-                path: path.to_path_buf(),
-                iter,
+                stream,
                 channels,
-                out_block,
                 carry: Vec::new(),
                 marker: false,
                 rate,
@@ -255,8 +340,8 @@ impl DopSource {
         ))
     }
 
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+    pub(super) fn origin(&self) -> &Origin {
+        &self.stream.origin
     }
 
     pub(super) fn next<T: ConvertibleSample>(&mut self) -> Result<Option<Vec<T>>, String> {
@@ -265,14 +350,12 @@ impl DopSource {
             if self.drained {
                 return Ok(None);
             }
-            let Some((_, buffers)) = self.iter.next() else {
+            let Some(bytes) = self.stream.next()? else {
                 self.drained = true;
                 break;
             };
-            if let Some(bytes) = buffers.first() {
-                self.carry.extend_from_slice(bytes);
-                pack_dop(&mut self.carry, self.channels, &mut self.marker, &mut out);
-            }
+            self.carry.extend_from_slice(&bytes);
+            pack_dop(&mut self.carry, self.channels, &mut self.marker, &mut out);
         }
         if out.is_empty() {
             return Ok(None);
@@ -283,23 +366,10 @@ impl DopSource {
     pub(super) fn seek(&mut self, position: Duration) -> Result<(), String> {
         let frames = frames_for(position, self.rate / 16);
         let bytes_per_channel = frames.saturating_mul(2);
-        let block = u64::from(self.out_block);
-        let skip = bytes_per_channel / block;
-        let remainder = (bytes_per_channel % block) as usize;
-        let (reader, _, _, _) = open_container(&self.path)?;
-        let mut iter = iterator(&reader, self.out_block)?;
-        for _ in 0..skip {
-            if iter.next().is_none() {
-                break;
-            }
-        }
-        self.iter = iter;
+        let first = self.stream.seek(bytes_per_channel)?;
         self.carry.clear();
         self.drained = false;
-        if remainder > 0
-            && let Some((_, buffers)) = self.iter.next()
-            && let Some(bytes) = buffers.first()
-        {
+        if let Some((bytes, remainder)) = first {
             let drop = (remainder * self.channels).min(bytes.len());
             self.carry.extend_from_slice(&bytes[drop..]);
         }

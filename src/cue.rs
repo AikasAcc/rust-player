@@ -28,7 +28,8 @@ pub fn reference(path: &Path) -> Option<(&Path, u32)> {
     if !(1..=99).contains(&number) {
         return None;
     }
-    (is_sheet(sheet) || has_embedded(sheet)).then_some((sheet, number))
+    (is_sheet(sheet) || crate::sacd::is_iso(sheet) || has_embedded(sheet))
+        .then_some((sheet, number))
 }
 
 /// True when the audio file carries a usable embedded CUE sheet.
@@ -58,6 +59,9 @@ pub fn entries(sheet: &Path) -> Result<Vec<PathBuf>, String> {
 /// embedded sheet. Parses the embedded block once, unlike `has_embedded` +
 /// `entries`. `None` means the audio file carries no usable sheet.
 pub(crate) fn entries_from_source(source: &Path) -> Result<Option<Vec<PathBuf>>, String> {
+    if crate::sacd::is_iso(source) {
+        return crate::sacd::entries(source).map(Some);
+    }
     if is_sheet(source) {
         return entries(source).map(Some);
     }
@@ -70,6 +74,24 @@ pub(crate) fn entries_from_source(source: &Path) -> Result<Option<Vec<PathBuf>>,
 }
 
 fn tracks(source: &Path) -> Result<Vec<Track>, String> {
+    if crate::sacd::is_iso(source) {
+        // Each SACD track is read from its own sectors, so it starts at 0.
+        let disc = crate::sacd::read(source)?;
+        return Ok(disc
+            .tracks
+            .into_iter()
+            .map(|track| Track {
+                number: track.number,
+                end: Some(u64::from(track.frames)),
+                title: track.title,
+                tagged_title: true,
+                artist: track.performer,
+                album: disc.album.clone(),
+                audio: source.to_path_buf(),
+                start: 0,
+            })
+            .collect());
+    }
     if is_sheet(source) {
         read(source)
     } else {

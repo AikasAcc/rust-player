@@ -45,6 +45,7 @@ mod presence;
 mod relink;
 mod remote;
 mod rename;
+mod sacd;
 mod save_worker;
 mod script_panel;
 mod search;

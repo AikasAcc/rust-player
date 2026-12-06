@@ -13,6 +13,12 @@ Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” o
 
 ## Unreleased
 
+**SACD images**
+
+- **Added:** SACD images (`.iso`) open like a CUE sheet: every track of the stereo area becomes a playlist entry with its title, performer and the album name from the disc. Discs with only a multichannel area show that area instead.
+- **Added:** The tracks play like DSF files: converted to PCM, or as DoP to a DAC that supports it, with seeking.
+- **Changed:** DST-compressed images cannot be played, because there is no DST decoder with a license Rust Player can use. Starting such a track shows a message that says so. ISO files that are not SACD images are skipped when you add a folder.
+
 **UPnP media server and renderer**
 
 - **Added:** Rust Player can share its playlists in the local network as a UPnP/DLNA media server. Other devices see each playlist as a folder and play its local files, with seeking.

@@ -105,6 +105,13 @@ The headless tests drive both over 127.0.0.1. These checks need a real network a
 - Turn on the renderer. From BubbleUPnP or foobar2000 (foo_upnp), send a track to "Rust Player", then pause, seek and change the volume from the app; the app must follow changes made in Rust Player's window. The track appears in the **UPnP renderer** playlist.
 - Turn both off: other devices should drop "Rust Player" from their lists within a minute.
 
+## SACD images
+
+The tests use small images that Rust Player writes itself. With real SACD rips:
+
+- Add a stereo SACD image with plain DSD. Check the track titles, performers and album, the length of each track, playback as PCM and as DoP, and seeking near the end of a long track.
+- Add an image that has only a multichannel area, and one that is DST-compressed. The first should list its tracks; starting a track of the second must show the DST message, not noise.
+
 ## Saved themes and backgrounds
 
 - Start with an existing settings file that has no saved themes. Change colors or font, create a named theme, apply and restart. Load it, rename it, duplicate it, and delete one copy. Cancel a second edit and verify that the previously applied theme and saved names return.
