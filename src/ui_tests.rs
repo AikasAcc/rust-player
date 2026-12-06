@@ -176,24 +176,35 @@ fn dop_setting_appears_only_for_exclusive_output_and_explains_when_it_pauses() {
 /// Tests that play audio share the pretend output device.
 static AUDIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Also forgets what the previous test played, so a test only sees its own
+/// recording.
 fn audio_lock() -> std::sync::MutexGuard<'static, ()> {
-    AUDIO
+    let guard = AUDIO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last_recording() = None;
+    guard
+}
+
+fn last_recording()
+-> std::sync::MutexGuard<'static, Option<std::sync::Arc<audio::capture::Recording>>> {
+    audio::capture::DEVICE
+        .last
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn recording() -> std::sync::Arc<audio::capture::Recording> {
-    audio::capture::DEVICE
-        .last
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("something was played")
+    last_recording().clone().expect("something was played")
 }
 
+/// Waits until the test device has received `count` words. `playing` is set
+/// before the decoder thread opens the device, so the device may not exist yet.
 fn wait_for_words(test: &mut TestPlayer, count: usize) -> Vec<u32> {
     test.wait_for("audio at the test device", |_| {
-        recording().words.lock().unwrap().len() >= count
+        last_recording()
+            .clone()
+            .is_some_and(|recording| recording.words.lock().unwrap().len() >= count)
     });
     recording().words.lock().unwrap().clone()
 }

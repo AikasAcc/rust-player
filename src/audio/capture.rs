@@ -72,7 +72,10 @@ impl Capture {
         };
         let recording = Arc::new(Recording::default());
         *recording.format.lock().unwrap() = Some(output.clone());
-        *DEVICE.last.lock().unwrap() = Some(Arc::clone(&recording));
+        *DEVICE
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&recording));
         Self { output, recording }
     }
 }
