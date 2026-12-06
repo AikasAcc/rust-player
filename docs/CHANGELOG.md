@@ -11,7 +11,9 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
-## Unreleased
+## v0.10.0-rc3
+
+The third preview of v0.10.0. It is marked as a pre-release on GitHub; the in-app updater of stable versions does not offer it. Everything below is new since v0.10.0-rc2 and comes from testing rc2 with a phone and real UPnP apps.
 
 **Added**
 

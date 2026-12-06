@@ -1,21 +1,17 @@
-# Rust Player v0.10.0-rc2 (preview)
+# Rust Player v0.10.0-rc3 (preview)
 
-The second preview of v0.10.0. It adds a large set of features since rc1. Windows 10 and 11 x64. This is a pre-release; stable installations are not updated to it. Everything new is off by default unless stated otherwise.
+The third preview of v0.10.0. Windows 10 and 11 x64. This is a pre-release; stable installations are not updated to it. It builds on rc2 with one addition and fixes found while testing rc2 with a phone and real UPnP apps.
 
-**Network.** Internet radio and other HTTP(S) streams with the song title from the station. Browse and play UPnP/DLNA media servers. Rust Player can also be a UPnP media server for its playlists and a UPnP renderer that other devices control. A remote control web page and JSON API with an access token (see `docs/REMOTE-CONTROL.md`).
+**Added.** A shared queue for UPnP apps that know OpenHome, such as BubbleUPnP. Turn on **Settings → Integrations → UPnP / DLNA → Keep the queue here (OpenHome)**; it is off by default. The app then keeps its queue in the **UPnP renderer** playlist: the phone and Rust Player show the same list, adding, removing and skipping work from both sides, and Rust Player plays the list on by itself, also when the phone is off.
 
-**Formats.** SACD images (`.iso`) open like a CUE sheet and play as PCM or DoP (DST-compressed discs are not supported). Native DSD as DoP to capable DACs in WASAPI Exclusive or ASIO. Optional decoding of other formats through an installed FFmpeg, and music inside ZIP and 7z archives.
+**Fixes.**
+- With a VPN or a network accelerator running, Settings showed its address for the remote control and the UPnP devices, so phones could not reach them. Rust Player now uses the address in the home network.
+- With both UPnP options on, the renderer told other devices that it accepts no file types, so apps sent no tracks to it.
+- A track another device sent now stops at its end, so the sending app plays its next track. Play after Stop starts the sent track again.
+- The README and `docs/REMOTE-CONTROL.md` explain what to do when a firewall such as Portmaster blocks the phone.
 
-**Sound.** The DSP effects are now an ordered chain with presets, a volume leveler, mono/channel swap and a limiter. CLAP effect plugins, each in its own helper process. ASIO output as a build option (not in the release ZIP for license reasons).
+For everything new in v0.10.0 since v0.9.0, see the rc1 and rc2 sections of `CHANGELOG.md` in the ZIP.
 
-**Library tools.** Ratings, date added and play statistics as fields. Foobar2000-style query conditions with `SORT BY`, and smart playlists that update in the background. Tags from Discogs and identification by sound (AcoustID, with your own `fpcalc.exe`). CD ripping with MusicBrainz names and AccurateRip checks. Dynamic range measurement, file checks and ABX comparison.
+Download and extract **Rust-Player-v0.10.0-rc3-Windows-x64.zip**, then start **rust-player.exe**. Keep **Rust-Player-Updater.exe** beside the player for in-app updates. The standalone versioned EXE is the update payload.
 
-**Layout and scripting.** A free layout of dockable panels. Plugin API v2 with menu entries, commands and permitted changes. Script panels drawn by Rhai scripts.
-
-**Speed.** Faster start and custom-format sorting with large libraries (measured with 100,000 and 250,000 tracks).
-
-**Fixes.** DSF and DFF files showed a length 64 times too short. The remote control's login page did not work in a browser.
-
-Download and extract **Rust-Player-v0.10.0-rc2-Windows-x64.zip**, then start **rust-player.exe**. Keep **Rust-Player-Updater.exe** beside the player for in-app updates. The standalone versioned EXE is the update payload.
-
-Not checked yet: DAC captures and listening tests, DoP on a DAC with a DSD indicator, real SACD rips, UPnP with real devices, the remote control from a phone, and the manual checklist. Please report problems on GitHub.
+Checked by the user: the remote control from an Android phone, UPnP with BubbleUPnP as renderer and the OpenHome queue. Not checked yet: DAC captures and listening tests, DoP on a DAC with a DSD indicator, real SACD rips, and the manual checklist. Please report problems on GitHub.

@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "rust-player"
-version = "0.10.0-rc2"
+version = "0.10.0-rc3"
 dependencies = [
  "ape-decoder",
  "base64",
