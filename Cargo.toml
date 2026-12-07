@@ -65,3 +65,11 @@ asio = ["cpal/asio"]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
+
+# Release packages: whole-program LTO makes the EXE about 11% smaller and the
+# audio pump about 10% faster, but the build takes several times longer, so
+# tests and everyday release builds keep the plain release profile.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Listening {
     pub history: Vec<Play>,
@@ -23,7 +23,7 @@ pub struct Rankings {
     pub artists: Vec<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Play {
     pub title: String,
@@ -31,7 +31,7 @@ pub struct Play {
     pub time: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Song {
     pub title: String,
@@ -54,7 +54,7 @@ pub fn effective_rating(saved: Option<u8>, tag: Option<u8>) -> Option<u8> {
     saved.or(tag).filter(|stars| (1..=5).contains(stars))
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Artist {
     pub name: String,
@@ -103,40 +103,50 @@ impl Listening {
     }
 
     /// Merges spellings of one file saved by older versions and builds the
-    /// lookup index. Sorting first keeps the surviving spelling deterministic.
+    /// lookup index. Each key is made once and the songs stay where they are;
+    /// only the rare spellings of one file are sorted, so the surviving
+    /// spelling stays deterministic. Sorting and moving every song took about
+    /// 0.65 s of the start-up with 250,000 songs.
     fn merge_duplicate_songs(&mut self) {
-        // Each key is made once, and paths are compared only between
-        // spellings of the same file: comparing paths component by component
-        // took most of the start-up with 250,000 songs.
-        let mut entries: Vec<(String, PathBuf, Song)> = std::mem::take(&mut self.songs)
-            .into_iter()
-            .map(|(path, song)| (crate::library::path_key(&path), path, song))
-            .collect();
-        entries.sort_unstable_by(|left, right| {
-            left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
-        });
-        let mut merged: Vec<(String, PathBuf, Song)> = Vec::with_capacity(entries.len());
-        for (key, path, song) in entries {
-            match merged.last_mut() {
-                Some((last, _, existing)) if *last == key => {
-                    existing.plays = existing.plays.saturating_add(song.plays);
-                    existing.merge_times(&song);
-                    if existing.title.trim().is_empty() {
-                        existing.title = song.title;
-                    }
-                    if existing.artist.trim().is_empty() {
-                        existing.artist = song.artist;
-                    }
+        let mut keys: HashMap<String, PathBuf> = HashMap::with_capacity(self.songs.len());
+        let mut clashes: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for path in self.songs.keys() {
+            match keys.entry(crate::library::path_key(path)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(path.clone());
                 }
-                _ => merged.push((key, path, song)),
+                Entry::Occupied(entry) => clashes
+                    .entry(entry.key().clone())
+                    .or_default()
+                    .push(path.clone()),
             }
         }
-        self.song_keys = HashMap::with_capacity(merged.len());
-        self.songs = HashMap::with_capacity(merged.len());
-        for (key, path, song) in merged {
-            self.song_keys.insert(key, path.clone());
-            self.songs.insert(path, song);
+        for (key, mut paths) in clashes {
+            if let Some(first) = keys.get(&key) {
+                paths.push(first.clone());
+            }
+            paths.sort_unstable();
+            let mut group = paths.into_iter().filter_map(|path| {
+                let song = self.songs.remove(&path)?;
+                Some((path, song))
+            });
+            let Some((survivor, mut existing)) = group.next() else {
+                continue;
+            };
+            for (_, song) in group {
+                existing.plays = existing.plays.saturating_add(song.plays);
+                existing.merge_times(&song);
+                if existing.title.trim().is_empty() {
+                    existing.title = song.title;
+                }
+                if existing.artist.trim().is_empty() {
+                    existing.artist = song.artist;
+                }
+            }
+            self.songs.insert(survivor.clone(), existing);
+            keys.insert(key, survivor);
         }
+        self.song_keys = keys;
     }
 
     /// Songs saved before play times were recorded get them from the
@@ -198,6 +208,12 @@ impl Listening {
 
     /// Statistics of the song at `path`, whatever spelling was saved.
     pub fn song(&self, path: &Path) -> Option<&Song> {
+        // Each file has one entry in `songs`, so an exact match is that file;
+        // it skips building the key, which made rating sorts and queries
+        // over a large library slow.
+        if let Some(song) = self.songs.get(path) {
+            return Some(song);
+        }
         let saved = self.song_keys.get(&crate::library::path_key(path))?;
         self.songs.get(saved)
     }

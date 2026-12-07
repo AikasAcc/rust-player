@@ -414,7 +414,7 @@ impl Player {
         }
         let mut listening = false;
         for (old, new) in moves {
-            listening |= self.listening.rename_song(old, new);
+            listening |= std::sync::Arc::make_mut(&mut self.listening).rename_song(old, new);
             if let Some(url) = self.library.artwork_urls.remove(old) {
                 self.library.artwork_urls.insert(new.clone(), url);
             }

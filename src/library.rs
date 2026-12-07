@@ -496,14 +496,14 @@ impl PlaylistView {
         let mut order: Vec<_> = (0..tracks.len()).collect();
         if sort == Sort::Format && !spec.sort_format.trim().is_empty() {
             let script = crate::title_format::Script::parse(spec.sort_format).ok();
-            let keys: Vec<String> = (0..tracks.len())
-                .map(|index| {
-                    script
-                        .as_ref()
-                        .map(|script| script.format(&fields(index)).to_lowercase())
-                        .unwrap_or_default()
-                })
-                .collect();
+            // Formatting a key per track is most of this sort's time, and
+            // the keys do not depend on each other.
+            let keys: Vec<String> = parallel_map(tracks.len(), |index| {
+                script
+                    .as_ref()
+                    .map(|script| script.format(&fields(index)).to_lowercase())
+                    .unwrap_or_default()
+            });
             order.sort_by(|&left, &right| {
                 let (a, b) = (&keys[left], &keys[right]);
                 let blank = |key: &str| key.is_empty() || key == "?";
@@ -1977,5 +1977,43 @@ mod tests {
         let index = library.favorites_index_or_create();
         assert_eq!(library.playlists[index].name, "Favorites (2)");
         assert_eq!(library.favorites, Some(index));
+    }
+}
+
+/// `(0..len).map(f)` split over a few threads for long lists.
+fn parallel_map<T: Send>(len: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8);
+    if workers < 2 || len < 4096 {
+        return (0..len).map(f).collect();
+    }
+    let chunk = len.div_ceil(workers);
+    let f = &f;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..len)
+            .step_by(chunk)
+            .map(|start| {
+                scope.spawn(move || (start..(start + chunk).min(len)).map(f).collect::<Vec<T>>())
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| {
+                part.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_map_keeps_the_order() {
+    for len in [0, 5, 4096, 10_001] {
+        assert_eq!(
+            parallel_map(len, |index| index * 2),
+            (0..len).map(|index| index * 2).collect::<Vec<_>>()
+        );
     }
 }
