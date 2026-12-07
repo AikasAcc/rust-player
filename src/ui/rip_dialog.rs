@@ -380,15 +380,13 @@ impl Player {
                         ui.label("Drive");
                         let mut chosen = dialog.drive;
                         egui::ComboBox::from_id_salt("rip drive")
-                            .selected_text(
-                                chosen.map_or("–".to_owned(), |letter| format!("{letter}:")),
-                            )
+                            .selected_text(chosen.map_or("–".to_owned(), cd::drive_name))
                             .show_ui(ui, |ui| {
                                 for &letter in &dialog.drives {
                                     ui.selectable_value(
                                         &mut chosen,
                                         Some(letter),
-                                        format!("{letter}:"),
+                                        cd::drive_name(letter),
                                     );
                                 }
                             });

@@ -496,6 +496,8 @@ mod tests {
         Ok(())
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn ratings_and_dates_added_are_kept_and_follow_renames() -> std::io::Result<()> {
         let mut data = Listening::default();

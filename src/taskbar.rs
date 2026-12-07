@@ -1,9 +1,13 @@
 use eframe::egui;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
+#[cfg(windows)]
+use raw_window_handle::RawWindowHandle;
+#[cfg(windows)]
 use std::{
     cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
@@ -40,7 +44,9 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+#[cfg(windows)]
 const SUBCLASS: usize = 1;
+#[cfg(windows)]
 const FIRST_BUTTON: u32 = 4500;
 
 #[derive(Clone, Copy)]
@@ -62,6 +68,7 @@ pub struct Buttons {
     pub shuffle: bool,
 }
 
+#[cfg(windows)]
 struct Signals {
     taskbar_created: u32,
     reset: Cell<bool>,
@@ -72,6 +79,7 @@ struct Signals {
     ctx: egui::Context,
 }
 
+#[cfg(windows)]
 pub struct Taskbar {
     hwnd: HWND,
     signals: Box<Signals>,
@@ -84,6 +92,7 @@ pub struct Taskbar {
     com_initialized: bool,
 }
 
+#[cfg(windows)]
 impl Taskbar {
     pub fn new(window: &impl HasWindowHandle, ctx: &egui::Context) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
@@ -215,6 +224,7 @@ impl Taskbar {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Taskbar {
     fn drop(&mut self) {
         if self.signals.alive.get() {
@@ -236,6 +246,7 @@ impl Drop for Taskbar {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn subclass(
     hwnd: HWND,
     message: u32,
@@ -278,6 +289,7 @@ unsafe extern "system" fn subclass(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
+#[cfg(windows)]
 fn enqueue(signals: &Signals, command: Command) {
     if let Ok(mut queue) = signals.commands.try_borrow_mut()
         && queue.len() < 16
@@ -287,6 +299,7 @@ fn enqueue(signals: &Signals, command: Command) {
     signals.ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
+#[cfg(windows)]
 fn app_command(lparam: LPARAM) -> Option<Command> {
     let id = ((lparam.0 as usize >> 16) as u32 & 0xffff) & !FAPPCOMMAND_MASK;
     match id {
@@ -299,6 +312,7 @@ fn app_command(lparam: LPARAM) -> Option<Command> {
     }
 }
 
+#[cfg(windows)]
 fn make_button(index: u32, icon: HICON, tip: &str, enabled: bool) -> THUMBBUTTON {
     let mut label = [0; 260];
     for (out, input) in label.iter_mut().zip(tip.encode_utf16()) {
@@ -314,6 +328,7 @@ fn make_button(index: u32, icon: HICON, tip: &str, enabled: bool) -> THUMBBUTTON
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 enum Glyph {
     Previous,
@@ -324,6 +339,7 @@ enum Glyph {
     ShuffleOn,
 }
 
+#[cfg(windows)]
 fn load_icons(hwnd: HWND) -> Option<Vec<Icon>> {
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let width = unsafe { GetSystemMetricsForDpi(SM_CXICON, dpi) }.clamp(16, 256);
@@ -341,8 +357,10 @@ fn load_icons(hwnd: HWND) -> Option<Vec<Icon>> {
     .collect()
 }
 
+#[cfg(windows)]
 struct Icon(HICON);
 
+#[cfg(windows)]
 fn set_window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
     // Resource group 1 is written by build.rs. Load the nearest size for this monitor's DPI.
     unsafe {
@@ -378,6 +396,7 @@ fn set_window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
     }
 }
 
+#[cfg(windows)]
 impl Icon {
     fn new(glyph: Glyph, width: i32, height: i32) -> Option<Self> {
         let pixels = glyph_pixels(glyph, width, height);
@@ -423,6 +442,7 @@ impl Icon {
     }
 }
 
+#[cfg(windows)]
 fn glyph_pixels(glyph: Glyph, width: i32, height: i32) -> Vec<u32> {
     // Render in a 16-unit grid and supersample at the requested Windows icon size.
     let mut coverage = vec![0_u8; (width * height) as usize];
@@ -467,6 +487,7 @@ fn glyph_pixels(glyph: Glyph, width: i32, height: i32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(windows)]
 fn glyph_contains(glyph: Glyph, x: f32, y: f32) -> bool {
     let triangle = |x: f32, start: f32, end: f32| {
         (start..=end).contains(&x) && (y - 8.0).abs() <= (end - x) / (end - start) * 4.0
@@ -498,10 +519,37 @@ fn glyph_contains(glyph: Glyph, x: f32, y: f32) -> bool {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Icon {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyIcon(self.0);
         }
+    }
+}
+
+/// Taskbar buttons and window icons use the Windows shell. Elsewhere there
+/// is no taskbar integration; media keys come from `media_keys` instead.
+#[cfg(not(windows))]
+pub struct Taskbar {
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(windows))]
+impl Taskbar {
+    pub fn new(_window: &impl HasWindowHandle, _ctx: &egui::Context) -> Option<Self> {
+        None
+    }
+
+    pub fn commands(&self) -> Vec<Command> {
+        match self.never {}
+    }
+
+    pub fn use_focused_media_keys(&self, _enabled: bool) {
+        match self.never {}
+    }
+
+    pub fn refresh(&mut self, _state: Buttons) {
+        match self.never {}
     }
 }

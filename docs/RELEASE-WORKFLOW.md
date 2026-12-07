@@ -167,3 +167,12 @@ unverified and do not repeat it in future release bodies.
 - Automatic commits, pushes, merges, tags and releases.
 - Signing the unsigned executable and SmartScreen reputation.
 - Native DSD over ASIO without DoP, DSD inside WavPack, ASIO in the release ZIP, and VST.
+
+## Linux assets
+
+The `Linux checks and package` workflow builds on every push. Its
+`linux-x86_64-package` artifact holds `Rust-Player-v<version>-linux-x86_64.tar.gz`,
+its `.sha256`, and in `updater/` the bare binary `Rust-Player-v<version>-linux-x86_64`. Attach
+the tar.gz and the bare binary to the GitHub release: Linux builds update
+themselves only from the bare binary, by that exact name, and check GitHub's
+SHA-256 digest of it.

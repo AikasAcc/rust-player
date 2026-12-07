@@ -22,12 +22,19 @@ pub struct Artwork {
     pub image: Option<Vec<u8>>,
 }
 
+/// Windows uses its own TLS (SChannel); other systems use rustls with the
+/// system's root certificates.
+#[cfg(windows)]
+pub(crate) const TLS_PROVIDER: ureq::tls::TlsProvider = ureq::tls::TlsProvider::NativeTls;
+#[cfg(not(windows))]
+pub(crate) const TLS_PROVIDER: ureq::tls::TlsProvider = ureq::tls::TlsProvider::Rustls;
+
 pub(crate) fn https_agent() -> ureq::Agent {
     https_agent_with_timeout(Duration::from_secs(8))
 }
 
 pub(crate) fn https_agent_with_timeout(timeout: Duration) -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    use ureq::tls::{RootCerts, TlsConfig};
 
     // The headless UI tests must not reach the internet: in their sandbox
     // every request goes to a closed local port and fails at once.
@@ -40,7 +47,7 @@ pub(crate) fn https_agent_with_timeout(timeout: Duration) -> ureq::Agent {
         .timeout_global(Some(timeout))
         .tls_config(
             TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
+                .provider(crate::artwork::TLS_PROVIDER)
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )

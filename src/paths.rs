@@ -28,15 +28,30 @@ pub struct DataDir {
 pub fn data_dir() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
     DIR.get_or_init(|| {
-        let installed = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Rust Player");
+        let installed = installed_folder();
         let exe_folder = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
         resolve(exe_folder.as_deref(), installed)
     })
+}
+
+/// `%LOCALAPPDATA%\Rust Player` on Windows; `$XDG_DATA_HOME/rust-player`
+/// (usually `~/.local/share/rust-player`) elsewhere.
+fn installed_folder() -> PathBuf {
+    #[cfg(windows)]
+    let folder = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Rust Player");
+    #[cfg(not(windows))]
+    let folder = std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rust-player");
+    folder
 }
 
 fn resolve(exe_folder: Option<&Path>, installed: PathBuf) -> DataDir {

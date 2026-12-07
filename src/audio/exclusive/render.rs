@@ -21,7 +21,6 @@ use crate::audio::{
     RenderState,
     pcm::{normalized, random},
 };
-use crate::audio::{decoder::SampleKind, pcm::Encoding};
 
 struct Priority(HANDLE);
 
@@ -236,24 +235,4 @@ fn packet(native: &Native, fill: impl FnOnce(&mut [u8])) -> windows::core::Resul
         fill(slice::from_raw_parts_mut(address, length));
         native.renderer.ReleaseBuffer(native.frames, 0)
     }
-}
-
-pub(crate) fn write_exact(
-    encoding: Encoding,
-    kind: SampleKind,
-    pcm: &[u32],
-    output: &mut impl std::io::Write,
-) -> std::io::Result<()> {
-    assert!(matches!(
-        (encoding, kind),
-        (Encoding::Integer { .. }, SampleKind::Integer(_))
-            | (Encoding::Float32, SampleKind::Float32)
-    ));
-    let mut sample = [0u8; 4];
-    for &value in pcm {
-        let bytes = &mut sample[..encoding.width()];
-        encoding.write(bytes, encoding.word(value));
-        output.write_all(bytes)?;
-    }
-    Ok(())
 }

@@ -345,6 +345,8 @@ fn extract_7z(archive: &Path, name: &str, folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn splits_paths_inside_archives() {
         let path = Path::new(r"C:\Music\Album.ZIP\CD1\01 Song.flac");

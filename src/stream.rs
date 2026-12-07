@@ -228,7 +228,7 @@ struct Connection {
 }
 
 fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    use ureq::tls::{RootCerts, TlsConfig};
     ureq::Agent::config_builder()
         .https_only(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -236,7 +236,7 @@ fn agent() -> ureq::Agent {
         .timeout_per_read(Some(STALLED_AFTER))
         .tls_config(
             TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
+                .provider(crate::artwork::TLS_PROVIDER)
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
