@@ -521,10 +521,18 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
         .query_by_label("Write tags to 2 files")
         .is_none()
     {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "timed out waiting for the write button"
-        );
+        if start.elapsed() > Duration::from_secs(20) {
+            use egui_kittest::kittest::NodeT;
+            let buttons: Vec<String> = test
+                .harness
+                .query_all_by_role(egui::accesskit::Role::Button)
+                .filter_map(|node| node.accesskit_node().label())
+                .collect();
+            let status = test.player().status.clone();
+            panic!(
+                "timed out waiting for the write button; buttons: {buttons:?}; status: {status:?}"
+            );
+        }
         std::thread::sleep(Duration::from_millis(10));
         test.harness.step();
     }

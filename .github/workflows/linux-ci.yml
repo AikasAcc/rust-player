@@ -22,8 +22,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
+      # Build and pack even when a test fails, so the build can be tried by
+      # hand; the job still reports the failed tests.
       - run: cargo build --release --locked
+        if: ${{ !cancelled() }}
       - name: Start-up smoke test and screenshot
+        if: ${{ !cancelled() }}
         # Starts a portable copy on a virtual screen, checks that it is still
         # running after a few seconds, and saves a picture of the window.
         run: |
@@ -40,6 +44,7 @@ jobs:
             kill $pid 2>/dev/null
             exit $alive'
       - name: Package
+        if: ${{ !cancelled() }}
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           name="Rust-Player-v${version}-linux-x86_64"
@@ -52,6 +57,7 @@ jobs:
           cp target/release/rust-player "dist/Rust-Player-v${version}-linux-x86_64"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: linux-x86_64-package
           path: |
