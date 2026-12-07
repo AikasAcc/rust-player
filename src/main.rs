@@ -4433,7 +4433,8 @@ fn main() -> eframe::Result {
     }
     diagnostics::install();
     let viewport = egui::ViewportBuilder::default()
-        .with_decorations(false)
+        // Windows draws its own title bar; other systems keep their window frame.
+        .with_decorations(!cfg!(windows))
         .with_inner_size([1120.0, 680.0])
         .with_min_inner_size([680.0, 420.0]);
     let options = eframe::NativeOptions {

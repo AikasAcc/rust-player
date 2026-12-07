@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+#[cfg(windows)]
 use windows::Security::Cryptography::{
     Core::{CryptographicHash, HashAlgorithmProvider},
     CryptographicBuffer,
@@ -7,10 +8,12 @@ use windows::Security::Cryptography::{
 /// Incremental SHA-256 over the Windows CNG provider. Streaming keeps a large
 /// update download out of memory and produces the same hex digest as a single
 /// buffer hash would.
+#[cfg(windows)]
 struct Hasher {
     hash: CryptographicHash,
 }
 
+#[cfg(windows)]
 impl Hasher {
     fn new() -> Result<Self, String> {
         let provider =
@@ -32,6 +35,37 @@ impl Hasher {
         CryptographicBuffer::EncodeToHexString(&value)
             .map(|hex| hex.to_string())
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Incremental SHA-256 with ring, the hash rustls already uses.
+#[cfg(not(windows))]
+struct Hasher {
+    context: ring::digest::Context,
+}
+
+#[cfg(not(windows))]
+impl Hasher {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            context: ring::digest::Context::new(&ring::digest::SHA256),
+        })
+    }
+
+    fn update(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.context.update(bytes);
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<String, String> {
+        Ok(self
+            .context
+            .clone()
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
     }
 }
 

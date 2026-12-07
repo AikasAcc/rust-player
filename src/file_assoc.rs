@@ -1,25 +1,35 @@
-//! Per-user Windows file association for audio files.
+//! Per-user file association for audio files.
 //!
-//! No administrator rights are needed: everything lives below
-//! `HKEY_CURRENT_USER\Software\Classes`. An association is only removed when
+//! No administrator rights are needed. On Windows everything lives below
+//! `HKEY_CURRENT_USER\Software\Classes`; on Linux a `.desktop` file and the
+//! user's `mimeapps.list` (see `xdg`). An association is only removed when
 //! it still points at this player, so another application's default is never
 //! overwritten by the cleanup action.
 
 use crate::library;
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(not(windows))]
+mod xdg;
+#[cfg(not(windows))]
+pub use xdg::{is_registered, register, unregister};
+
+#[cfg(windows)]
 const PROG_ID: &str = "RustPlayer.Audio";
+#[cfg(windows)]
 const CLASSES: &str = r"Software\Classes";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// Value written for the `shell\open\command` verb. Windows substitutes `%1`
 /// with the path that was double-clicked.
 pub fn open_command(exe: &Path) -> String {
@@ -43,6 +53,7 @@ pub fn startup_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(windows)]
 fn reg(args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("reg");
     command.args(args);
@@ -62,10 +73,12 @@ fn reg(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(windows)]
 fn prog_key() -> String {
     format!(r"HKCU\{CLASSES}\{PROG_ID}")
 }
 
+#[cfg(windows)]
 fn extension_key(ext: &str) -> String {
     format!(r"HKCU\{CLASSES}.{ext}")
 }
@@ -86,9 +99,7 @@ fn notify_shell() {
     }
 }
 
-#[cfg(not(windows))]
-fn notify_shell() {}
-
+#[cfg(windows)]
 /// Register the player as the per-user default for supported audio files.
 /// An explicit button click is required; startup never changes associations.
 pub fn register() -> Result<(), String> {
@@ -117,6 +128,7 @@ pub fn register() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 /// Drop only associations that still point at this player.
 pub fn unregister() -> Result<(), String> {
     for ext in library::AUDIO {
@@ -132,6 +144,7 @@ pub fn unregister() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 /// Whether `.mp3` currently opens with this player. Other extensions are
 /// registered together, so one representative check is enough for the UI.
 pub fn is_registered() -> bool {

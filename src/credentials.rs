@@ -1,6 +1,9 @@
 //! Small secrets (API keys and tokens) in Windows Credential Manager, under
-//! targets that belong to Rust Player. Nothing else is read from it.
+//! targets that belong to Rust Player. Nothing else is read from it. Other
+//! systems keep them in `credentials.json` in the data folder, readable only
+//! by the user.
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::ERROR_NOT_FOUND,
@@ -28,10 +31,12 @@ pub fn sandboxed() -> bool {
 
 const SANDBOX_ERROR: &str = "Credential Manager is off in this test run.";
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+#[cfg(windows)]
 /// The stored text, or `None` when nothing is stored under `target`.
 pub fn read(target: &str) -> Result<Option<String>, String> {
     if sandboxed() {
@@ -59,6 +64,7 @@ pub fn read(target: &str) -> Result<Option<String>, String> {
     Ok((!text.is_empty()).then_some(text))
 }
 
+#[cfg(windows)]
 pub fn write(target: &str, value: &str) -> Result<(), String> {
     if sandboxed() {
         return Err(SANDBOX_ERROR.into());
@@ -78,6 +84,7 @@ pub fn write(target: &str, value: &str) -> Result<(), String> {
         .map_err(|_| format!("Could not save {target} in Credential Manager."))
 }
 
+#[cfg(windows)]
 pub fn delete(target: &str) -> Result<(), String> {
     if sandboxed() {
         return Err(SANDBOX_ERROR.into());
@@ -90,6 +97,77 @@ pub fn delete(target: &str) -> Result<(), String> {
             "Could not remove {target} from Credential Manager."
         )),
     }
+}
+
+/// The file store used outside Windows: one JSON object from target to value.
+#[cfg(not(windows))]
+mod file_store {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn path() -> PathBuf {
+        crate::paths::data_dir().folder.join("credentials.json")
+    }
+
+    pub fn load() -> Result<BTreeMap<String, String>, String> {
+        match std::fs::read(path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| "The stored credentials file is invalid.".to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(format!("Could not read the stored credentials: {error}")),
+        }
+    }
+
+    pub fn save(values: &BTreeMap<String, String>) -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let path = path();
+        let folder = path.parent().ok_or("The data folder is missing.")?;
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+        // Only the user may read the tokens.
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(values).map_err(|e| e.to_string())?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        file.persist(&path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// The stored text, or `None` when nothing is stored under `target`.
+#[cfg(not(windows))]
+pub fn read(target: &str) -> Result<Option<String>, String> {
+    if sandboxed() {
+        return Ok(None);
+    }
+    Ok(file_store::load()?
+        .remove(target)
+        .filter(|value| !value.is_empty()))
+}
+
+#[cfg(not(windows))]
+pub fn write(target: &str, value: &str) -> Result<(), String> {
+    if sandboxed() {
+        return Err(SANDBOX_ERROR.into());
+    }
+    let mut values = file_store::load()?;
+    values.insert(target.to_owned(), value.to_owned());
+    file_store::save(&values).map_err(|error| format!("Could not save {target}: {error}"))
+}
+
+#[cfg(not(windows))]
+pub fn delete(target: &str) -> Result<(), String> {
+    if sandboxed() {
+        return Err(SANDBOX_ERROR.into());
+    }
+    let mut values = file_store::load()?;
+    if values.remove(target).is_some() {
+        file_store::save(&values).map_err(|error| format!("Could not remove {target}: {error}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

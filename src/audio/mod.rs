@@ -8,6 +8,10 @@ mod convert;
 pub(crate) mod decoder;
 pub(crate) mod dsd;
 pub mod dsp;
+#[cfg(windows)]
+mod exclusive;
+#[cfg(not(windows))]
+#[path = "exclusive_stub.rs"]
 mod exclusive;
 pub mod ffmpeg;
 mod gapless;
@@ -845,9 +849,11 @@ fn pump<B: Backend>(
     while !state.closed.load(Acquire) {
         let driver_error = state.driver_error.load(Acquire);
         if driver_error != 0 {
-            return Err(exclusive::driver_message(windows::core::HRESULT(
-                driver_error,
-            )));
+            #[cfg(windows)]
+            let message = exclusive::driver_message(windows::core::HRESULT(driver_error));
+            #[cfg(not(windows))]
+            let message = format!("The audio driver reported error {driver_error}");
+            return Err(message);
         }
         if state.output_lost.load(Relaxed) {
             return Err("Windows interrupted the audio output".into());

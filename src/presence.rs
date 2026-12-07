@@ -1,12 +1,22 @@
 use serde_json::{Value, json};
+#[cfg(windows)]
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Write},
     os::windows::io::AsRawHandle,
+};
+use std::{
+    io::{Read, Write},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[cfg(windows)]
 use windows::Win32::{Foundation::HANDLE, System::Pipes::PeekNamedPipe};
+
+/// Discord's local IPC: a named pipe on Windows, a Unix socket elsewhere.
+#[cfg(windows)]
+type Pipe = File;
+#[cfg(not(windows))]
+type Pipe = std::os::unix::net::UnixStream;
 
 const PROJECT_URL: &str = "https://github.com/AikasAcc/rust-player";
 
@@ -147,25 +157,48 @@ impl From<std::io::Error> for RpcError {
 }
 
 struct Rpc {
-    pipe: File,
+    pipe: Pipe,
     nonce: u64,
 }
 
 impl Rpc {
     fn connect(id: &str) -> Result<Self, RpcError> {
-        let pipe = (0..10)
-            .find_map(|index| {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(format!(r"\\.\pipe\discord-ipc-{index}"))
-                    .ok()
-            })
+        let pipe = Self::open_pipe()
             .ok_or_else(|| RpcError::Transport("Open the Discord desktop app.".into()))?;
         Self::handshake(pipe, id)
     }
 
-    fn handshake(pipe: File, id: &str) -> Result<Self, RpcError> {
+    #[cfg(windows)]
+    fn open_pipe() -> Option<Pipe> {
+        (0..10).find_map(|index| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\discord-ipc-{index}"))
+                .ok()
+        })
+    }
+
+    /// Discord listens in the runtime folder; Flatpak and Snap builds use a
+    /// subfolder of it.
+    #[cfg(not(windows))]
+    fn open_pipe() -> Option<Pipe> {
+        let bases: Vec<std::path::PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(Into::into)
+            .chain([std::path::PathBuf::from("/tmp")])
+            .collect();
+        bases
+            .iter()
+            .flat_map(|base| {
+                ["", "app/com.discordapp.Discord", "snap.discord"].map(|sub| base.join(sub))
+            })
+            .flat_map(|dir| (0..10).map(move |index| dir.join(format!("discord-ipc-{index}"))))
+            .find_map(|path| Pipe::connect(path).ok())
+    }
+
+    fn handshake(pipe: Pipe, id: &str) -> Result<Self, RpcError> {
         let mut rpc = Self { pipe, nonce: 0 };
         rpc.send(
             0,
@@ -229,6 +262,30 @@ impl Rpc {
         }
     }
 
+    #[cfg(not(windows))]
+    fn read_until(&mut self, bytes: &mut [u8], deadline: Instant) -> Result<(), RpcError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let late = || RpcError::Transport("Discord did not reply in time.".into());
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(late)?;
+        self.pipe.set_read_timeout(Some(left))?;
+        self.pipe.read_exact(bytes).map_err(|error| {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) {
+                late()
+            } else {
+                error.into()
+            }
+        })
+    }
+
+    #[cfg(windows)]
     fn read_until(&mut self, bytes: &mut [u8], deadline: Instant) -> Result<(), RpcError> {
         if bytes.is_empty() {
             return Ok(());

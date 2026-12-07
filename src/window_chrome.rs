@@ -2,8 +2,12 @@ use eframe::egui::{
     self, Color32, Context, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
     pos2, vec2,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
+#[cfg(windows)]
+use raw_window_handle::RawWindowHandle;
+#[cfg(windows)]
 use std::cell::{Cell, RefCell};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ScreenToClient,
@@ -17,18 +21,22 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
 const SUBCLASS: usize = 2;
 
+#[cfg(windows)]
 struct HitRegions {
     captions: RefCell<Vec<Rect>>,
     alive: Cell<bool>,
 }
 
+#[cfg(windows)]
 pub(super) struct NativeChrome {
     hwnd: HWND,
     regions: Box<HitRegions>,
 }
 
+#[cfg(windows)]
 impl NativeChrome {
     pub fn new(window: &impl HasWindowHandle) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
@@ -68,6 +76,7 @@ impl NativeChrome {
     }
 }
 
+#[cfg(windows)]
 impl Drop for NativeChrome {
     fn drop(&mut self) {
         if self.regions.alive.get() {
@@ -78,6 +87,7 @@ impl Drop for NativeChrome {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn hit_test(
     hwnd: HWND,
     message: u32,
@@ -147,6 +157,24 @@ unsafe extern "system" fn hit_test(
         LRESULT(HTCAPTION as isize)
     } else {
         original
+    }
+}
+
+/// Other systems keep their own window frame (see `main`), so there is no
+/// native hit testing to set up.
+#[cfg(not(windows))]
+pub(super) struct NativeChrome {
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(windows))]
+impl NativeChrome {
+    pub fn new(_window: &impl HasWindowHandle) -> Option<Self> {
+        None
+    }
+
+    pub fn set_captions(&self, _rects: impl IntoIterator<Item = Rect>, _pixels_per_point: f32) {
+        match self.never {}
     }
 }
 

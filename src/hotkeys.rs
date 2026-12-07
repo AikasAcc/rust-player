@@ -1,4 +1,5 @@
-//! System-wide hotkeys via `RegisterHotKey`. A background thread owns the
+//! System-wide hotkeys via `RegisterHotKey` on Windows and `XGrabKey` on
+//! Linux (see `x11`). A background thread owns the
 //! registrations and its message loop; the UI sends it the wanted bindings
 //! and receives the triggered actions plus a per-binding status, so keys
 //! already taken by another app show up as conflicts in Settings.
@@ -6,14 +7,16 @@
 use crate::Player;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+#[cfg(windows)]
 use std::{
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver},
     },
     thread::JoinHandle,
-    time::Duration,
 };
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, LPARAM, WPARAM},
     System::Threading::GetCurrentThreadId,
@@ -157,17 +160,21 @@ pub enum Status {
     Failed(String),
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 struct Shared {
     wanted: Vec<(Action, Hotkey)>,
     statuses: Vec<Status>,
 }
 
+#[cfg(windows)]
 const APPLY: u32 = WM_APP + 1;
 /// Retries bindings another program held, which may have been released.
+#[cfg(windows)]
 const RETRY: u32 = WM_APP + 2;
 pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 
+#[cfg(windows)]
 pub struct GlobalHotkeys {
     thread_id: u32,
     shared: Arc<Mutex<Shared>>,
@@ -175,6 +182,7 @@ pub struct GlobalHotkeys {
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl GlobalHotkeys {
     pub fn start(ctx: &egui::Context) -> Result<Self, String> {
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -296,6 +304,7 @@ impl GlobalHotkeys {
     }
 }
 
+#[cfg(windows)]
 impl Drop for GlobalHotkeys {
     fn drop(&mut self) {
         // SAFETY: Ends the hotkey thread's message loop.
@@ -308,6 +317,7 @@ impl Drop for GlobalHotkeys {
     }
 }
 
+#[cfg(windows)]
 fn register(id: usize, hotkey: &Hotkey) -> Status {
     let Some(key) = hotkey.egui_key().and_then(virtual_key) else {
         return Status::Failed("Unsupported key".into());
@@ -330,6 +340,7 @@ fn register(id: usize, hotkey: &Hotkey) -> Status {
     }
 }
 
+#[cfg(windows)]
 fn unregister(count: usize) {
     for id in 1..=count {
         // SAFETY: Ids were registered on this thread; unknown ids just fail.
@@ -338,6 +349,11 @@ fn unregister(count: usize) {
         }
     }
 }
+
+#[cfg(not(windows))]
+mod x11;
+#[cfg(not(windows))]
+pub use x11::GlobalHotkeys;
 
 /// Keys that are fine as a global hotkey without Ctrl/Alt/Shift.
 fn standalone(key: egui::Key) -> bool {
@@ -576,7 +592,7 @@ impl Player {
             }
             Some(Status::Taken) => {
                 ui.colored_label(warn, "Used by another program").on_hover_text(
-                    "Windows refused the keys. Rust Player keeps retrying in case the other program releases them, or choose another combination.",
+                    "The system refused the keys. Rust Player keeps retrying in case the other program releases them, or choose another combination.",
                 );
             }
             Some(Status::Failed(error)) => {

@@ -8,8 +8,10 @@ use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfoBuffer, AudioPortRescanFlags, HostAudioPorts, HostAudioPortsImpl,
     PluginAudioPorts,
 };
+#[cfg(windows)]
+use clack_extensions::gui::Window as ClapWindow;
 use clack_extensions::gui::{
-    GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window as ClapWindow,
+    GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui,
 };
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
@@ -20,17 +22,23 @@ use clack_extensions::params::{
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_host::prelude::*;
 use std::cell::Cell;
-use std::ffi::{CString, OsString, c_void};
+#[cfg(windows)]
+use std::ffi::c_void;
+use std::ffi::{CString, OsString};
 use std::io::{self, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG,
@@ -39,6 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DPICHANGED, WM_SIZE, WNDCLASSW,
     WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, w};
 
 /// Runs the host process when the player was started as one, and returns
@@ -226,6 +235,7 @@ fn host() -> i32 {
     // then turns the plugin off.
     std::panic::set_hook(Box::new(|_| std::process::exit(101)));
     // SAFETY: plain Win32 call without pointers.
+    #[cfg(windows)]
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let (sender, requests) = mpsc::channel();
     if std::thread::Builder::new()
@@ -449,9 +459,17 @@ thread_local! {
     static SIZED: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
 }
 
+/// Plugin editors are embedded in Win32 windows. Other systems run plugins
+/// without an editor.
+#[cfg(windows)]
+type EditorWindow = HWND;
+#[cfg(not(windows))]
+type EditorWindow = ();
+
 struct Editor {
     gui: PluginGui,
-    window: Option<HWND>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    window: Option<EditorWindow>,
     resizable: bool,
 }
 
@@ -464,9 +482,12 @@ fn main_loop(requests: &Receiver<Request>) {
     let mut state_check = Instant::now();
     loop {
         // SAFETY: waits for window messages or the timeout.
+        #[cfg(windows)]
         unsafe {
             MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
         }
+        #[cfg(not(windows))]
+        std::thread::sleep(Duration::from_millis(10));
         pump_messages();
         loop {
             let request = match requests.try_recv() {
@@ -498,6 +519,9 @@ fn main_loop(requests: &Receiver<Request>) {
                 }
                 Request::Edit => match (&mut instance, &editor) {
                     (_, Some(open)) => {
+                        #[cfg(not(windows))]
+                        let _ = open;
+                        #[cfg(windows)]
                         if let Some(window) = open.window {
                             // SAFETY: the window belongs to this thread.
                             let _ = unsafe { SetForegroundWindow(window) };
@@ -542,9 +566,12 @@ fn main_loop(requests: &Receiver<Request>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .take()
             });
+            #[cfg(windows)]
             if let (Some(size), Some(window)) = (requested, open.window) {
                 resize_client(window, size);
             }
+            #[cfg(not(windows))]
+            let _ = requested;
             if let Some((width, height)) = SIZED.take()
                 && open.resizable
             {
@@ -680,6 +707,10 @@ fn send_state(plugin: &mut PluginInstance<Clap>) {
     }
 }
 
+#[cfg(not(windows))]
+fn pump_messages() {}
+
+#[cfg(windows)]
 fn pump_messages() {
     let mut message = MSG::default();
     // SAFETY: the usual message loop for this thread's windows.
@@ -691,6 +722,7 @@ fn pump_messages() {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -733,6 +765,12 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+#[cfg(not(windows))]
+fn open_editor(_plugin: &mut PluginInstance<Clap>, _title: &str) -> Result<Editor, String> {
+    Err("Plugin editors are only available on Windows.".into())
+}
+
+#[cfg(windows)]
 fn open_editor(plugin: &mut PluginInstance<Clap>, title: &str) -> Result<Editor, String> {
     let handle = plugin.plugin_handle();
     let gui = handle
@@ -804,6 +842,7 @@ fn close_editor(plugin: &mut PluginInstance<Clap>, editor: Editor) {
     let handle = plugin.plugin_handle();
     let _ = editor.gui.hide(&handle);
     editor.gui.destroy(&handle);
+    #[cfg(windows)]
     if let Some(window) = editor.window {
         // SAFETY: the window belongs to this thread.
         let _ = unsafe { DestroyWindow(window) };
@@ -811,6 +850,7 @@ fn close_editor(plugin: &mut PluginInstance<Clap>, editor: Editor) {
     SIZED.set(None);
 }
 
+#[cfg(windows)]
 fn create_window(title: &str, resizable: bool) -> Option<HWND> {
     let class = w!("RustPlayerClapEditor");
     // SAFETY: registers a window class for this process and creates a
@@ -850,6 +890,7 @@ fn create_window(title: &str, resizable: bool) -> Option<HWND> {
 }
 
 /// Sizes the window so its inside matches the plugin's editor.
+#[cfg(windows)]
 fn resize_client(window: HWND, size: GuiSize) {
     // SAFETY: reads the window's own styles and resizes it.
     unsafe {

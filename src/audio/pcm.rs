@@ -1,3 +1,5 @@
+// Exclusive output (Windows only) uses most of these conversions.
+#![cfg_attr(not(windows), allow(dead_code))]
 use super::decoder::SampleKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,4 +102,26 @@ pub fn random(state: &mut u32) -> f64 {
     *state ^= *state >> 17;
     *state ^= *state << 5;
     f64::from(*state) / 4_294_967_296.0
+}
+
+/// Writes PCM words with the requested encoding, as the Exclusive backend
+/// sends them. Used by the PCM capture check in `audio::setup`.
+pub(crate) fn write_exact(
+    encoding: Encoding,
+    kind: SampleKind,
+    pcm: &[u32],
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    assert!(matches!(
+        (encoding, kind),
+        (Encoding::Integer { .. }, SampleKind::Integer(_))
+            | (Encoding::Float32, SampleKind::Float32)
+    ));
+    let mut sample = [0u8; 4];
+    for &value in pcm {
+        let bytes = &mut sample[..encoding.width()];
+        encoding.write(bytes, encoding.word(value));
+        output.write_all(bytes)?;
+    }
+    Ok(())
 }

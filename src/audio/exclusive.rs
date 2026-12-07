@@ -1,7 +1,6 @@
 mod device;
 mod render;
 pub(super) use device::exclusive_formats;
-pub(super) use render::write_exact;
 
 use rtrb::Consumer;
 use std::{
