@@ -134,9 +134,9 @@ impl Player {
                 if let Some(monitor) = &self.audio_devices {
                     let label = monitor.devices.output.iter()
                         .find(|device| Some(&device.id) == self.setup.selected.as_ref())
-                        .map_or("Windows default", |device| device.label.as_str());
+                        .map_or(crate::audio::DEFAULT_DEVICE, |device| device.label.as_str());
                     egui::ComboBox::from_label("Output device").selected_text(label).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.setup.selected, None, "Windows default");
+                        ui.selectable_value(&mut self.setup.selected, None, crate::audio::DEFAULT_DEVICE);
                         for device in &monitor.devices.output {
                             ui.selectable_value(&mut self.setup.selected, Some(device.id.clone()), &device.label);
                         }

@@ -53,8 +53,11 @@ jobs:
           cp assets/icon.png "dist/$name/rust-player.png"
           cp assets/rust-player.desktop "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          # The in-app updater downloads the bare binary under this name.
-          cp target/release/rust-player "dist/Rust-Player-v${version}-linux-x86_64"
+          # The in-app updater downloads the bare binary under this name. It
+          # gets its own folder: the tar.gz folder above has the same name.
+          mkdir -p dist/updater
+          cp target/release/rust-player "dist/updater/Rust-Player-v${version}-linux-x86_64"
+          (cd dist/updater && sha256sum "Rust-Player-v${version}-linux-x86_64" > "Rust-Player-v${version}-linux-x86_64.sha256")
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -63,7 +66,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.sha256
-            dist/Rust-Player-v*-linux-x86_64
+            dist/updater/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

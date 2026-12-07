@@ -13,6 +13,18 @@ mod exclusive;
 #[cfg(not(windows))]
 #[path = "exclusive_stub.rs"]
 mod exclusive;
+
+/// How the system's own default output is named in device lists.
+#[cfg(windows)]
+pub const DEFAULT_DEVICE: &str = "Windows default";
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE: &str = "System default";
+#[cfg(windows)]
+pub const DEFAULT_DEVICE_NOTE: &str =
+    "Using the Windows default while the saved device is unavailable.";
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE_NOTE: &str =
+    "Using the system default while the saved device is unavailable.";
 pub mod ffmpeg;
 mod gapless;
 pub mod loudness;
