@@ -372,6 +372,7 @@ pub fn undo(journal: &Journal) -> Report {
 mod tests {
     use super::*;
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn info(artist: &str, album: &str, number: u32, title: &str) -> Option<TrackInfo> {
         Some(TrackInfo {
             title: title.into(),
@@ -384,6 +385,7 @@ mod tests {
         })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn options(pattern: &str, destination: &str) -> Options {
         Options {
             pattern: pattern.into(),

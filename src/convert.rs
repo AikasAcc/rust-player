@@ -856,6 +856,7 @@ fn tag_from_info(info: &TrackInfo) -> lofty::tag::Tag {
 mod tests {
     use super::*;
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn info(title: &str, number: u32) -> TrackInfo {
         TrackInfo {
             title: title.into(),
