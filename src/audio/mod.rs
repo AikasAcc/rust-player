@@ -6,6 +6,8 @@ pub(crate) mod capture;
 pub mod clap;
 mod convert;
 pub(crate) mod decoder;
+#[cfg(windows)]
+mod device_events;
 pub(crate) mod dsd;
 pub mod dsp;
 #[cfg(windows)]
@@ -1175,7 +1177,16 @@ pub struct DeviceMonitor {
     pub devices: shared::Devices,
     updates: Receiver<shared::Devices>,
     closed: Arc<AtomicBool>,
+    wake: mpsc::Sender<()>,
 }
+
+/// Re-read the list this long after the first of a burst of device events,
+/// so one plug-in that fires several events costs one read.
+const DEVICE_SETTLE: Duration = Duration::from_millis(250);
+/// Without device events the list is polled at this interval.
+const DEVICE_POLL: Duration = Duration::from_millis(1500);
+/// With device events, still re-read now and then to catch renames.
+const DEVICE_SAFETY_NET: Duration = Duration::from_secs(30);
 
 impl DeviceMonitor {
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
@@ -1183,9 +1194,23 @@ impl DeviceMonitor {
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closed);
         let ctx = ctx.clone();
+        let (wake, woken) = mpsc::channel();
+        let events_wake = wake.clone();
         thread::Builder::new()
             .name("audio-devices".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let events = device_events::DeviceEvents::register(events_wake).ok();
+                #[cfg(not(windows))]
+                let events: Option<()> = {
+                    drop(events_wake);
+                    None
+                };
+                let interval = if events.is_some() {
+                    DEVICE_SAFETY_NET
+                } else {
+                    DEVICE_POLL
+                };
                 let mut sent = None;
                 while !stop.load(Acquire) {
                     if let Ok(devices) = shared::devices()
@@ -1195,14 +1220,19 @@ impl DeviceMonitor {
                         sent = Some(devices);
                         ctx.request_repaint();
                     }
-                    thread::sleep(Duration::from_millis(1500));
+                    if woken.recv_timeout(interval).is_ok() && !stop.load(Acquire) {
+                        thread::sleep(DEVICE_SETTLE);
+                    }
+                    while woken.try_recv().is_ok() {}
                 }
+                // `events` unregisters from Windows when the thread ends here.
             })
             .map_err(|error| error.to_string())?;
         Ok(Self {
             devices: shared::Devices::default(),
             updates,
             closed,
+            wake,
         })
     }
 
@@ -1219,6 +1249,7 @@ impl DeviceMonitor {
 impl Drop for DeviceMonitor {
     fn drop(&mut self) {
         self.closed.store(true, Release);
+        let _ = self.wake.send(());
     }
 }
 
