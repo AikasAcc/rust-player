@@ -521,7 +521,10 @@ fn listen(host: &Weak<Host>, output: &mut impl Read, replies: &mpsc::Sender<(u8,
 
 /// Lets the host process bring its editor window to the front.
 fn allow_foreground(process: u32) {
+    #[cfg(not(windows))]
+    let _ = process;
     // SAFETY: plain Win32 call without pointers.
+    #[cfg(windows)]
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process) };
 }
 

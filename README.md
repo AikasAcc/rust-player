@@ -25,6 +25,49 @@ sorting and memory cost with 100,000 and 250,000 tracks.
 
 Building from source requires the Windows SDK resource compiler with the MSVC toolchain, or MinGW-w64 `windres` and `ar` on PATH with the GNU toolchain. WavPack support additionally needs CMake and LLVM/libclang on PATH; `.cargo/config.toml` supplies the CMake policy level required by the bundled WavPack sources. The executable embeds the [Rust Player logo](assets/ATTRIBUTION.md) at 16 sizes. The app sets DPI-appropriate small and large window icons.
 
+## Linux (preview)
+
+Rust Player also builds for Linux x86_64 (X11 and Wayland). The Linux build is
+a preview: it is built and smoke-tested on GitHub Actions and runs on Ubuntu,
+but has seen little testing on other desktops and audio hardware.
+
+To build it, install Rust 1.100.0 and the build packages, then run
+`cargo build --release --locked`. On Debian and Ubuntu:
+
+```sh
+sudo apt install libasound2-dev pkg-config cmake clang
+```
+
+The CI job packs `Rust-Player-v<version>-linux-x86_64.tar.gz` with the binary,
+a `.desktop` file and the icon. Data is stored in `$XDG_DATA_HOME/rust-player`
+(usually `~/.local/share/rust-player`), or next to the binary when
+`portable.txt` is there.
+
+What differs from Windows:
+
+- Media keys and the desktop's player controls use MPRIS over D-Bus.
+- Global hotkeys work on X11. Wayland does not let programs grab keys; bind
+  `playerctl play-pause`, `playerctl next` and `playerctl previous` in your
+  desktop's keyboard settings instead.
+- **Set as default audio player** writes a `.desktop` file to
+  `~/.local/share/applications` and sets the audio types in
+  `~/.config/mimeapps.list`; **Remove association** only removes entries that
+  still point at Rust Player.
+- CD ripping reads `/dev/sr0` to `/dev/sr9`. Your user needs to be in the group
+  that owns the drive (usually `cdrom` or `optical`).
+- In-app updates download the release asset `Rust-Player-v<version>-linux-x86_64`,
+  check its SHA-256 digest and replace the running binary. The folder of the
+  binary must be writable.
+- Last.fm and other tokens are kept in `credentials.json` in the data folder,
+  readable only by your user (mode 0600), instead of the Windows Credential
+  Manager.
+- Discord Rich Presence connects to the Discord socket in `$XDG_RUNTIME_DIR`
+  (also the Flatpak and Snap locations).
+- Not available on Linux, with a note in the app where it applies: WASAPI
+  Exclusive output (pick an ALSA `hw:` device for a direct path instead),
+  taskbar buttons and CLAP plugin editor windows (the plugins themselves run).
+- The window uses the desktop's own title bar.
+
 ## Settings and media keys
 
 Open **Settings** from the toolbar. **General** controls keyboard media keys. **Hotkeys** assigns system-wide keys (for example Ctrl+Alt+P for Play/Pause) that work while another program has focus; keys another program already uses are reported there. Below them, **Keys inside the window** lists the shortcuts that work while Rust Player has focus (Space, N, P, S, M, F, Ctrl+S and the others): add or remove keys per command, see conflicts with another command, a global hotkey or a key the window needs itself, and **Restore default keys**. **Audio** selects the output device and shows the audio path. **Playback** controls startup restore and lets **Previous** restart the current track once playback passes three seconds. **Appearance** opens the theme and font editor. **Integrations** provides access to lyrics, Discord, Last.fm, and plugins.

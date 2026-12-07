@@ -172,12 +172,12 @@ impl Player {
             let label = active_label.unwrap_or(if selected.is_some() {
                 "Saved device unavailable"
             } else {
-                "Windows default"
+                crate::audio::DEFAULT_DEVICE
             });
             egui::ComboBox::from_label("Output device")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut selected, None, "Windows default");
+                    ui.selectable_value(&mut selected, None, crate::audio::DEFAULT_DEVICE);
                     for device in &options.output {
                         ui.selectable_value(&mut selected, Some(device.id.clone()), &device.label)
                             .on_hover_text(&device.id);
@@ -482,7 +482,7 @@ impl Player {
                 .as_ref()
                 .is_some_and(|id| id != &output.id)
         {
-            ui.weak("Using the Windows default while the saved device is unavailable.");
+            ui.weak(crate::audio::DEFAULT_DEVICE_NOTE);
         }
     }
 }

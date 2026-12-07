@@ -181,10 +181,8 @@ impl Backend for FileBackend {
                     let count = consumer.slots() / channels * channels;
                     if let Ok(chunk) = consumer.read_chunk(count) {
                         let (head, tail) = chunk.as_slices();
-                        if exclusive::write_exact(self.encoding, direct, head, &mut file)
-                            .and_then(|()| {
-                                exclusive::write_exact(self.encoding, direct, tail, &mut file)
-                            })
+                        if pcm::write_exact(self.encoding, direct, head, &mut file)
+                            .and_then(|()| pcm::write_exact(self.encoding, direct, tail, &mut file))
                             .is_err()
                         {
                             state.closed.store(true, Release);

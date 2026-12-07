@@ -67,10 +67,17 @@ impl Player {
                             .changed();
                         self.media_key_status(ui);
                         ui.separator();
-                        ui.heading("Open from Windows");
-                        ui.weak(
-                            "Register the audio types Rust Player can play, then double-click a file in Explorer.",
-                        );
+                        if cfg!(windows) {
+                            ui.heading("Open from Windows");
+                            ui.weak(
+                                "Register the audio types Rust Player can play, then double-click a file in Explorer.",
+                            );
+                        } else {
+                            ui.heading("Open from the file manager");
+                            ui.weak(
+                                "Adds Rust Player to your applications menu and makes it the default for the audio types it can play.",
+                            );
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Set as default audio player").clicked() {
                                 self.file_assoc_status = match crate::file_assoc::register() {

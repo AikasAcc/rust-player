@@ -513,6 +513,29 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
             .as_ref()
             .is_some_and(|dialog| dialog.test_release_loaded())
     });
+    // The button appears once the release's tracks are matched to the files,
+    // which may take a few more frames on a busy machine.
+    let start = Instant::now();
+    while test
+        .harness
+        .query_by_label("Write tags to 2 files")
+        .is_none()
+    {
+        if start.elapsed() > Duration::from_secs(20) {
+            use egui_kittest::kittest::NodeT;
+            let buttons: Vec<String> = test
+                .harness
+                .query_all_by_role(egui::accesskit::Role::Button)
+                .filter_map(|node| node.accesskit_node().label())
+                .collect();
+            let status = test.player().status.clone();
+            panic!(
+                "timed out waiting for the write button; buttons: {buttons:?}; status: {status:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        test.harness.step();
+    }
     test.click("Write tags to 2 files");
     test.wait_for("the tags to be written", |player| {
         player.musicbrainz.is_none() && player.tag_job.is_none()
@@ -739,9 +762,11 @@ fn query_language_filters_and_sorts_search_and_smart_playlists() {
     test.wait_for("the empty played-lately list", |player| {
         player.smart_refresh.job.is_none() && player.library.playlists[smart].tracks.is_empty()
     });
-    test.player()
-        .listening
-        .record(files[2].clone(), "Waterloo", "ABBA");
+    std::sync::Arc::make_mut(&mut test.player().listening).record(
+        files[2].clone(),
+        "Waterloo",
+        "ABBA",
+    );
     test.player().smart_refresh.again = true;
     test.wait_for("the played track", |player| {
         player.library.playlists[smart].tracks == [files[2].clone()]

@@ -80,8 +80,10 @@ impl Player {
                 .inner;
             let action_box = actions
                 .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    window_chrome::buttons(ui);
-                    ui.separator();
+                    if cfg!(windows) {
+                        window_chrome::buttons(ui);
+                        ui.separator();
+                    }
                     self.header_actions(ui);
                     ui.min_rect()
                 })
@@ -104,7 +106,7 @@ impl Player {
             );
             if let Some(chrome) = &self.window_chrome {
                 chrome.set_captions(zones, ctx.pixels_per_point());
-            } else {
+            } else if cfg!(windows) {
                 for (i, rect) in zones.into_iter().enumerate() {
                     ui.push_id(i, |ui| window_chrome::title_drag(ui, rect));
                 }

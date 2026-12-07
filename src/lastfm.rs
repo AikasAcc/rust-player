@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use symphonia::core::{checksum::Md5, io::Monitor};
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::ERROR_NOT_FOUND,
@@ -31,6 +32,7 @@ use windows::{
 
 const API: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTHORIZE: &str = "https://www.last.fm/api/auth/";
+#[cfg(windows)]
 const CREDENTIAL: PCWSTR = w!("Rust Player/Last.fm");
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -777,6 +779,7 @@ fn worker(
     }
 }
 
+#[cfg(windows)]
 fn read_account() -> Result<Option<Account>, String> {
     if crate::credentials::sandboxed() {
         return Ok(None);
@@ -808,6 +811,7 @@ fn read_account() -> Result<Option<Account>, String> {
     result
 }
 
+#[cfg(windows)]
 fn write_account(account: &Account) -> Result<(), String> {
     if crate::credentials::sandboxed() {
         return Err("Credential Manager is off in this test run.".into());
@@ -828,6 +832,7 @@ fn write_account(account: &Account) -> Result<(), String> {
         .map_err(|_| "Could not save the Last.fm connection in Windows Credential Manager.".into())
 }
 
+#[cfg(windows)]
 fn delete_account() -> Result<(), String> {
     if crate::credentials::sandboxed() {
         return Err("Credential Manager is off in this test run.".into());
@@ -840,6 +845,32 @@ fn delete_account() -> Result<(), String> {
             Err("Could not remove the Last.fm connection from Windows Credential Manager.".into())
         }
     }
+}
+
+/// Outside Windows the connection is kept with the other credentials.
+#[cfg(not(windows))]
+const ACCOUNT_TARGET: &str = "Rust Player/Last.fm";
+
+#[cfg(not(windows))]
+fn read_account() -> Result<Option<Account>, String> {
+    let Some(text) = crate::credentials::read(ACCOUNT_TARGET)? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|_| "The stored Last.fm connection is invalid.".into())
+}
+
+#[cfg(not(windows))]
+fn write_account(account: &Account) -> Result<(), String> {
+    let text =
+        serde_json::to_string(account).map_err(|_| "Could not encode the Last.fm connection.")?;
+    crate::credentials::write(ACCOUNT_TARGET, &text)
+}
+
+#[cfg(not(windows))]
+fn delete_account() -> Result<(), String> {
+    crate::credentials::delete(ACCOUNT_TARGET)
 }
 
 #[cfg(test)]

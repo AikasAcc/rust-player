@@ -1,5 +1,5 @@
 //! Audio CDs: drives, the table of contents and raw sector reads through
-//! Windows IOCTLs, the MusicBrainz disc ID and AccurateRip checksums.
+//! Windows IOCTLs or the Linux CD-ROM ioctls, the MusicBrainz disc ID and AccurateRip checksums.
 
 use std::{
     io::Write,
@@ -131,6 +131,7 @@ impl Toc {
 }
 
 /// Reads a `CDROM_TOC` as `IOCTL_CDROM_READ_TOC` returns it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn parse_toc(bytes: &[u8]) -> Result<Toc, String> {
     if bytes.len() < 4 {
         return Err("The drive returned no table of contents".into());
@@ -621,6 +622,166 @@ mod drive {
 
 #[cfg(all(windows, not(test)))]
 pub use drive::{Drive, drives};
+#[cfg(all(not(windows), not(test)))]
+pub use linux_drive::{Drive, drives};
+
+/// How a drive is named in the dialog: `D:` on Windows; on Linux the drive
+/// "letter" is the number of `/dev/srN`.
+pub fn drive_name(letter: char) -> String {
+    if cfg!(windows) {
+        format!("{letter}:")
+    } else {
+        format!("/dev/sr{letter}")
+    }
+}
+
+/// Optical drives through the Linux CD-ROM ioctls (`linux/cdrom.h`).
+#[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
+mod linux_drive {
+    use super::{SECTOR_BYTES, Sectors, Toc, parse_toc};
+    use std::{
+        fs::{File, OpenOptions},
+        os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    };
+
+    const CDROMREADTOCHDR: libc::c_ulong = 0x5305;
+    const CDROMREADTOCENTRY: libc::c_ulong = 0x5306;
+    const CDROMREADAUDIO: libc::c_ulong = 0x530E;
+    const CDROM_LBA: u8 = 0x01;
+    const CDROM_MSF: u8 = 0x02;
+    const CDROM_LEADOUT: u8 = 0xAA;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct TocHeader {
+        first: u8,
+        last: u8,
+    }
+
+    /// `struct cdrom_tocentry`; the address union (4-byte aligned) is read
+    /// as MSF bytes.
+    #[repr(C, align(4))]
+    #[derive(Default)]
+    struct TocEntry {
+        track: u8,
+        /// `cdte_adr:4` in the low and `cdte_ctrl:4` in the high nibble.
+        adr_ctrl: u8,
+        format: u8,
+        _pad: u8,
+        addr: [u8; 4],
+        datamode: u8,
+    }
+
+    /// `struct cdrom_read_audio`.
+    #[repr(C)]
+    struct ReadAudio {
+        lba: i32,
+        addr_format: u8,
+        frames: i32,
+        buffer: *mut u8,
+    }
+
+    fn path(letter: char) -> String {
+        format!("/dev/sr{letter}")
+    }
+
+    /// `/dev/sr0` to `/dev/sr9`, named by their digit.
+    pub fn drives() -> Vec<char> {
+        ('0'..='9')
+            .filter(|digit| std::path::Path::new(&path(*digit)).exists())
+            .collect()
+    }
+
+    pub struct Drive(File);
+
+    impl Drive {
+        pub fn open(letter: char) -> Result<Self, String> {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path(letter))
+                .map(Self)
+                .map_err(|error| {
+                    let hint = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                        " Add your user to the group that owns the drive (often cdrom or optical) and sign in again."
+                    } else {
+                        ""
+                    };
+                    format!("Cannot open {}: {error}.{hint}", path(letter))
+                })
+        }
+
+        fn ioctl<T>(&self, request: libc::c_ulong, value: &mut T) -> std::io::Result<()> {
+            // SAFETY: `value` is the repr(C) struct the request expects, and
+            // it outlives the call.
+            let result =
+                unsafe { libc::ioctl(self.0.as_raw_fd(), request as _, std::ptr::from_mut(value)) };
+            if result < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+
+        /// Builds a Windows `CDROM_TOC` from the Linux entries, so both
+        /// systems share `parse_toc`.
+        pub fn toc(&self) -> Result<Toc, String> {
+            let mut header = TocHeader::default();
+            self.ioctl(CDROMREADTOCHDR, &mut header)
+                .map_err(|_| "No audio CD in the drive".to_owned())?;
+            if header.first == 0 || header.last < header.first || header.last > 99 {
+                return Err("The disc has no readable tracks".into());
+            }
+            let mut bytes = vec![0, 0, header.first, header.last];
+            for track in (header.first..=header.last).chain([CDROM_LEADOUT]) {
+                let mut entry = TocEntry {
+                    track,
+                    format: CDROM_MSF,
+                    ..TocEntry::default()
+                };
+                self.ioctl(CDROMREADTOCENTRY, &mut entry)
+                    .map_err(|error| format!("Cannot read the table of contents: {error}"))?;
+                let [minute, second, frame, _] = entry.addr;
+                bytes.extend([0, entry.adr_ctrl >> 4, track, 0, 0, minute, second, frame]);
+            }
+            parse_toc(&bytes)
+        }
+    }
+
+    impl Sectors for Drive {
+        fn read(&mut self, lba: u32, count: u32, out: &mut [u8]) -> Result<(), String> {
+            let wanted = count as usize * SECTOR_BYTES;
+            let buffer = out
+                .get_mut(..wanted)
+                .ok_or_else(|| "read buffer too small".to_owned())?;
+            let mut request = ReadAudio {
+                lba: i32::try_from(lba).map_err(|_| "sector out of range".to_owned())?,
+                addr_format: CDROM_LBA,
+                frames: i32::try_from(count).map_err(|_| "too many sectors".to_owned())?,
+                buffer: buffer.as_mut_ptr(),
+            };
+            self.ioctl(CDROMREADAUDIO, &mut request)
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn structs_match_the_kernel_layout() {
+            assert_eq!(std::mem::size_of::<TocHeader>(), 2);
+            assert_eq!(std::mem::size_of::<TocEntry>(), 12);
+            assert_eq!(std::mem::offset_of!(TocEntry, addr), 4);
+            assert_eq!(std::mem::offset_of!(TocEntry, datamode), 8);
+            assert_eq!(std::mem::size_of::<ReadAudio>(), 24);
+            assert_eq!(std::mem::offset_of!(ReadAudio, frames), 8);
+            assert_eq!(std::mem::offset_of!(ReadAudio, buffer), 16);
+        }
+    }
+}
 #[cfg(test)]
 pub use test_drive::{Drive, drives};
 

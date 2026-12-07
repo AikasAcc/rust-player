@@ -23,16 +23,22 @@ pub enum Answer {
 
 /// Serves `answer` on a free local port until the test process ends and
 /// returns `http://127.0.0.1:port`.
-pub fn serve(answer: impl Fn(&Request, &str) -> Answer + Send + 'static) -> String {
+pub fn serve(answer: impl Fn(&Request, &str) -> Answer + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("local port");
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let own = base.clone();
+    let own = std::sync::Arc::new(base.clone());
+    let answer = std::sync::Arc::new(answer);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
-            if let Some(request) = read(&stream) {
-                respond(stream, &request, answer(&request, &own));
-            }
+            // One thread per connection: a player still holding the previous
+            // stream must not block the next request.
+            let (answer, own) = (answer.clone(), own.clone());
+            std::thread::spawn(move || {
+                if let Some(request) = read(&stream) {
+                    respond(stream, &request, answer(&request, &own));
+                }
+            });
         }
     });
     base

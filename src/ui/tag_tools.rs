@@ -600,7 +600,7 @@ impl Player {
             return;
         }
         for path in &paths {
-            self.listening.set_rating(path, stars);
+            std::sync::Arc::make_mut(&mut self.listening).set_rating(path, stars);
         }
         self.save_listening();
         if self.smart_queries().any(|query| query.uses_stats()) {

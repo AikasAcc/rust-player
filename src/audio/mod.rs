@@ -10,7 +10,23 @@ pub(crate) mod decoder;
 mod device_events;
 pub(crate) mod dsd;
 pub mod dsp;
+#[cfg(windows)]
 mod exclusive;
+#[cfg(not(windows))]
+#[path = "exclusive_stub.rs"]
+mod exclusive;
+
+/// How the system's own default output is named in device lists.
+#[cfg(windows)]
+pub const DEFAULT_DEVICE: &str = "Windows default";
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE: &str = "System default";
+#[cfg(windows)]
+pub const DEFAULT_DEVICE_NOTE: &str =
+    "Using the Windows default while the saved device is unavailable.";
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE_NOTE: &str =
+    "Using the system default while the saved device is unavailable.";
 pub mod ffmpeg;
 mod gapless;
 pub mod loudness;
@@ -847,9 +863,11 @@ fn pump<B: Backend>(
     while !state.closed.load(Acquire) {
         let driver_error = state.driver_error.load(Acquire);
         if driver_error != 0 {
-            return Err(exclusive::driver_message(windows::core::HRESULT(
-                driver_error,
-            )));
+            #[cfg(windows)]
+            let message = exclusive::driver_message(windows::core::HRESULT(driver_error));
+            #[cfg(not(windows))]
+            let message = format!("The audio driver reported error {driver_error}");
+            return Err(message);
         }
         if state.output_lost.load(Relaxed) {
             return Err("Windows interrupted the audio output".into());

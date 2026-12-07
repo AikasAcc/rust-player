@@ -1,4 +1,4 @@
-use crate::{artwork, digest};
+use crate::artwork;
 use eframe::egui;
 use serde::Deserialize;
 use std::{
@@ -104,6 +104,29 @@ impl State {
         *self = Self::Downloading(receiver);
     }
 
+    /// Linux allows replacing a running program: the new binary is verified
+    /// again, swapped in with a rename, and started; this process then closes.
+    #[cfg(not(windows))]
+    pub fn install(&mut self) -> Result<(), String> {
+        let result = (|| -> Result<(), String> {
+            let current = std::env::current_exe().map_err(|error| error.to_string())?;
+            let (staged, digest) = staged_download(self)?;
+            let installed = install_binary(&staged, &digest, &current);
+            let _ = std::fs::remove_file(&staged);
+            installed?;
+            Command::new(&current)
+                .spawn()
+                .map_err(|error| format!("Updated, but could not restart: {error}"))?;
+            Ok(())
+        })();
+        *self = match &result {
+            Ok(()) => State::Installing,
+            Err(error) => State::Failed(error.clone()),
+        };
+        result
+    }
+
+    #[cfg(windows)]
     pub fn install(&mut self) -> Result<(), String> {
         let current = std::env::current_exe().map_err(|error| error.to_string())?;
         let updater = current
@@ -160,6 +183,41 @@ fn staged_download(state: &mut State) -> Result<(PathBuf, String), String> {
     }
 }
 
+/// Copies the verified download next to `target` and renames it over the
+/// running binary, so a failure at any step leaves the old one in place.
+#[cfg(not(windows))]
+fn install_binary(
+    staged: &std::path::Path,
+    digest: &str,
+    target: &std::path::Path,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = target.parent().ok_or("Missing install folder")?;
+    let mut copy = tempfile::NamedTempFile::new_in(folder)
+        .map_err(|error| format!("Cannot write to {}: {error}", folder.display()))?;
+    let source = std::fs::File::open(staged).map_err(|error| error.to_string())?;
+    crate::digest::copy_verified(source, &mut copy, digest)?;
+    copy.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| error.to_string())?;
+    copy.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    copy.persist(target)
+        .map_err(|error| format!("Could not replace the program: {}", error.error))?;
+    Ok(())
+}
+
+/// The release asset this build installs.
+fn asset_name(tag: &str) -> String {
+    let version = tag.trim_start_matches('v');
+    if cfg!(windows) {
+        format!("Rust-Player-v{version}-Windows-x64.exe")
+    } else {
+        format!("Rust-Player-v{version}-linux-x86_64")
+    }
+}
+
 fn fetch_release(current: &str) -> Result<Option<Release>, String> {
     let mut response = artwork::https_agent_with_timeout(std::time::Duration::from_secs(300))
         .get(RELEASE_API)
@@ -180,17 +238,14 @@ fn release_from(release: ApiRelease, current: &str) -> Result<Option<Release>, S
     if release.draft || release.prerelease || !newer(&release.tag_name, current) {
         return Ok(None);
     }
-    let expected = format!(
-        "Rust-Player-v{}-Windows-x64.exe",
-        release.tag_name.trim_start_matches('v')
-    );
+    let expected = asset_name(&release.tag_name);
     let asset = release
         .assets
         .into_iter()
         .find(|asset| asset.name == expected)
         .ok_or_else(|| {
             format!(
-                "Release {} has no Windows x64 updater asset.",
+                "Release {} has no update for this system ({expected}).",
                 release.tag_name
             )
         })?;
@@ -238,7 +293,7 @@ fn download_release(release: &Release) -> Result<(tempfile::TempPath, String), S
 /// file is only handed to the updater after the digest matches.
 fn stream_verified<R: Read>(reader: R, expected: &str) -> Result<tempfile::TempPath, String> {
     let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    digest::copy_verified(reader, &mut file, expected)?;
+    crate::digest::copy_verified(reader, &mut file, expected)?;
     Ok(file.into_temp_path())
 }
 
@@ -317,12 +372,47 @@ mod tests {
         }
     }
 
+    fn expected_url() -> String {
+        format!(
+            "https://github.com/AikasAcc/rust-player/releases/download/v0.7.0/{}",
+            asset_name("v0.7.0")
+        )
+    }
+
     fn valid_api() -> ApiRelease {
         api(
             Some("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            "Rust-Player-v0.7.0-Windows-x64.exe",
-            "https://github.com/AikasAcc/rust-player/releases/download/v0.7.0/Rust-Player-v0.7.0-Windows-x64.exe",
+            &asset_name("v0.7.0"),
+            &expected_url(),
         )
+    }
+
+    #[test]
+    fn each_system_installs_its_own_asset() {
+        let name = asset_name("v0.7.0");
+        if cfg!(windows) {
+            assert_eq!(name, "Rust-Player-v0.7.0-Windows-x64.exe");
+        } else {
+            assert_eq!(name, "Rust-Player-v0.7.0-linux-x86_64");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_install_swaps_in_the_verified_binary_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("rust-player");
+        std::fs::write(&target, b"old").unwrap();
+        let staged = dir.path().join("download");
+        std::fs::write(&staged, b"abc").unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(install_binary(&staged, &"00".repeat(32), &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        install_binary(&staged, abc, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[test]
@@ -333,7 +423,7 @@ mod tests {
             release.sha256,
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         );
-        assert!(release.download_url.ends_with("Windows-x64.exe"));
+        assert!(release.download_url.ends_with(&asset_name("v0.7.0")));
     }
 
     #[test]
@@ -349,13 +439,13 @@ mod tests {
 
     #[test]
     fn wrong_asset_name_url_or_digest_is_rejected() {
-        let expected_name = "Rust-Player-v0.7.0-Windows-x64.exe";
-        let expected_url = "https://github.com/AikasAcc/rust-player/releases/download/v0.7.0/Rust-Player-v0.7.0-Windows-x64.exe";
+        let expected_name = &asset_name("v0.7.0");
+        let expected_url = &expected_url();
         let candidate = api(None, "wrong.exe", expected_url);
         assert!(
             release_from(candidate, "0.6.0")
                 .unwrap_err()
-                .contains("updater asset")
+                .contains("has no update for this system")
         );
         let candidate = api(None, expected_name, "https://evil.example/update.exe");
         assert!(

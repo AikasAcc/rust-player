@@ -11,6 +11,16 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## Unreleased
+
+**Added**
+
+- **Linux preview (x86_64, X11 and Wayland):** Rust Player now also builds for Linux. A GitHub Actions job builds and tests it, starts it on a virtual screen and packs a `.tar.gz` with a `.desktop` file. Media keys use MPRIS, global hotkeys work on X11, tokens are kept in a file only your user can read, Discord Rich Presence uses the Linux socket, **Set as default audio player** uses the desktop's `mimeapps.list`, CD ripping reads `/dev/srN`, and in-app updates replace the Linux binary after checking its SHA-256. WASAPI Exclusive, taskbar buttons and CLAP editor windows stay Windows-only; the app says so where they would appear. Not yet tested on real Linux desktops.
+
+**Did not change**
+
+- The Windows build behaves as before.
+
 ## v0.10.0
 
 The stable release of v0.10.0 for Windows 10 and 11 x64. The in-app updater offers it to v0.9.0 and to the three previews. It contains everything from v0.10.0-rc1, rc2 and rc3 below; the program is the same as rc3, only the version number changed.
