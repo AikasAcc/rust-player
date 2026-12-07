@@ -5,6 +5,30 @@ use rubato::{
 use super::decoder::SourceFormat;
 
 const BLOCK: usize = 512;
+/// The largest sinc table step count used for exact rational resampling.
+/// 44.1 kHz to 192 kHz needs 640; odd rate pairs above this fall back to
+/// interpolating between 256 steps.
+const MAX_EXACT_STEPS: u32 = 1024;
+/// Table steps between two input samples when the ratio is not a small
+/// fraction.
+const INTERPOLATED_STEPS: usize = 256;
+
+/// For `from` to `to`, every output sample lands on a multiple of
+/// `1 / steps` input samples, with `steps = to / gcd(from, to)`. A sinc table
+/// with exactly that many steps holds every needed filter value, so the
+/// resampler can pick it directly instead of interpolating between four
+/// table values: exact, and about four times less work per sample.
+fn exact_steps(from: u32, to: u32) -> Option<usize> {
+    if from == 0 || to == 0 {
+        return None;
+    }
+    let (mut a, mut b) = (from, to);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let steps = to / a;
+    (steps <= MAX_EXACT_STEPS).then_some(steps as usize)
+}
 
 pub struct Converter {
     source_channels: usize,
@@ -27,6 +51,18 @@ impl Converter {
         channels: u16,
         quality: super::ResamplerQuality,
     ) -> Result<Self, String> {
+        Self::with_exact(source, rate, channels, quality, true)
+    }
+
+    /// `exact` uses an exact sinc table for rational ratios (see
+    /// `exact_steps`); tests turn it off to compare with interpolation.
+    fn with_exact(
+        source: &SourceFormat,
+        rate: u32,
+        channels: u16,
+        quality: super::ResamplerQuality,
+        exact: bool,
+    ) -> Result<Self, String> {
         let source_channels = usize::from(source.channels);
         let output_channels = usize::from(channels);
         let ratio = f64::from(rate) / f64::from(source.rate);
@@ -36,11 +72,16 @@ impl Converter {
         if rate != source.rate {
             let window = WindowFunction::BlackmanHarris2;
             let sinc_len = quality.sinc_len();
+            let (oversampling_factor, interpolation) =
+                match exact_steps(source.rate, rate).filter(|_| exact) {
+                    Some(steps) => (steps, rubato::SincInterpolationType::Nearest),
+                    None => (INTERPOLATED_STEPS, quality.interpolation()),
+                };
             let params = SincInterpolationParameters {
                 sinc_len,
                 f_cutoff: calculate_cutoff(sinc_len, window),
-                oversampling_factor: 256,
-                interpolation: quality.interpolation(),
+                oversampling_factor,
+                interpolation,
                 window,
             };
             let resampler = SincFixedIn::new(ratio, 1.0, params, BLOCK, output_channels)
@@ -212,6 +253,94 @@ mod tests {
                 .iter()
                 .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
             assert!((0.8..=1.2).contains(&peak), "{quality:?} peak {peak}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn common_rate_pairs_get_an_exact_table() {
+        assert_eq!(exact_steps(48_000, 96_000), Some(2));
+        assert_eq!(exact_steps(44_100, 48_000), Some(160));
+        assert_eq!(exact_steps(48_000, 44_100), Some(147));
+        assert_eq!(exact_steps(44_100, 96_000), Some(320));
+        assert_eq!(exact_steps(44_100, 192_000), Some(640));
+        assert_eq!(exact_steps(8_000, 44_100), Some(441));
+        // A rate that shares almost nothing with the output interpolates.
+        assert_eq!(exact_steps(44_101, 48_000), None);
+        assert_eq!(exact_steps(0, 48_000), None);
+    }
+
+    /// Largest distance between `pcm` and the best-fitting 1 kHz sine at
+    /// `rate`, away from the filter's edges. Fitting the phase makes the
+    /// filter delay irrelevant.
+    fn sine_error(pcm: &[f32], rate: u32) -> f64 {
+        let omega = 1_000.0 * std::f64::consts::TAU / f64::from(rate);
+        let middle = rate as usize / 20..pcm.len() - rate as usize / 20;
+        let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for index in middle.clone() {
+            let (sin, cos) = (index as f64 * omega).sin_cos();
+            let y = f64::from(pcm[index]);
+            (ss, sc, cc, ys, yc) = (
+                ss + sin * sin,
+                sc + sin * cos,
+                cc + cos * cos,
+                ys + y * sin,
+                yc + y * cos,
+            );
+        }
+        let det = ss * cc - sc * sc;
+        let (a, b) = ((ys * cc - yc * sc) / det, (yc * ss - ys * sc) / det);
+        middle
+            .map(|index| {
+                let (sin, cos) = (index as f64 * omega).sin_cos();
+                (f64::from(pcm[index]) - a * sin - b * cos).abs()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The exact table is as accurate as the interpolated one it replaces,
+    /// for up- and downsampling, with the same number of samples.
+    #[test]
+    fn the_exact_table_matches_interpolation() -> Result<(), String> {
+        for (from, to) in [(44_100, 96_000), (48_000, 96_000), (96_000, 44_100)] {
+            let source = SourceFormat {
+                codec: "pcm",
+                rate: from,
+                channels: 1,
+                mask: 4,
+                bits: Some(24),
+                kind: super::super::decoder::SampleKind::Integer(24),
+                gain: None,
+            };
+            let input: Vec<f32> = (0..from as usize / 2)
+                .map(|frame| {
+                    (frame as f64 * 1_000.0 * std::f64::consts::TAU / f64::from(from)).sin() as f32
+                })
+                .collect();
+            let resample = |exact: bool| -> Result<Vec<f32>, String> {
+                let mut converter = Converter::with_exact(
+                    &source,
+                    to,
+                    1,
+                    super::super::ResamplerQuality::High,
+                    exact,
+                )?;
+                let mut pcm = Vec::new();
+                converter.push(&input, &mut pcm)?;
+                converter.finish(&mut pcm)?;
+                Ok(pcm)
+            };
+            let (exact, interpolated) = (resample(true)?, resample(false)?);
+            assert_eq!(exact.len(), interpolated.len(), "{from} -> {to}");
+            // Both differ from an ideal sine only at the float precision
+            // (about -120 dB). They may differ from each other by a constant
+            // shift of under half a table step, which a phase fit absorbs.
+            let (exact_error, interpolated_error) =
+                (sine_error(&exact, to), sine_error(&interpolated, to));
+            assert!(
+                exact_error < 2e-6 && interpolated_error < 2e-6,
+                "{from} -> {to}: error exact {exact_error:e}, interpolated {interpolated_error:e}"
+            );
         }
         Ok(())
     }
