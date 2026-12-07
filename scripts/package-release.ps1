@@ -118,10 +118,12 @@ Invoke-Cargo @('fmt', '--check')
 Invoke-Cargo @('clippy', '--release', '--locked', '--all-targets', '--', '-D', 'warnings')
 Invoke-Cargo @('test', '--release', '--locked')
 $packageBuild = Join-Path $target 'package-build'
-Invoke-Cargo @('build', '--release', '--locked', '--target-dir', 'target/package-build')
+# The dist profile adds whole-program LTO: a smaller and faster EXE for a
+# much longer build, so only packages use it.
+Invoke-Cargo @('build', '--profile', 'dist', '--locked', '--target-dir', 'target/package-build')
 
-$playerExe = Join-Path $packageBuild 'release/rust-player.exe'
-$updaterExe = Join-Path $packageBuild 'release/rust_player_updater.exe'
+$playerExe = Join-Path $packageBuild 'dist/rust-player.exe'
+$updaterExe = Join-Path $packageBuild 'dist/rust_player_updater.exe'
 foreach ($exe in @($playerExe, $updaterExe)) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         throw "Expected build output is missing: $exe"

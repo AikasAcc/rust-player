@@ -739,9 +739,11 @@ fn query_language_filters_and_sorts_search_and_smart_playlists() {
     test.wait_for("the empty played-lately list", |player| {
         player.smart_refresh.job.is_none() && player.library.playlists[smart].tracks.is_empty()
     });
-    test.player()
-        .listening
-        .record(files[2].clone(), "Waterloo", "ABBA");
+    std::sync::Arc::make_mut(&mut test.player().listening).record(
+        files[2].clone(),
+        "Waterloo",
+        "ABBA",
+    );
     test.player().smart_refresh.again = true;
     test.wait_for("the played track", |player| {
         player.library.playlists[smart].tracks == [files[2].clone()]

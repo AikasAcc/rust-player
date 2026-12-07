@@ -13,9 +13,17 @@ use std::{
     thread::JoinHandle,
 };
 
+type Encode = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
+/// The bytes to write, or a job that makes them on this thread.
+enum Payload {
+    Bytes(Vec<u8>),
+    Encode(Encode),
+}
+
 struct Snapshot {
     path: PathBuf,
-    bytes: Vec<u8>,
+    payload: Payload,
 }
 
 /// One completed write, reported in the same order the worker performed it.
@@ -104,19 +112,24 @@ impl SaveWorker {
                     index.insert(pending[0].path.clone(), 0usize);
                     while let Ok(next) = incoming.try_recv() {
                         if let Some(&position) = index.get(&next.path) {
-                            pending[position].bytes = next.bytes;
+                            pending[position].payload = next.payload;
                         } else {
                             index.insert(next.path.clone(), pending.len());
                             pending.push(next);
                         }
                     }
                     for snapshot in pending {
-                        let error = match save_bytes(&snapshot.bytes, &snapshot.path) {
-                            Ok(()) => None,
-                            Err(error) => Some(format!(
+                        let bytes = match snapshot.payload {
+                            Payload::Bytes(bytes) => Ok(bytes),
+                            Payload::Encode(encode) => encode(),
+                        };
+                        let error = match bytes.map(|bytes| save_bytes(&bytes, &snapshot.path)) {
+                            Ok(Ok(())) => None,
+                            Ok(Err(error)) => Some(format!(
                                 "Could not save {}: {error}",
                                 snapshot.path.display()
                             )),
+                            Err(error) => Some(error),
                         };
                         let _ = reports_tx.send(SaveReport {
                             path: snapshot.path,
@@ -136,7 +149,26 @@ impl SaveWorker {
     /// Queue an atomic write. The bytes must already be a complete snapshot.
     pub fn enqueue(&self, path: PathBuf, bytes: Vec<u8>) {
         if let Some(sender) = &self.sender {
-            let _ = sender.send(Snapshot { path, bytes });
+            let _ = sender.send(Snapshot {
+                path,
+                payload: Payload::Bytes(bytes),
+            });
+        }
+    }
+
+    /// Queue an atomic write whose bytes `encode` makes on the worker thread,
+    /// for state too large to serialize during a frame. Only the newest job
+    /// per path runs.
+    pub fn enqueue_with(
+        &self,
+        path: PathBuf,
+        encode: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    ) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Snapshot {
+                path,
+                payload: Payload::Encode(Box::new(encode)),
+            });
         }
     }
 
@@ -200,6 +232,22 @@ mod tests {
         worker.enqueue(path.clone(), b"final".to_vec());
         let _ = worker.finish();
         assert_eq!(contents(&path), "final");
+    }
+
+    #[test]
+    fn an_encode_job_runs_on_the_worker_and_reports_its_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.json");
+        let bad = dir.path().join("bad.json");
+        let mut worker = SaveWorker::new();
+        worker.enqueue_with(good.clone(), || Ok(b"encoded".to_vec()));
+        worker.enqueue_with(bad.clone(), || Err("could not encode".into()));
+        let (reports, panicked) = worker.finish();
+        assert!(!panicked);
+        assert_eq!(contents(&good), "encoded");
+        assert!(!bad.exists());
+        let error = reports.iter().find(|report| report.path == bad).unwrap();
+        assert_eq!(error.error.as_deref(), Some("could not encode"));
     }
 
     #[test]

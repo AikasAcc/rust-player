@@ -975,7 +975,10 @@ struct Player {
     /// Last window title sent to Windows, to send only changes.
     window_title: String,
 
-    listening: listening::Listening,
+    /// Shared with the save worker, which serializes it off the UI thread;
+    /// edits go through `Arc::make_mut`, which copies only while a save of
+    /// the previous state is still running.
+    listening: std::sync::Arc<listening::Listening>,
     listening_ranks: Option<listening::Rankings>,
 
     theme_draft: Option<ThemeDraft>,
@@ -1239,7 +1242,7 @@ impl Player {
             header_sort: None,
             window_title: "Rust Player".into(),
 
-            listening,
+            listening: std::sync::Arc::new(listening),
             listening_ranks: None,
 
             theme_draft: None,
@@ -1912,8 +1915,11 @@ impl Player {
         else {
             return;
         };
-        self.listening
-            .record(path, &playing.media.title, &playing.media.artist);
+        std::sync::Arc::make_mut(&mut self.listening).record(
+            path,
+            &playing.media.title,
+            &playing.media.artist,
+        );
         self.listening_ranks = None;
         self.save_listening();
         if self.smart_queries().any(|query| query.uses_stats()) {
@@ -1932,14 +1938,15 @@ impl Player {
         ) {
             return;
         }
-        match serde_json::to_vec(&self.listening) {
-            Ok(bytes) => {
-                self.save_worker.enqueue(path, bytes);
-                if !notices.is_empty() {
-                    self.status = notices.join(" ");
-                }
-            }
-            Err(error) => self.status = format!("Could not save listening activity: {error}"),
+        // Serializing takes about 0.13 s with 250,000 songs, so the save
+        // worker does it from a shared snapshot instead of the UI thread.
+        let listening = std::sync::Arc::clone(&self.listening);
+        self.save_worker.enqueue_with(path, move || {
+            serde_json::to_vec(&*listening)
+                .map_err(|error| format!("Could not save listening activity: {error}"))
+        });
+        if !notices.is_empty() {
+            self.status = notices.join(" ");
         }
     }
 
@@ -2189,8 +2196,7 @@ impl Player {
                     playlist.tracks.extend(tracks);
                     self.library.rebuild_locations();
                     let new_tracks = &self.library.playlists[list].tracks[first_new..];
-                    if self
-                        .listening
+                    if std::sync::Arc::make_mut(&mut self.listening)
                         .mark_added(new_tracks.iter().map(PathBuf::as_path), listening::now())
                     {
                         self.save_listening();
