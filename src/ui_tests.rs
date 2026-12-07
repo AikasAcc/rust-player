@@ -513,6 +513,21 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
             .as_ref()
             .is_some_and(|dialog| dialog.test_release_loaded())
     });
+    // The button appears once the release's tracks are matched to the files,
+    // which may take a few more frames on a busy machine.
+    let start = Instant::now();
+    while test
+        .harness
+        .query_by_label("Write tags to 2 files")
+        .is_none()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for the write button"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        test.harness.step();
+    }
     test.click("Write tags to 2 files");
     test.wait_for("the tags to be written", |player| {
         player.musicbrainz.is_none() && player.tag_job.is_none()

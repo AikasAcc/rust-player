@@ -868,6 +868,8 @@ mod tests {
         }
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn plans_targets_with_the_new_extension_and_flags_conflicts() {
         let tracks = vec![
@@ -904,6 +906,8 @@ mod tests {
         assert!(jobs[2].skip.is_some());
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn same_name_next_to_the_source() {
         let tracks = vec![(PathBuf::from(r"C:\In\song.flac"), Some(info("x", 1)))];

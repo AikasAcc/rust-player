@@ -257,6 +257,8 @@ mod tests {
     use super::*;
     use notify::event::{CreateKind, DataChange};
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn paths_inside_a_folder_match_case_insensitively() {
         let folder = Path::new(r"C:\Music\Rock");

@@ -401,6 +401,8 @@ mod tests {
         assert_eq!(clean_component("   "), "_");
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn builds_folders_from_the_pattern_and_keeps_the_extension() {
         let script =
@@ -433,6 +435,8 @@ mod tests {
         assert_eq!(absolute, PathBuf::from(r"X:\A\T.FLAC"));
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn reports_collisions_and_existing_files() {
         let tracks = vec![
@@ -460,6 +464,8 @@ mod tests {
         assert!(plan(&options("$if(", ""), &tracks, &exists).is_err());
     }
 
+    // Windows path rules: drive letters, backslashes, case-insensitive names.
+    #[cfg(windows)]
     #[test]
     fn a_case_only_rename_is_allowed() {
         let tracks = vec![(
