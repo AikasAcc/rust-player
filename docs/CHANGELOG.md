@@ -11,6 +11,28 @@ Plain-language notes for Windows 10 and 11 users. This file tells you what chang
 
 Unless a line says “edit tags”, “ReplayGain”, “dynamic range tags” or “rename”, Rust Player never writes to your music files. Your songs stay where they are.
 
+## v0.10.0
+
+The stable release of v0.10.0 for Windows 10 and 11 x64. The in-app updater offers it to v0.9.0 and to the three previews. It contains everything from v0.10.0-rc1, rc2 and rc3 below; the program is the same as rc3, only the version number changed.
+
+**What is new since v0.9.0, in short**
+
+- **Playlists and the library:** your own columns and title formats in the style of foobar2000, sorting by any column, an album list, watched folders, ratings and the date a track was added, foobar2000-style queries for search and smart playlists, and faster search, scans and start with large libraries.
+- **Playback:** Opus, internet radio, crossfade, native DSD as DoP, SACD images, more formats through FFmpeg, music inside ZIP and 7z archives, and a DSP chain with volume leveler, limiter, presets and CLAP plugins.
+- **Tools:** renaming and moving files by their tags (with undo), a converter, CD ripping with MusicBrainz and AccurateRip, tags from MusicBrainz and Discogs, identifying tracks by sound, dynamic range, file checks and ABX.
+- **Network:** a remote control for phones and browsers, media servers in the local network, and Rust Player as a UPnP/DLNA media server and renderer with an OpenHome queue.
+- **Look and use:** a free panel layout, layout presets, a spectrum and a waveform seekbar, global hotkeys, script panels, plugin API v2 and a portable mode.
+
+New features that touch the network, your files or the sound are off until you turn them on.
+
+**Still not checked**
+
+- Digital captures at the DAC input and listening tests, DoP on a DAC with a DSD indicator, real SACD rips and the manual checklist were not performed for this release. The remote control from an Android phone, UPnP with BubbleUPnP as renderer and the OpenHome queue were checked by the user with rc3.
+
+**Still not included**
+
+- VST plugins, native DSD over ASIO without DoP, DSD inside WavPack, DST-compressed SACD images and ASIO in the release ZIP.
+
 ## v0.10.0-rc3
 
 The third preview of v0.10.0. It is marked as a pre-release on GitHub; the in-app updater of stable versions does not offer it. Everything below is new since v0.10.0-rc2 and comes from testing rc2 with a phone and real UPnP apps.
