@@ -1207,7 +1207,7 @@ impl DeviceMonitor {
                     }
                     while woken.try_recv().is_ok() {}
                 }
-                drop(events);
+                // `events` unregisters from Windows when the thread ends here.
             })
             .map_err(|error| error.to_string())?;
         Ok(Self {
