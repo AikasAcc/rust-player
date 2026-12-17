@@ -34,40 +34,50 @@ impl Player {
             let mut update_rect = None;
             brand.horizontal_centered(|ui| {
                 let show_name = !show_update || ui.available_width() >= 224.;
-                let (mark, family) = fonts::brand_mark();
-                if xp {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                let size = if xp {
+                    egui::vec2(26., 26.)
+                } else {
+                    egui::vec2(14., 18.)
+                };
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let color = if xp {
                     ui.painter()
-                        .circle_filled(rect.center(), 13.0, egui::Color32::WHITE);
+                        .circle_filled(rect.center(), 13., egui::Color32::WHITE);
                     ui.painter().circle_filled(
                         rect.center(),
                         11.5,
                         egui::Color32::from_rgb(54, 153, 49),
                     );
+                    egui::Color32::WHITE
+                } else {
+                    ui.visuals().selection.stroke.color
+                };
+                if let Some(family) = fonts::brand_family(ctx) {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        mark,
-                        egui::FontId::new(17.0, family),
-                        egui::Color32::WHITE,
+                        ">",
+                        egui::FontId::new(if xp { 17. } else { 18. }, family),
+                        color,
                     );
-                    if show_name {
-                        ui.label(
-                            RichText::new("Rust Player")
-                                .size(16.0)
-                                .color(egui::Color32::WHITE),
-                        );
-                    }
                 } else {
-                    ui.label(
-                        RichText::new(mark)
-                            .font(egui::FontId::new(18.0, family))
-                            .color(ui.visuals().selection.stroke.color),
-                    );
-                    if show_name {
-                        ui.label(RichText::new("Rust Player").size(16.).strong());
-                    }
+                    let center = rect.center();
+                    ui.painter().add(egui::Shape::line(
+                        vec![
+                            center + egui::vec2(-2.5, -5.),
+                            center + egui::vec2(2.5, 0.),
+                            center + egui::vec2(-2.5, 5.),
+                        ],
+                        egui::Stroke::new(2.8_f32, color),
+                    ));
+                }
+                if show_name {
+                    let title = RichText::new("Rust Player").size(16.);
+                    ui.label(if xp {
+                        title.color(egui::Color32::WHITE)
+                    } else {
+                        title.strong()
+                    });
                 }
                 if show_update {
                     update_rect = Some(self.update_button(ui));

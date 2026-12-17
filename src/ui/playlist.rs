@@ -970,8 +970,15 @@ impl Player {
     }
 }
 
-/// One clickable filter chip. Clicking an already active chip removes its
-/// clause from the search query again.
+fn sort_triangle(center: egui::Pos2, descending: bool) -> [egui::Pos2; 3] {
+    let dy = if descending { 2.5 } else { -2.5 };
+    [
+        center + egui::vec2(-3.5, -dy),
+        center + egui::vec2(3.5, -dy),
+        center + egui::vec2(0., dy),
+    ]
+}
+
 /// Clickable header cells that sort the playlist, a direction arrow on the
 /// sorted column, and drag handles on the left edge of custom columns.
 /// Returns true when a column width changed and should be saved.
@@ -1040,30 +1047,27 @@ fn column_header(
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("Sort by {what}; click again to reverse"));
             if sorted {
-                let arrow = if playlist.descending { "▼" } else { "▲" };
                 // Right-aligned labels get the arrow just before their text,
                 // so it never reads as part of the column to the left.
-                let (x, align) = if right {
+                let x = if right {
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let width = ui
                         .painter()
                         .layout_no_wrap(label, font, arrow_color)
                         .size()
                         .x;
-                    (
-                        (cell.right() - 7.0 - width - 4.0).max(cell.left() + 2.0),
-                        egui::Align2::RIGHT_CENTER,
-                    )
+                    cell.right() - 7.0 - width - 4.0
                 } else {
-                    (cell.right() - 4.0, egui::Align2::RIGHT_CENTER)
+                    cell.right() - 4.0
                 };
-                ui.painter().text(
-                    egui::pos2(x, cell.center().y),
-                    align,
-                    arrow,
-                    egui::FontId::proportional(9.0),
-                    arrow_color,
-                );
+                if x >= cell.left() + 9.0 {
+                    let center = egui::pos2(x - 3.5, cell.center().y);
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        sort_triangle(center, playlist.descending).to_vec(),
+                        arrow_color,
+                        egui::Stroke::NONE,
+                    ));
+                }
             }
             if response.clicked() {
                 *header_sort = Some((sort, format));
@@ -1093,6 +1097,8 @@ fn column_header(
     }
 }
 
+/// One clickable filter chip. Clicking an already active chip removes its
+/// clause from the search query again.
 fn facet_chip(ui: &mut egui::Ui, facet: &search::Facet, query: &str) -> bool {
     let clause = facet.clause();
     let active = search::query_has_clause(query, facet.kind.field(), &facet.value);
@@ -1151,6 +1157,17 @@ fn track_row_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_triangle_flips_in_place() {
+        let center = egui::pos2(45., 15.);
+        let up = sort_triangle(center, false);
+        let down = sort_triangle(center, true);
+        assert!(up[2].y < up[0].y && down[2].y > down[0].y);
+        for triangle in [up, down] {
+            assert_eq!(egui::Rect::from_points(&triangle).center(), center);
+        }
+    }
 
     fn info(album: &str) -> TrackInfo {
         TrackInfo {

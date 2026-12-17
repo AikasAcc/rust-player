@@ -105,12 +105,11 @@ pub fn defaults() -> FontDefinitions {
     fonts
 }
 
-pub fn brand_mark() -> (&'static str, FontFamily) {
-    if brand_font().is_some() {
-        (">", FontFamily::Name(BRAND_FONT.into()))
-    } else {
-        ("❯", FontFamily::Proportional)
-    }
+pub fn brand_family(ctx: &eframe::egui::Context) -> Option<FontFamily> {
+    // Use only an already registered face. Never probe the disk while painting.
+    let family = FontFamily::Name(BRAND_FONT.into());
+    ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family))
+        .then_some(family)
 }
 
 pub fn load(path: Option<&Path>) -> io::Result<FontDefinitions> {
@@ -140,6 +139,14 @@ pub(crate) fn add_custom(fonts: &mut FontDefinitions, path: &Path) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_fonts_select_vector_logo() {
+        let ctx = eframe::egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(brand_family(ctx).is_none())
+        });
+    }
 
     #[test]
     fn defaults_define_both_text_families() {
