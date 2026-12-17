@@ -5,18 +5,37 @@ impl Player {
         let mut seek = None;
         let mut search = false;
         egui::CentralPanel::default().show(ctx, |ui| {
+            let tint = ui
+                .visuals()
+                .panel_fill
+                .lerp_to_gamma(ui.visuals().selection.stroke.color, 0.085);
+            ui.painter().rect_filled(ui.max_rect(), 10., tint);
+            ui.add_space(6.);
             ui.horizontal(|ui| {
+                ui.add_space(10.);
                 if ui.button("Back to library").clicked() {
                     self.lyrics_expanded = false;
                 }
                 ui.separator();
-                ui.heading("Lyrics");
+                ui.label(
+                    RichText::new("LYRICS")
+                        .small()
+                        .strong()
+                        .color(ui.visuals().selection.stroke.color),
+                );
+                if let Some(p) = &self.playing {
+                    ui.add(
+                        egui::Label::new(format!("{}   /   {}", p.media.title, p.media.artist))
+                            .truncate(),
+                    );
+                }
             });
             let Some(playing) = &self.playing else {
                 ui.label("Play a track to see its lyrics.");
                 return;
             };
-            let line_width = ui.available_width().min(840.0);
+            ui.add_space(10.);
+            let line_width = (ui.available_width() * 0.79).min(840.0);
             let gutter = (ui.available_width() - line_width) * 0.5;
             egui::ScrollArea::vertical()
                 .id_salt(("expanded-lyrics", playing.id))
@@ -25,13 +44,11 @@ impl Player {
                         ui.add_space(gutter);
                         ui.vertical(|ui| {
                             ui.set_width(line_width.min(ui.available_width()).max(1.0));
-                            ui.add_space(18.0);
-                            ui.colored_label(
-                                ui.visuals().selection.stroke.color,
-                                &playing.media.artist,
-                            );
-                            ui.label(RichText::new(&playing.media.title).size(20.0).strong());
-                            ui.add_space(10.0);
+                            ui.add_space(if playing.timed_lyrics.is_empty() {
+                                28.
+                            } else {
+                                (ui.available_height() * 0.29).clamp(26., 220.)
+                            });
                             if !playing.lyrics_status.is_empty() {
                                 ui.weak(&playing.lyrics_status);
                             }
@@ -44,6 +61,7 @@ impl Player {
                                     .clicked();
                             }
                             seek = lines(ui, playing, true);
+                            ui.add_space(135.);
                         });
                     });
                 });
@@ -101,16 +119,33 @@ pub(super) fn lines(ui: &mut egui::Ui, playing: &Playing, expanded: bool) -> Opt
     let mut seek = None;
     for (index, (stamp, line)) in playing.timed_lyrics.iter().enumerate() {
         let active = Some(index) == current;
-        let mut text = RichText::new(line).size(font_size);
+        let mut text = RichText::new(line)
+            .size(font_size)
+            .line_height(Some(font_size * 1.25));
         if !active {
-            text = text.color(ui.visuals().weak_text_color());
+            let past = current.is_some_and(|at| index < at);
+            text = text.color(if expanded && !past {
+                ui.visuals()
+                    .text_color()
+                    .lerp_to_gamma(ui.visuals().panel_fill, 0.20)
+            } else {
+                ui.visuals().weak_text_color()
+            });
         }
         if active {
-            text = text.strong().color(ui.visuals().strong_text_color());
+            text = text.strong().color(ui.visuals().selection.stroke.color);
         }
         let row = ui.add(egui::Label::new(text).wrap().sense(egui::Sense::click()));
         if changed && (active || (index == 0 && current.is_none())) {
             row.scroll_to_me(Some(egui::Align::Center));
+        }
+        if expanded && (active || row.hovered() || row.has_focus()) {
+            let marker = egui::Rect::from_center_size(
+                row.rect.left_center() - egui::vec2(14., 0.),
+                egui::vec2(4., font_size * 0.85),
+            );
+            ui.painter()
+                .rect_filled(marker, 2., ui.visuals().selection.stroke.color);
         }
         if row.clicked() {
             seek = Some(*stamp);

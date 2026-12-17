@@ -102,6 +102,7 @@ pub fn import(path: &Path) -> io::Result<(Playlist, usize)> {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         },
         skipped,
     ))
@@ -327,6 +328,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         };
         export(&source, &path, PathMode::Absolute).unwrap();
         let (loaded, skipped) = import(&path).unwrap();
@@ -354,6 +356,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         };
         export(&source, &path, PathMode::Relative).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -382,6 +385,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         };
         export(&source, &path, PathMode::Relative).unwrap();
         let text = fs::read_to_string(&path).unwrap();

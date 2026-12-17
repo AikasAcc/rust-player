@@ -1,0 +1,270 @@
+use crate::*;
+
+fn editor_actions(ui: &mut egui::Ui) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        ui.strong("Theme editor");
+        (ui.button("Apply").clicked(), ui.button("Cancel").clicked())
+    })
+    .inner
+}
+
+fn presets(ui: &mut egui::Ui, theme: &mut theme::Theme) {
+    let gap = ui.spacing().item_spacing.x;
+    let width = ui.available_width();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let columns = ((width / (font.size * 13.0)) as usize).clamp(1, 5);
+    let tile = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+    for row in theme::Theme::PRESETS.chunks(columns) {
+        ui.horizontal(|ui| {
+            for &(name, preset) in row {
+                let active = *theme == preset;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(tile, font.size + 24.), egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        true,
+                        active,
+                        name,
+                    )
+                });
+                if response.clicked() {
+                    *theme = preset;
+                }
+                let painter = ui.painter_at(rect);
+                let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+                let edge = if active {
+                    egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color)
+                } else if response.hovered() || response.has_focus() {
+                    ui.visuals().widgets.hovered.bg_stroke
+                } else {
+                    ui.visuals().window_stroke
+                };
+                painter.rect(
+                    rect,
+                    6.,
+                    color(preset.background),
+                    edge,
+                    egui::StrokeKind::Inside,
+                );
+                let left = rect.left_center();
+                painter.circle_filled(left + egui::vec2(18., 0.), 10., color(preset.surface));
+                painter.circle_filled(left + egui::vec2(22., 0.), 6., color(preset.accent));
+                painter.text(
+                    left + egui::vec2(36., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    font.clone(),
+                    color(preset.text),
+                );
+                if active {
+                    painter.circle_filled(
+                        rect.right_center() - egui::vec2(12., 0.),
+                        3.,
+                        color(preset.accent),
+                    );
+                }
+            }
+        });
+    }
+}
+
+impl Player {
+    pub(crate) fn theme_editor(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(mut draft) = self.theme_draft.take() else {
+            return;
+        };
+        let previous = draft.theme;
+        let (apply, cancel) = editor_actions(ui);
+        ui.separator();
+        presets(ui, &mut draft.theme);
+        ui.separator();
+        draft.saved_theme_settings(ui);
+        if let Some((themes, selected)) = draft.take_saved_theme_changes() {
+            self.library.named_themes = themes;
+            self.library.selected_theme = selected;
+            self.save();
+        }
+        ui.separator();
+        ui.group(|ui| {
+            ui.strong("Colors");
+            ui.weak("Tune the overall palette. Changes preview immediately.");
+            egui::Grid::new("theme colors")
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    for (label, color) in [
+                        ("Background", &mut draft.theme.background),
+                        ("Panels and buttons", &mut draft.theme.surface),
+                        ("Text", &mut draft.theme.text),
+                        ("Accent", &mut draft.theme.accent),
+                    ] {
+                        ui.label(label);
+                        ui.color_edit_button_srgb(color);
+                        ui.end_row();
+                    }
+                });
+        });
+        ui.separator();
+        ui.group(|ui| {
+            ui.strong("Layout");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Density");
+                for density in theme::Density::ALL {
+                    ui.selectable_value(&mut draft.theme.density, density, density.label());
+                }
+            });
+            ui.add(
+                egui::Slider::new(&mut draft.theme.corner_radius, 0..=20).text("Corner roundness"),
+            );
+            ui.add(
+                egui::Slider::new(&mut draft.theme.surface_strength_percent, 45..=90)
+                    .text("Panel contrast")
+                    .suffix("%"),
+            );
+            ui.add(
+                egui::Slider::new(&mut draft.theme.accent_strength_percent, 15..=75)
+                    .text("Highlight strength")
+                    .suffix("%"),
+            );
+            ui.checkbox(&mut draft.theme.high_contrast, "Increase border contrast")
+                .on_hover_text("Makes panel and button boundaries more visible.");
+        });
+        ui.separator();
+        ui.group(|ui| {
+            ui.strong("Typography");
+            ui.add(
+                egui::Slider::new(&mut draft.theme.font_scale_percent, 85..=135)
+                    .text("Text size")
+                    .suffix("%"),
+            );
+            let font = draft
+                .font
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_else(|| "Default font".into());
+            ui.label(format!("Font: {font}"));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Choose font…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Fonts", &["ttf", "otf"])
+                        .pick_file()
+                {
+                    match fonts::load(Some(&path)) {
+                        Ok(fonts) => {
+                            ctx.set_fonts(fonts);
+                            draft.font = Some(path);
+                            draft.font_error.clear();
+                        }
+                        Err(error) => draft.font_error = format!("Could not load font: {error}"),
+                    }
+                }
+                if ui.button("Use default font").clicked() {
+                    ctx.set_fonts(fonts::defaults());
+                    draft.font = None;
+                    draft.font_error.clear();
+                }
+            });
+            if !draft.font_error.is_empty() {
+                ui.label(&draft.font_error);
+            }
+        });
+        ui.separator();
+        ui.group(|ui| {
+            ui.strong("Background");
+            ui.weak("Use a wallpaper or let the current album artwork set the mood.");
+            draft
+                .background
+                .settings(ui, &mut draft.copy_background, self.background.status());
+        });
+        let (apply_bottom, cancel_bottom) = ui.push_id("footer", editor_actions).inner;
+        let apply = apply || apply_bottom;
+        let cancel = cancel || cancel_bottom;
+        if apply {
+            if draft.copy_background
+                && draft.background.uses_file()
+                && let Some(path) = &draft.background.path
+            {
+                match background::copy_to_profile(path, &self.library_path) {
+                    Ok(copied) => {
+                        for profile in &mut draft.themes {
+                            if profile.background.path.as_ref() == Some(path) {
+                                profile.background.path = Some(copied.clone());
+                            }
+                        }
+                        draft.background.path = Some(copied);
+                    }
+                    Err(error) => {
+                        draft.theme_error = format!("Could not copy the background: {error}");
+                        self.theme_draft = Some(draft);
+                        return;
+                    }
+                }
+            }
+            let selected_theme = draft
+                .selected
+                .and_then(|index| draft.themes.get(index))
+                .map(|theme| theme.name.clone());
+            self.library.theme = draft.theme;
+            self.library.font = draft.font.clone();
+            self.library.background = draft.background.clone();
+            self.library.named_themes = std::mem::take(&mut draft.themes);
+            self.library.selected_theme = selected_theme;
+            self.save();
+        }
+        if apply {
+            apply_ui_chrome(&ctx, self.library.theme);
+            ctx.request_repaint();
+        } else if cancel {
+            self.restore_applied_theme(&ctx, &draft);
+        } else {
+            if draft.theme != previous {
+                apply_ui_chrome(&ctx, draft.theme);
+                ctx.request_repaint();
+            }
+            self.theme_draft = Some(draft);
+        }
+    }
+
+    pub(crate) fn restore_applied_theme(&self, ctx: &egui::Context, draft: &ThemeDraft) {
+        if draft.font != self.library.font {
+            ctx.set_fonts(
+                fonts::load(self.library.font.as_deref()).unwrap_or_else(|_| fonts::defaults()),
+            );
+        }
+        apply_ui_chrome(ctx, self.library.theme);
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn previews_fit_compact_and_wide_settings() {
+        let ctx = egui::Context::default();
+        for width in [260., 500., 920.] {
+            for (_, mut theme) in theme::Theme::PRESETS {
+                let initial = theme;
+                apply_ui_chrome(&ctx, theme);
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let area = egui::Rect::from_min_size(
+                            ui.available_rect_before_wrap().min,
+                            egui::vec2(width, 800.),
+                        );
+                        let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                        presets(&mut editor, &mut theme);
+                        assert!(
+                            editor.min_rect().right() <= area.right() + 1.,
+                            "requested {area:?}, used {:?}",
+                            editor.min_rect()
+                        );
+                    });
+                });
+                assert!(theme == initial);
+            }
+        }
+    }
+}

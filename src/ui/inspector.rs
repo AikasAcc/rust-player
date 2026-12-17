@@ -10,17 +10,29 @@ impl Player {
             .frame(desk_surface(&ctx.style().visuals))
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+                    let count = self.queue_count();
                     for (tab, label) in [
                         (InspectorTab::Queue, "Queue"),
                         (InspectorTab::Track, "Track"),
                     ] {
-                        let caption = if tab == InspectorTab::Queue && self.queue_count() > 0 {
-                            format!("Queue {}", self.queue_count())
+                        let caption = if tab == InspectorTab::Queue && count > 0 {
+                            format!("Queue {count}")
                         } else {
                             label.to_owned()
                         };
-                        ui.selectable_value(&mut self.inspector_tab, tab, caption);
+                        if ui
+                            .add_sized(
+                                [width, ui.spacing().interact_size.y],
+                                egui::Button::selectable(self.inspector_tab == tab, &caption)
+                                    .truncate(),
+                            )
+                            .on_hover_text(&caption)
+                            .clicked()
+                        {
+                            self.inspector_tab = tab;
+                        }
                     }
                 });
                 ui.separator();
@@ -108,7 +120,13 @@ impl Player {
             ui.separator();
             // One row of controls; the space goes to the lyrics.
             ui.horizontal_wrapped(|ui| {
-                ui.heading("Lyrics");
+                if ui
+                    .add(egui::Button::new(RichText::new("Lyrics  ↗").heading()).frame(false))
+                    .on_hover_text("Open large lyrics")
+                    .clicked()
+                {
+                    self.lyrics_expanded = true;
+                }
                 search = ui
                     .add_enabled(
                         playing.lyrics_lookup.is_none(),

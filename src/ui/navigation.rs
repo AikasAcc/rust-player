@@ -1,0 +1,193 @@
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, vec2};
+
+pub(crate) fn hover(ui: &egui::Ui, response: &egui::Response) -> f32 {
+    let on = response.hovered() || response.has_focus();
+    if ui.style().animation_time == 0. {
+        return if on { 1. } else { 0. };
+    }
+    ui.ctx()
+        .animate_bool_with_time(response.id.with("highlight"), on, ui.style().animation_time)
+}
+
+fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
+    let pen = Stroke::new(1.45_f32, color);
+    let at = |x, y| c + vec2(x, y);
+    let line = |x, y, u, v| {
+        p.line_segment([at(x, y), at(u, v)], pen);
+    };
+    let circle = |x, y, r| {
+        p.circle_stroke(at(x, y), r, pen);
+    };
+    let dot = |x, y| {
+        p.circle_filled(at(x, y), 1.4, color);
+    };
+    let frame = |w, h| {
+        p.rect_stroke(
+            Rect::from_center_size(c, vec2(w, h)),
+            2.,
+            pen,
+            egui::StrokeKind::Middle,
+        );
+    };
+    match label {
+        "Tracks" => {
+            line(-3., 4., -3., -5.);
+            line(-3., -5., 6., -7.);
+            line(6., -7., 6., 2.);
+            line(-3., -2., 6., -4.);
+            circle(-5., 4., 2.);
+            circle(4., 2., 2.);
+        }
+        "Albums" => {
+            circle(0., 0., 7.);
+            circle(0., 0., 1.7);
+            line(2., -4.5, 4., -3.);
+        }
+        "Album list" => {
+            for y in [-5., 0., 5.] {
+                dot(-6., y);
+                line(-2., y, 7., y);
+            }
+        }
+        "Favorites" => {
+            let mut pts = vec![];
+            for i in 0..=40 {
+                let t = std::f32::consts::TAU * i as f32 / 40.;
+                pts.push(at(
+                    7. * t.sin().powi(3),
+                    -0.44
+                        * (13. * t.cos()
+                            - 5. * (2. * t).cos()
+                            - 2. * (3. * t).cos()
+                            - (4. * t).cos())
+                        - 1.,
+                ));
+            }
+            p.add(egui::Shape::line(pts, pen));
+        }
+        "Activity" | "Audio" => {
+            for (x, h) in [(-6., 2.), (-3., 5.), (0., 7.), (3., 3.), (6., 5.)] {
+                line(x, -h, x, h);
+            }
+        }
+        "Playback" => {
+            circle(0., 0., 7.);
+            p.add(egui::Shape::convex_polygon(
+                vec![at(-2., -3.), at(3., 0.), at(-2., 3.)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "Appearance" => {
+            circle(0., 0., 7.);
+            line(0., -7., 0., 7.);
+            for x in 1..=5 {
+                let h = (36. - (x * x) as f32).sqrt();
+                line(x as f32, -h, x as f32, h);
+            }
+        }
+        "Columns" => {
+            frame(15., 13.);
+            line(-2., -6., -2., 6.);
+            line(3., -6., 3., 6.);
+        }
+        "Hotkeys" => {
+            frame(16., 11.);
+            for x in [-5., -2., 1., 4.] {
+                line(x, -2., x + 1., -2.);
+            }
+            line(-3., 2., 3., 2.);
+        }
+        "Converter" => {
+            line(-7., -3., 6., -3.);
+            line(3., -6., 6., -3.);
+            line(3., 0., 6., -3.);
+            line(-6., 3., 7., 3.);
+            line(-6., 3., -3., 6.);
+            line(-6., 3., -3., 0.);
+        }
+        "Integrations" => {
+            circle(-5., 0., 2.);
+            circle(5., -5., 2.);
+            circle(5., 5., 2.);
+            line(-3., -1., 3., -4.);
+            line(-3., 1., 3., 4.);
+        }
+        "About" => {
+            circle(0., 0., 7.);
+            dot(0., -3.);
+            line(0., 0., 0., 4.);
+        }
+        _ => {
+            for (x, y) in [(-3., -4.), (3., 4.)] {
+                line(-7., y, x - 2., y);
+                circle(x, y, 2.);
+                line(x + 2., y, 7., y);
+            }
+        }
+    }
+}
+
+pub(crate) fn item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y.max(31.));
+    let (r, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
+    let p = ui.painter_at(r);
+    let v = ui.visuals();
+    let accent = v.selection.stroke.color;
+    let t = hover(ui, &response);
+    let radius = v.widgets.inactive.corner_radius;
+    if selected {
+        p.rect_filled(r, radius, v.selection.bg_fill);
+    } else if t > 0. {
+        p.rect_filled(
+            r,
+            radius,
+            v.widgets.hovered.weak_bg_fill.gamma_multiply(0.65 * t),
+        );
+    }
+    if response.has_focus() {
+        p.rect_stroke(
+            r,
+            radius,
+            Stroke::new(1.0_f32, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let ink = if selected {
+        accent
+    } else {
+        v.weak_text_color().lerp_to_gamma(v.text_color(), t)
+    };
+    symbol(&p, r.left_center() + vec2(17., 0.), label, ink);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = p.layout(label.into(), font, v.text_color(), f32::INFINITY);
+    let bounds = Rect::from_min_max(r.min + vec2(34., 0.), r.max - vec2(4., 0.));
+    let pos = Align2::LEFT_CENTER
+        .align_size_within_rect(text.size(), bounds)
+        .min;
+    let clipped = text.size().x > bounds.width();
+    p.galley(pos, text, v.text_color());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if clipped {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+pub(crate) fn menu(ui: &mut egui::Ui) {
+    ui.set_min_width(196.);
+    ui.spacing_mut().button_padding = vec2(10., 5.);
+    ui.spacing_mut().item_spacing.y = 3.;
+    ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(26.);
+    let fill = ui.visuals().selection.bg_fill;
+    ui.visuals_mut().widgets.hovered.weak_bg_fill = fill;
+}

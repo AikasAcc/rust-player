@@ -34,10 +34,21 @@ const HIGH_HZ: f32 = 16_000.0;
 /// the upper bars from looking empty.
 const TILT_DB_PER_OCTAVE: f32 = 3.0;
 
-/// In-place radix-2 FFT. Both slices must have the same power-of-two length.
+/// In-place radix-2 FFT on two FFT_SIZE buffers.
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
-    debug_assert!(n.is_power_of_two() && im.len() == n);
+    debug_assert!(n == FFT_SIZE && im.len() == n);
+    // Each stage uses a stride through the same unit circle. Initialise on
+    // first use so a hidden visualizer does not pay for trigonometry.
+    static ROOTS: std::sync::LazyLock<[(f32, f32); FFT_SIZE / 2]> =
+        std::sync::LazyLock::new(|| {
+            std::array::from_fn(|k| {
+                let angle = -std::f64::consts::TAU / FFT_SIZE as f64;
+                let (sin, cos) = (angle * k as f64).sin_cos();
+                (cos as f32, sin as f32)
+            })
+        });
+    let roots = &*ROOTS;
     let mut j = 0;
     for i in 1..n {
         let mut bit = n >> 1;
@@ -53,12 +64,11 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
     let mut len = 2;
     while len <= n {
-        let angle = -2.0 * std::f64::consts::PI / len as f64;
         let half = len / 2;
-        for k in 0..half {
-            let (sin, cos) = (angle * k as f64).sin_cos();
-            let (wr, wi) = (cos as f32, sin as f32);
-            for start in (0..n).step_by(len) {
+        let stride = FFT_SIZE / len;
+        for start in (0..n).step_by(len) {
+            for k in 0..half {
+                let (wr, wi) = roots[k * stride];
                 let (a, b) = (start + k, start + k + half);
                 let tr = re[b] * wr - im[b] * wi;
                 let ti = re[b] * wi + im[b] * wr;
@@ -101,6 +111,11 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
+    pub fn clear(&mut self) {
+        self.window.fill(0.);
+        self.levels.fill(0.);
+    }
+
     /// Analyses `window` (sampled at `rate`) and moves the bars towards it.
     /// Bars rise at once and fall smoothly over `seconds` since the last call.
     pub fn analyse(&mut self, rate: u32, seconds: f32) {
@@ -169,6 +184,9 @@ const WAVEFORM_MAGIC: &[u8] = b"RPWF1\n";
 pub fn waveform(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     if crate::stream::is_stream(path) {
         return Err(crate::stream::NO_END.into());
+    }
+    if cancel.load(Relaxed) {
+        return Err("cancelled".into());
     }
     let mut source = Source::open_with_options(path, OutputOptions::default())?;
     let channels = usize::from(source.info.channels.max(1));
@@ -240,28 +258,27 @@ fn cache_name(path: &Path) -> Option<String> {
 }
 
 fn load_cached(file: &Path, path: &Path) -> Option<Vec<u8>> {
-    let bytes = fs::read(file).ok()?;
-    let rest = bytes.strip_prefix(WAVEFORM_MAGIC)?;
+    use std::io::Read;
     let name = path.to_string_lossy();
+    let expected = WAVEFORM_MAGIC.len() + name.len() + 1 + WAVEFORM_POINTS;
+    let mut bytes = vec![0; expected];
+    let mut input = fs::File::open(file).ok()?;
+    if input.metadata().ok()?.len() != expected as u64 {
+        return None;
+    }
+    input.read_exact(&mut bytes).ok()?;
+    let rest = bytes.strip_prefix(WAVEFORM_MAGIC)?;
     let rest = rest.strip_prefix(name.as_bytes())?.strip_prefix(b"\n")?;
     (rest.len() == WAVEFORM_POINTS).then(|| rest.to_vec())
 }
 
 fn save_cached(file: &Path, path: &Path, peaks: &[u8]) {
-    let Some(folder) = file.parent() else {
-        return;
-    };
-    if fs::create_dir_all(folder).is_err() {
-        return;
-    }
     let mut bytes = WAVEFORM_MAGIC.to_vec();
     bytes.extend_from_slice(path.to_string_lossy().as_bytes());
     bytes.push(b'\n');
     bytes.extend_from_slice(peaks);
-    let temp = file.with_extension("tmp");
-    if fs::write(&temp, bytes).is_ok() && fs::rename(&temp, file).is_err() {
-        let _ = fs::remove_file(temp);
-    }
+    // Concurrent requests for the same song must not share a scratch file.
+    let _ = crate::library::save_bytes(&bytes, file);
 }
 
 struct Job {
@@ -314,6 +331,9 @@ impl Waveforms {
                         .and_then(|file| load_cached(file, &path))
                         .or_else(|| {
                             let peaks = waveform(&path, &flag).ok()?;
+                            if flag.load(Relaxed) {
+                                return None;
+                            }
                             if let Some(file) = &file {
                                 save_cached(file, &path, &peaks);
                             }
@@ -327,11 +347,15 @@ impl Waveforms {
                 self.job = Some(Job { cancel, result });
             }
         }
-        if let Some(job) = &self.job
-            && let Ok(peaks) = job.result.try_recv()
-        {
-            self.peaks = peaks.map(Arc::from);
-            self.job = None;
+        if let Some(job) = &self.job {
+            match job.result.try_recv() {
+                Ok(peaks) => {
+                    self.peaks = peaks.map(Arc::from);
+                    self.job = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.job = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
         self.peaks.clone()
     }
@@ -346,6 +370,12 @@ impl Waveforms {
     }
 }
 
+impl Drop for Waveforms {
+    fn drop(&mut self) {
+        self.forget();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +384,67 @@ mod tests {
         (0..FFT_SIZE)
             .map(|i| amplitude * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin())
             .collect()
+    }
+
+    #[test]
+    fn spectrum_reference_bins_at_multiple_rates() {
+        for rate in [44100, 48000, 96000, 192000, 384000] {
+            for hz in [125., 1000., 8000.] {
+                let samples = sine(hz, rate, 0.5);
+                let mut re = samples.clone();
+                let mut im = vec![0.; FFT_SIZE];
+                fft(&mut re, &mut im);
+                let peak = (hz * FFT_SIZE as f32 / rate as f32).round() as usize;
+                for k in [0, peak, peak + 1, FFT_SIZE / 2 - 1] {
+                    let mut expected = (0., 0.);
+                    for (n, &sample) in samples.iter().enumerate() {
+                        let phase = -std::f64::consts::TAU * (n * k) as f64 / FFT_SIZE as f64;
+                        let (sin, cos) = phase.sin_cos();
+                        expected.0 += sample as f64 * cos;
+                        expected.1 += sample as f64 * sin;
+                    }
+                    assert!((re[k] as f64 - expected.0).hypot(im[k] as f64 - expected.1) < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_waveform_cache_is_ignored_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peaks.bin");
+        let song = Path::new("test.wav");
+        fs::File::create(&file)
+            .unwrap()
+            .set_len(16 * 1024 * 1024)
+            .unwrap();
+        assert!(load_cached(&file, song).is_none());
+        let peaks = vec![42; WAVEFORM_POINTS];
+        save_cached(&file, song, &peaks);
+        assert_eq!(load_cached(&file, song), Some(peaks));
+    }
+
+    #[test]
+    fn waveform_worker_is_released_after_disconnect_or_close() {
+        let path = Path::new("sample.wav");
+        let mut waves = Waveforms::new(PathBuf::new());
+        waves.track = Some(path.into());
+        let (tx, result) = mpsc::channel();
+        drop(tx);
+        waves.job = Some(Job {
+            cancel: Arc::default(),
+            result,
+        });
+        assert!(waves.get(path, &eframe::egui::Context::default()).is_none());
+        assert!(waves.job.is_none());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_tx, result) = mpsc::channel();
+        waves.job = Some(Job {
+            cancel: cancel.clone(),
+            result,
+        });
+        drop(waves);
+        assert!(cancel.load(Relaxed));
     }
 
     #[test]
@@ -444,4 +535,12 @@ mod tests {
         assert_eq!(load_cached(&file, &dir.path().join("other.wav")), None);
         assert!(waveform(&track, &AtomicBool::new(true)).is_err());
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    #[default]
+    Bars,
+    Line,
+    Oscilloscope,
 }

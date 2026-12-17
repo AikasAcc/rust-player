@@ -1173,11 +1173,27 @@ fn pump<B: Backend>(
     Ok(())
 }
 
+#[derive(Default)]
+struct PendingDevices(Mutex<Option<shared::Devices>>);
+
+impl PendingDevices {
+    fn publish(&self, devices: shared::Devices) {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .replace(devices);
+    }
+
+    fn take(&self) -> Option<shared::Devices> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner()).take()
+    }
+}
+
 pub struct DeviceMonitor {
     pub devices: shared::Devices,
-    updates: Receiver<shared::Devices>,
+    pending: Arc<PendingDevices>,
     closed: Arc<AtomicBool>,
-    wake: mpsc::Sender<()>,
+    wake: mpsc::SyncSender<()>,
 }
 
 /// Re-read the list this long after the first of a burst of device events,
@@ -1190,11 +1206,12 @@ const DEVICE_SAFETY_NET: Duration = Duration::from_secs(30);
 
 impl DeviceMonitor {
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let (sender, updates) = mpsc::sync_channel(1);
+        let pending = Arc::new(PendingDevices::default());
+        let latest = Arc::clone(&pending);
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&closed);
         let ctx = ctx.clone();
-        let (wake, woken) = mpsc::channel();
+        let (wake, woken) = mpsc::sync_channel(1);
         let events_wake = wake.clone();
         thread::Builder::new()
             .name("audio-devices".into())
@@ -1213,43 +1230,50 @@ impl DeviceMonitor {
                 };
                 let mut sent = None;
                 while !stop.load(Acquire) {
-                    if let Ok(devices) = shared::devices()
-                        && sent.as_ref() != Some(&devices)
-                        && sender.try_send(devices.clone()).is_ok()
-                    {
-                        sent = Some(devices);
-                        ctx.request_repaint();
-                    }
-                    if woken.recv_timeout(interval).is_ok() && !stop.load(Acquire) {
+                    let timeout = match shared::devices() {
+                        Ok(devices) => {
+                            if sent.as_ref() != Some(&devices) {
+                                // Replace stale snapshots even while the UI is minimized.
+                                latest.publish(devices.clone());
+                                sent = Some(devices);
+                                ctx.request_repaint();
+                            }
+                            interval
+                        }
+                        Err(_) => DEVICE_POLL,
+                    };
+                    if woken.recv_timeout(timeout).is_ok() && !stop.load(Acquire) {
                         thread::sleep(DEVICE_SETTLE);
+                        let _ = woken.try_recv();
                     }
-                    while woken.try_recv().is_ok() {}
                 }
                 // `events` unregisters from Windows when the thread ends here.
             })
             .map_err(|error| error.to_string())?;
         Ok(Self {
             devices: shared::Devices::default(),
-            updates,
+            pending,
             closed,
             wake,
         })
     }
 
     pub fn refresh(&mut self) -> bool {
-        let mut changed = false;
-        for devices in self.updates.try_iter() {
-            self.devices = devices;
-            changed = true;
+        let Some(devices) = self.pending.take() else {
+            return false;
+        };
+        if self.devices == devices {
+            return false;
         }
-        changed
+        self.devices = devices;
+        true
     }
 }
 
 impl Drop for DeviceMonitor {
     fn drop(&mut self) {
         self.closed.store(true, Release);
-        let _ = self.wake.send(());
+        let _ = self.wake.try_send(());
     }
 }
 

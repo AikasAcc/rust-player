@@ -3,10 +3,25 @@ impl Player {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) -> Option<Sort> {
         let mut requested_sort = None;
         egui::SidePanel::new(self.library.layout.sidebar.egui(), "playlists")
-            .default_width(147.0)
+            .default_width(188.0)
             .min_width(125.0)
             .frame(desk_surface(&ctx.style().visuals))
             .show(ctx, |ui| {
+                if self.display_theme().is_xp() {
+                    let rect = ui.max_rect().expand2(egui::vec2(10.0, 6.0));
+                    theme::gradient(
+                        ui.painter(),
+                        rect,
+                        &[
+                            (0.0, [216, 233, 255]),
+                            (0.6, [196, 218, 249]),
+                            (1.0, [176, 203, 242]),
+                        ],
+                    );
+                    let visuals = ui.visuals_mut();
+                    visuals.selection.bg_fill = egui::Color32::WHITE;
+                    visuals.weak_text_color = Some(egui::Color32::from_rgb(34, 71, 133));
+                }
                 requested_sort = self.library_section(ui);
                 self.playlists_section(ui);
             });
@@ -17,28 +32,32 @@ impl Player {
     pub(crate) fn library_section(&mut self, ui: &mut egui::Ui) -> Option<Sort> {
         let mut requested_sort = None;
         let mut play = None;
-        ui.add_space(12.0);
-        ui.label(RichText::new("LIBRARY").strong().small().weak());
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("LIBRARY")
+                .strong()
+                .small()
+                .color(ui.visuals().selection.stroke.color),
+        );
         let album_list = self.album_list.open;
+        let normal = !album_list && self.library.favorites != Some(self.library.selected);
         let by_album = self.library.playlists[self.library.selected].sort == Sort::Album;
-        if ui
-            .selectable_label(!album_list && !by_album, "♫  Tracks")
+        if navigation_item(ui, normal && !by_album, "Tracks")
             .on_hover_text("Show this playlist sorted by track title")
             .clicked()
         {
             requested_sort = Some(Sort::Title);
             self.album_list.open = false;
         }
-        if ui
-            .selectable_label(!album_list && by_album, "◎  Albums")
-            .on_hover_text("Show this playlist grouped by album")
+        if navigation_item(ui, normal && by_album, "Albums")
+            .on_hover_text("Browse albums in this playlist")
             .clicked()
         {
+            self.album_grid.enabled = true;
             requested_sort = Some(Sort::Album);
             self.album_list.open = false;
         }
-        if ui
-            .selectable_label(album_list, "☰  Album list")
+        if navigation_item(ui, album_list, "Album list")
             .on_hover_text("All your music as a tree: artist, album, track")
             .clicked()
         {
@@ -48,11 +67,41 @@ impl Player {
             .library
             .favorites
             .is_some_and(|index| self.library.selected == index);
-        let favorites = ui.add(egui::Button::selectable(
-            !album_list && favorites_selected,
-            "♡  Favorites",
-        ));
+        let favorites = navigation_item(ui, !album_list && favorites_selected, "Favorites");
+        if navigation_item(ui, self.dialogs.activity_open, "Activity")
+            .on_hover_text("Listening history and statistics")
+            .clicked()
+        {
+            self.dialogs.activity_open = true;
+        }
+        if let Some(i) = self.library.favorites
+            && self.library.playlist_art.size > 0
+        {
+            let rect = egui::Rect::from_center_size(
+                favorites.rect.left_center() + egui::vec2(17., 0.),
+                egui::Vec2::splat(22.),
+            );
+            self.playlist_art.paint(
+                ui,
+                rect,
+                &self.library.playlists[i],
+                self.views.get(&i),
+                true,
+            );
+        }
+        let mut art = self.playlist_art.dropped(&favorites);
+        favorites.context_menu(|ui| {
+            crate::ui::navigation::menu(ui);
+            if let Some(c) = playlist_art::menu(ui) {
+                art = Some(c);
+            }
+        });
+        if let Some(c) = art {
+            let i = self.library.favorites_index_or_create();
+            self.change_art(i, c);
+        }
         if favorites.clicked() {
+            self.album_grid.enabled = false;
             self.album_list.open = false;
             let index = self.library.favorites_index_or_create();
             self.library.selected = index;
@@ -74,15 +123,31 @@ impl Player {
         let ctx = &ui.ctx().clone();
         let album_list = self.album_list.open;
         let mut play = None;
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("PLAYLISTS").strong().small().weak());
-            if ui.button("+").on_hover_text("New playlist").clicked() {
-                self.dialogs.playlist_dialog = Some(PlaylistDialog::Name {
-                    target: None,
-                    name: String::new(),
-                });
-            }
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("PLAYLISTS")
+                    .strong()
+                    .small()
+                    .color(ui.visuals().selection.stroke.color),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("+").size(18.)).frame(false))
+                    .on_hover_text("New playlist")
+                    .clicked()
+                {
+                    self.dialogs.playlist_dialog = Some(PlaylistDialog::Name {
+                        target: None,
+                        name: String::new(),
+                    });
+                }
+            });
+        });
+        let mut selected = self.library.selected;
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .small_button("Smart")
                 .on_hover_text("New smart playlist from a saved query")
@@ -94,9 +159,6 @@ impl Player {
                     query: String::new(),
                 });
             }
-        });
-        let mut selected = self.library.selected;
-        ui.horizontal_wrapped(|ui| {
             if ui
                 .small_button("Import…")
                 .on_hover_text("Import playlists")
@@ -105,17 +167,11 @@ impl Player {
                 self.import_playlists(ctx);
                 selected = self.library.selected;
             }
-            if ui
-                .small_button("Activity")
-                .on_hover_text("Listening history and statistics")
-                .clicked()
-            {
-                self.dialogs.activity_open = true;
-            }
         });
-        ui.separator();
+        ui.add_space(3.);
         let mut action = None;
         let mut reorder = None;
+        let mut art = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for index in self.library.sidebar_playlists() {
                 let list = &self.library.playlists[index];
@@ -149,22 +205,29 @@ impl Player {
                                 );
                             }
                         }
-                        let sense = if Some(index) == self.library.favorites {
-                            egui::Sense::click()
+                        let size = (self.library.playlist_art.size.min(48) as f32)
+                            .min((ui.available_width() - 50.).max(0.));
+                        let cover = if size > 0. && list.cover != playlist_art::Choice::Hidden {
+                            let (r, resp) = ui.allocate_exact_size(
+                                egui::Vec2::splat(size), egui::Sense::click_and_drag()
+                            );
+                            self.playlist_art.paint(ui, r, list, self.views.get(&index), false);
+                            Some(resp)
                         } else {
-                            egui::Sense::click_and_drag()
+                            None
                         };
-                        ui.add_sized(
-                            [ui.available_width(), ui.spacing().interact_size.y],
+                        let button = ui.add_sized(
+                            [ui.available_width(), ui.spacing().interact_size.y.max(size)],
                             egui::Button::selectable(
                                 !album_list && selected == index,
-                                &list.name,
+                                (list.name.as_str(), egui::Atom::grow()),
                             )
-                                .wrap_mode(egui::TextWrapMode::Truncate)
-                                .sense(sense),
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .sense(egui::Sense::click_and_drag()),
                         )
                         .on_hover_text(&list.name)
-                        .union(gutter)
+                        .union(gutter);
+                        if let Some(c) = cover { button.union(c) } else { button }
                     })
                     .inner;
                 if response.clicked() {
@@ -197,7 +260,15 @@ impl Player {
                         reorder = Some((*from, index, after));
                     }
                 }
+                if let Some(choice) = self.playlist_art.dropped(&response) {
+                    art = Some((index, choice));
+                }
                 response.context_menu(|ui| {
+                    crate::ui::navigation::menu(ui);
+                    if let Some(choice) = playlist_art::menu(ui) {
+                        art = Some((index, choice));
+                    }
+                    ui.separator();
                     if Some(index) != self.library.favorites {
                         let label = if list.pinned { "Unpin" } else { "Pin" };
                         if ui.button(label).clicked() {
@@ -253,7 +324,7 @@ impl Player {
                     }
                     for (label, item) in [
                         ("Rename", PlaylistAction::Rename),
-                        ("Copy", PlaylistAction::Copy),
+                        ("Duplicate", PlaylistAction::Copy),
                         ("Delete", PlaylistAction::Delete),
                         ("Export (absolute paths)", PlaylistAction::ExportAbsolute),
                         ("Export (relative paths)", PlaylistAction::ExportRelative),
@@ -266,11 +337,14 @@ impl Player {
                 });
             }
         });
+        if let Some((index, choice)) = art {
+            self.change_art(index, choice);
+        }
         let order_changed =
             reorder.is_some_and(|(from, to, after)| self.library.move_playlist(from, to, after));
         if selected != self.library.selected || order_changed {
             self.library.selected = selected;
-            self.save();
+            self.save_view();
         }
         if order_changed {
             // Snapshots refer to playlist positions, which just moved.

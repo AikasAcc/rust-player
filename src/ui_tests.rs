@@ -20,6 +20,10 @@ impl TestPlayer {
 
     /// A fresh player whose library is prepared by `prepare` first.
     pub fn with_library(prepare: impl FnOnce(&mut Library)) -> Self {
+        Self::at_scale(1., prepare)
+    }
+
+    fn at_scale(scale: f32, prepare: impl FnOnce(&mut Library)) -> Self {
         credentials::sandbox();
         let folder = tempfile::tempdir().expect("temporary folder");
         let mut library = Library::default();
@@ -32,6 +36,7 @@ impl TestPlayer {
         )
         .expect("write library");
         let mut harness = Harness::builder()
+            .with_pixels_per_point(scale)
             .with_size(egui::vec2(1120.0, 680.0))
             .build_state(
                 |ctx, player: &mut Option<Player>| {
@@ -1511,4 +1516,176 @@ fn the_openhome_queue_is_the_renderer_playlist_on_both_sides() {
     call(&mut test, "DeleteAll", String::new());
     assert!(test.player().library.playlists[list].tracks.is_empty());
     assert!(ids(&mut test).is_empty());
+}
+
+#[test]
+fn sleep_countdown_can_be_cancelled_without_changing_volume() {
+    let mut test = TestPlayer::new();
+    let volume = test.player().library.volume;
+    test.click("Tools");
+    test.click("Sleep timer…");
+    test.click("15 min");
+    test.click("Start timer");
+    assert!(test.has_text("Sleep timer"));
+    test.click("Cancel");
+    assert_eq!(volume, test.player().library.volume);
+    assert!(!test.has_text("Sleep timer"));
+}
+
+#[test]
+fn duplicate_scan_on_empty_playlist_is_read_only() {
+    let mut test = TestPlayer::new();
+    let size = test.player().library.playlists.len();
+    test.click("Tools");
+    test.click("Find duplicates…");
+    test.click("Scan");
+    for _ in 0..50 {
+        if test.has_text("0 groups") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        test.settle();
+    }
+    assert!(test.has_text("0 groups"));
+    assert_eq!(size, test.player().library.playlists.len());
+}
+
+#[test]
+fn neutral_and_transparent_covers_keep_the_theme_accent() {
+    for pixel in [[255, 255, 255, 255], [0, 0, 0, 255], [255, 0, 0, 0]] {
+        assert_eq!(
+            theme::sample_accent(&image::RgbaImage::from_pixel(32, 32, image::Rgba(pixel))),
+            None
+        );
+    }
+    assert_eq!(
+        theme::sample_accent(&image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([32, 164, 76, 255])
+        )),
+        Some([32, 164, 76])
+    );
+}
+
+#[test]
+fn playlist_cover_menu_targets_the_clicked_playlist() {
+    let mut t = TestPlayer::with_library(|l| {
+        let mut p = l.playlists[0].clone();
+        p.name = "Other mix".into();
+        l.playlists.push(p);
+    });
+    for (action, choice) in [
+        ("Remove cover", playlist_art::Choice::Hidden),
+        ("Generate cover", playlist_art::Choice::Auto),
+    ] {
+        t.harness.get_by_label("Other mix").click_secondary();
+        t.settle();
+        t.click(action);
+        let l = &t.player().library;
+        assert_eq!(l.selected, 0);
+        assert_eq!(l.playlists[0].cover, playlist_art::Choice::Auto);
+        assert_eq!(l.playlists[1].cover, choice);
+    }
+}
+
+#[test]
+fn theme_scale_matrix() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut test = TestPlayer::at_scale(scale, |_| {});
+        let mut themes = theme::Theme::PRESETS.to_vec();
+        themes.push((
+            "Large light",
+            theme::Theme {
+                font_scale_percent: 125,
+                background: [248, 248, 248],
+                surface: [235, 235, 235],
+                text: [20, 20, 20],
+                accent: [24, 68, 124],
+                ..Default::default()
+            },
+        ));
+        themes.push((
+            "Large dark",
+            theme::Theme {
+                font_scale_percent: 125,
+                accent: [170, 180, 244],
+                ..Default::default()
+            },
+        ));
+        for (name, theme) in themes {
+            test.player().library.theme = theme;
+            apply_ui_chrome(&test.harness.ctx, theme);
+            for size in [[680., 420.], [1120., 680.], [1500., 900.]] {
+                test.harness.set_size(size.into());
+                test.settle();
+                assert_eq!(test.harness.ctx.pixels_per_point(), scale);
+                let mut last = 0.;
+                let axis = test.harness.get_by_label("Play (Space)").rect().center().y;
+                for label in [
+                    "Stop (S)",
+                    "Previous track (P)",
+                    "Play (Space)",
+                    "Next track (N)",
+                    "Shuffle (Ctrl+S)",
+                    "Show lyrics",
+                    "Floating mini player",
+                ] {
+                    let r = test.harness.get_by_label(label).rect();
+                    if !matches!(label, "Show lyrics" | "Floating mini player") {
+                        assert!(
+                            (r.center().y - axis).abs() <= 0.51,
+                            "{name} {scale} {size:?} {label} {r:?} expected y={axis}"
+                        );
+                    }
+                    assert!(
+                        r.is_positive()
+                            && r.left() >= last - 0.1
+                            && r.right() <= size[0] * scale + 1.
+                            && r.bottom() <= size[1] * scale + 1.,
+                        "{name} {scale} {size:?} {label} {r:?} after {last}"
+                    );
+                    last = r.right();
+                }
+                assert!(test.has("Settings") || test.has("Menu"), "{name} {scale}");
+                assert!(test.has("Tracks") && test.has("Albums"));
+            }
+        }
+    }
+}
+
+#[test]
+fn spectrum_visibility_tracks_layout_and_minimization() {
+    let mut test = TestPlayer::new();
+    assert_eq!(test.player().spectrum_pass, u64::MAX);
+    test.player().library.spectrum = true;
+    test.settle();
+    let pass = test.player().spectrum_pass;
+    assert_ne!(pass, u64::MAX);
+    test.player().spectrum_at = Some(Instant::now());
+    test.player().spectrum.levels.fill(1.);
+    test.player().spectrum.window.fill(0.1);
+    test.harness
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
+    test.settle();
+    assert_eq!(pass, test.player().spectrum_pass);
+    assert!(test.player().spectrum.is_silent());
+    assert_eq!(test.player().spectrum.window[0], 0.);
+    test.harness
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(false);
+    test.settle();
+    assert!(test.player().spectrum_pass > pass);
+    test.harness.set_size(egui::vec2(680., 420.));
+    test.settle();
+    let narrow = test.player().spectrum_pass;
+    test.settle();
+    assert_eq!(test.player().spectrum_pass, narrow);
 }

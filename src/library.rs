@@ -1,6 +1,7 @@
 use lofty::{file::TaggedFileExt, prelude::Accessor, tag::ItemKey};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
     io::Write,
@@ -32,7 +33,7 @@ fn drive_path_key(path: &Path) -> Option<String> {
     {
         return None;
     }
-    let mut value = String::with_capacity(text.len() + 8);
+    let mut value = String::with_capacity(text.len() + 3);
     value.push_str(&text[..2]);
     value.push_str("|\\|");
     for part in text[3..].split(['\\', '/']) {
@@ -146,6 +147,8 @@ pub struct Playlist {
     /// Folder whose new audio files are added to this playlist.
     #[serde(default)]
     pub watch_folder: Option<PathBuf>,
+    #[serde(default)]
+    pub cover: crate::playlist_art::Choice,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +201,7 @@ impl TrackInfo {
     /// a search does not allocate per track. Fields are separated by \0,
     /// which a query cannot contain, so a phrase never spans two fields.
     pub fn prepare_search(&mut self, path: &Path) {
-        self.search_key = [
+        let mut key = [
             &self.title[..],
             &self.artist,
             &self.album,
@@ -207,8 +210,35 @@ impl TrackInfo {
             &self.year.map_or_else(String::new, |year| year.to_string()),
             &path.to_string_lossy(),
         ]
-        .join("\0")
-        .to_lowercase();
+        .join("\0");
+        if key.is_ascii() {
+            key.make_ascii_lowercase();
+            self.search_key = key;
+        } else {
+            self.search_key = key.to_lowercase();
+        }
+    }
+
+    /// Reuse the first four fields written by prepare_search. Unindexed rows
+    /// and tags containing a literal separator need their own keys.
+    fn sort_keys(&self, sort: Sort) -> (Cow<'_, str>, Cow<'_, str>, Cow<'_, str>) {
+        let mut fields = self.search_key.split('\0');
+        let indexed = !self.search_key.is_empty()
+            && ![&self.title, &self.artist, &self.album, &self.album_artist]
+                .iter()
+                .any(|value| value.contains('\0'));
+        let mut key = |value: &str, skip: usize| {
+            if indexed && let Some(field) = fields.nth(skip) {
+                return Cow::Borrowed(field);
+            }
+            Cow::Owned(value.to_lowercase())
+        };
+        let title = key(&self.title, 0);
+        match sort {
+            Sort::Artist => (key(&self.artist, 0), Cow::Borrowed(""), title),
+            Sort::Album => (key(&self.album, 1), key(&self.album_artist, 0), title),
+            _ => (title, Cow::Borrowed(""), Cow::Borrowed("")),
+        }
     }
 
     /// The lowercased path stored by `prepare_search`, if it ran.
@@ -413,6 +443,7 @@ pub enum PlaylistRow {
 }
 
 pub struct PlaylistView {
+    pub art: crate::playlist_art::Summary,
     pub tracks: Vec<TrackInfo>,
     pub order: Vec<usize>,
     pub rows: Vec<PlaylistRow>,
@@ -439,27 +470,17 @@ impl PlaylistView {
         list: usize,
     ) -> Self {
         let playlist = &library.playlists[list];
-        let needs_favorites = [playlist.sort_format.as_str(), &library.group_format]
-            .iter()
-            .any(|format| format.contains("favorite"));
-        let favorites: std::collections::HashSet<TrackId> = if needs_favorites {
-            playlist
-                .ids
-                .iter()
-                .copied()
-                .filter(|&id| library.is_favorite_id(id))
-                .collect()
-        } else {
-            Default::default()
-        };
+        let needs_favorites = library.group_format.contains("favorite")
+            || (playlist.sort == Sort::Format && playlist.sort_format.contains("favorite"));
         let favorite: Vec<bool> = if needs_favorites {
-            (0..playlist.tracks.len())
-                .map(|index| {
-                    library
-                        .track_id((list, index))
-                        .is_some_and(|id| favorites.contains(&id))
-                })
-                .collect()
+            // Both the original row and its copy in Favorites count. Build
+            // membership once instead of scanning both lists for every row.
+            let mut ids: std::collections::HashSet<_> =
+                library.favorite_ids.iter().flatten().copied().collect();
+            if let Some(list) = library.favorites.and_then(|i| library.playlists.get(i)) {
+                ids.extend(list.ids.iter().copied());
+            }
+            playlist.ids.iter().map(|id| ids.contains(id)).collect()
         } else {
             Vec::new()
         };
@@ -493,6 +514,7 @@ impl PlaylistView {
                 None => track,
             }
         };
+        let art = crate::playlist_art::Summary::build(&tracks, spec.paths);
         let mut order: Vec<_> = (0..tracks.len()).collect();
         if sort == Sort::Format && !spec.sort_format.trim().is_empty() {
             let script = crate::title_format::Script::parse(spec.sort_format).ok();
@@ -515,52 +537,41 @@ impl PlaylistView {
                 })
             });
         } else if sort == Sort::Duration {
-            order.sort_by(
-                |&left, &right| match (tracks[left].duration, tracks[right].duration) {
-                    (Some(a), Some(b)) if descending => b.cmp(&a),
-                    (Some(a), Some(b)) => a.cmp(&b),
-                    (a, b) => a.is_none().cmp(&b.is_none()),
-                },
-            );
+            // Keep the comparison data contiguous instead of jumping between
+            // full metadata records on each comparison.
+            let durations: Vec<_> = tracks.iter().map(|track| track.duration).collect();
+            order.sort_by(|&left, &right| match (durations[left], durations[right]) {
+                (Some(a), Some(b)) if descending => b.cmp(&a),
+                (Some(a), Some(b)) => a.cmp(&b),
+                (a, b) => a.is_none().cmp(&b.is_none()),
+            });
         } else if sort != Sort::Added {
-            let keys: Vec<_> = tracks
-                .iter()
-                .map(|track| {
-                    let key = match sort {
-                        Sort::Artist => &track.artist,
-                        Sort::Album => &track.album,
-                        _ => &track.title,
-                    };
-                    (
-                        key.to_lowercase(),
-                        if sort == Sort::Album {
-                            track.album_artist.to_lowercase()
-                        } else {
-                            String::new()
-                        },
-                        track.title.to_lowercase(),
-                    )
-                })
-                .collect();
+            let keys: Vec<_> = tracks.iter().map(|track| track.sort_keys(sort)).collect();
             order.sort_by(|&left, &right| {
                 let (a, artist_a, title_a) = &keys[left];
                 let (b, artist_b, title_b) = &keys[right];
                 let directed = |o: std::cmp::Ordering| if descending { o.reverse() } else { o };
-                let primary = a.is_empty().cmp(&b.is_empty()).then(directed(a.cmp(b)));
-                if sort == Sort::Album && !a.is_empty() && !b.is_empty() {
+                let primary = a
+                    .is_empty()
+                    .cmp(&b.is_empty())
+                    .then_with(|| directed(a.cmp(b)));
+                if !primary.is_eq() || sort == Sort::Title {
+                    return primary;
+                }
+                if sort == Sort::Album && !a.is_empty() {
                     let l = &tracks[left];
                     let r = &tracks[right];
-                    primary
-                        .then(artist_a.cmp(artist_b))
-                        .then(l.disc.unwrap_or(1).cmp(&r.disc.unwrap_or(1)))
-                        .then(
+                    artist_a
+                        .cmp(artist_b)
+                        .then_with(|| l.disc.unwrap_or(1).cmp(&r.disc.unwrap_or(1)))
+                        .then_with(|| {
                             l.number
                                 .unwrap_or(u32::MAX)
-                                .cmp(&r.number.unwrap_or(u32::MAX)),
-                        )
-                        .then(title_a.cmp(title_b))
+                                .cmp(&r.number.unwrap_or(u32::MAX))
+                        })
+                        .then_with(|| title_a.cmp(title_b))
                 } else {
-                    primary.then(directed(title_a.cmp(title_b)))
+                    directed(title_a.cmp(title_b))
                 }
             });
         }
@@ -569,20 +580,20 @@ impl PlaylistView {
             .then(|| crate::title_format::Script::parse(spec.group_format).ok())
             .flatten();
         if let Some(group) = group {
-            let mut previous: Option<String> = None;
+            let mut previous = String::new();
             for &index in &order {
                 let label = group.format(&fields(index));
-                let label = label.trim();
-                if !label.is_empty() && previous.as_deref() != Some(label) {
-                    rows.push(PlaylistRow::Album(label.to_owned()));
+                if !label.trim().is_empty() && previous.trim() != label.trim() {
+                    rows.push(PlaylistRow::Album(label.trim().to_owned()));
                 }
-                previous = Some(label.to_owned());
+                previous = label;
                 rows.push(PlaylistRow::Track(index));
             }
             return Self {
                 tracks,
                 order,
                 rows,
+                art,
             };
         }
         let mut previous: Option<(&str, &str)> = None;
@@ -607,6 +618,7 @@ impl PlaylistView {
             tracks,
             order,
             rows,
+            art,
         }
     }
 
@@ -622,7 +634,7 @@ pub struct Library {
     /// First source entry per normalized path, excluding Favorites. Derived
     /// from `playlists` by `rebuild_locations()`, never serialized.
     #[serde(skip)]
-    path_sources: HashMap<String, TrackId>,
+    path_sources: HashMap<Box<str>, TrackId>,
     /// Favorites rows per normalized path. Derived the same way.
     #[serde(skip)]
     favorite_paths: HashMap<String, Vec<usize>>,
@@ -661,6 +673,9 @@ pub struct Library {
     pub muted: bool,
     pub volume_before_mute: f32,
     pub check_for_updates: bool,
+    pub automatic_updates: bool,
+    pub show_update_button: bool,
+    pub dismissed_update: Option<String>,
     pub track_artwork: bool,
     /// Title-format expression for the title column; empty keeps the
     /// built-in title with its artist link.
@@ -703,6 +718,21 @@ pub struct Library {
     pub rip_offset: i32,
     /// Spectrum bars beside the volume control. Off by default.
     pub spectrum: bool,
+    #[serde(default)]
+    pub mini_always_show: bool,
+    #[serde(default)]
+    pub artwork_accent: bool,
+    pub playlist_art: crate::playlist_art::Settings,
+    pub spectrum_width: u16,
+    pub spectrum_color: Option<[u8; 3]>,
+    #[serde(default)]
+    pub spectrum_mode: crate::visualize::Mode,
+    #[serde(default)]
+    pub spectrum_fast: bool,
+    #[serde(default)]
+    pub spectrum_smooth: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
     /// Draw the track's waveform in the seekbar. Off by default.
     pub waveform_seekbar: bool,
     /// Seconds two tracks overlap on an automatic change; 0 is off. Tracks
@@ -761,6 +791,9 @@ impl Default for Library {
             muted: false,
             volume_before_mute: 0.7,
             check_for_updates: true,
+            automatic_updates: true,
+            show_update_button: true,
+            dismissed_update: None,
             track_artwork: false,
             title_format: String::new(),
             columns: Vec::new(),
@@ -777,6 +810,15 @@ impl Default for Library {
             fpcalc_path: None,
             rip_offset: 0,
             spectrum: false,
+            mini_always_show: false,
+            artwork_accent: false,
+            playlist_art: Default::default(),
+            spectrum_width: 150,
+            spectrum_color: None,
+            spectrum_mode: Default::default(),
+            spectrum_fast: false,
+            spectrum_smooth: false,
+            reduce_motion: false,
             waveform_seekbar: false,
             crossfade_seconds: 0,
             layout: Default::default(),
@@ -793,6 +835,7 @@ impl Default for Library {
                 smart_query: None,
                 album_list: false,
                 watch_folder: None,
+                cover: Default::default(),
             }],
             selected: 0,
             shuffle: false,
@@ -823,51 +866,63 @@ impl Library {
     }
 
     pub fn rebuild_locations(&mut self) {
-        let mut locations = HashMap::new();
-        let mut path_sources = HashMap::new();
+        let count = self.playlists.iter().map(|list| list.tracks.len()).sum();
+        let mut locations = HashMap::with_capacity(count);
+        // Repeated paths in multiple playlists share one source entry.
+        let largest = self
+            .playlists
+            .iter()
+            .enumerate()
+            .filter(|(list, _)| Some(*list) != self.favorites)
+            .map(|(_, playlist)| playlist.tracks.len())
+            .max()
+            .unwrap_or(0);
+        let mut path_sources = HashMap::with_capacity(largest);
         let mut favorite_paths = HashMap::new();
-        let mut all_ids: Vec<Vec<TrackId>> = Vec::with_capacity(self.playlists.len());
-        for (list, playlist) in self.playlists.iter().enumerate() {
-            let mut ids = Vec::with_capacity(playlist.tracks.len());
-            for (index, _) in playlist.tracks.iter().enumerate() {
-                let id = playlist
-                    .ids
-                    .get(index)
-                    .copied()
-                    .filter(|id| !locations.contains_key(id))
-                    .unwrap_or_else(|| {
-                        loop {
-                            let candidate = TrackId(rand::random());
-                            if !locations.contains_key(&candidate)
-                                && !all_ids.iter().flatten().any(|used| *used == candidate)
-                                && !playlist.ids.contains(&candidate)
-                            {
-                                break candidate;
-                            }
-                        }
+        // Only old or damaged playlists need the set of IDs reserved for later rows.
+        for (list, playlist) in self.playlists.iter_mut().enumerate() {
+            let mut reserved = None;
+            playlist.ids.truncate(playlist.tracks.len());
+            for (index, path) in playlist.tracks.iter().enumerate() {
+                let position = (list, index);
+                let id = if let Some(&id) = playlist.ids.get(index)
+                    && let std::collections::hash_map::Entry::Vacant(slot) = locations.entry(id)
+                {
+                    slot.insert(position);
+                    id
+                } else {
+                    let existing = reserved.get_or_insert_with(|| {
+                        playlist
+                            .ids
+                            .iter()
+                            .copied()
+                            .collect::<std::collections::HashSet<_>>()
                     });
-                locations.insert(id, (list, index));
-                ids.push(id);
-            }
-            if Some(list) == self.favorites {
-                for (index, path) in playlist.tracks.iter().enumerate() {
+                    let id = loop {
+                        let candidate = TrackId(rand::random());
+                        if !locations.contains_key(&candidate) && !existing.contains(&candidate) {
+                            break candidate;
+                        }
+                    };
+                    if let Some(slot) = playlist.ids.get_mut(index) {
+                        *slot = id;
+                    } else {
+                        playlist.ids.push(id);
+                    }
+                    locations.insert(id, position);
+                    id
+                };
+                if Some(list) == self.favorites {
                     favorite_paths
                         .entry(path_key(path))
                         .or_insert_with(Vec::new)
                         .push(index);
-                }
-            } else {
-                for (index, path) in playlist.tracks.iter().enumerate() {
-                    if let Some(&id) = ids.get(index) {
-                        // source_id() historically returns the first match.
-                        path_sources.entry(path_key(path)).or_insert(id);
-                    }
+                } else {
+                    path_sources
+                        .entry(path_key(path).into_boxed_str())
+                        .or_insert(id);
                 }
             }
-            all_ids.push(ids);
-        }
-        for (playlist, ids) in self.playlists.iter_mut().zip(all_ids) {
-            playlist.ids = ids;
         }
         self.locations = locations;
         self.path_sources = path_sources;
@@ -967,6 +1022,10 @@ impl Library {
             Err(error) => return Err(error),
         };
         let mut data: Self = serde_json::from_slice(&bytes)?;
+        data.theme.upgrade_xp();
+        for saved in &mut data.named_themes {
+            saved.theme.upgrade_xp();
+        }
         if !data.library_desk_theme_seen {
             if data.theme == crate::theme::Theme::STUDIO {
                 data.theme = crate::theme::Theme::LIBRARY_DESK;
@@ -1023,13 +1082,14 @@ impl Library {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         });
         self.favorites = Some(index);
         index
     }
 
     fn source_id(&self, path: &Path) -> Option<TrackId> {
-        self.path_sources.get(&path_key(path)).copied()
+        self.path_sources.get(path_key(path).as_str()).copied()
     }
 
     pub fn migrate_favorite_ids(&mut self) {
@@ -1038,8 +1098,11 @@ impl Library {
         };
         // Rebuild unconditionally: a saved file can have the right length but
         // stale IDs, which would mark tracks as favorites without a Favorites row.
-        let tracks = self.playlists[index].tracks.clone();
-        self.favorite_ids = tracks.iter().map(|path| self.source_id(path)).collect();
+        self.favorite_ids = self.playlists[index]
+            .tracks
+            .iter()
+            .map(|path| self.source_id(path))
+            .collect();
     }
 
     pub fn favorite_id_entries(&self, id: TrackId) -> Vec<usize> {
@@ -1518,6 +1581,36 @@ mod view_format_tests {
     }
 
     #[test]
+    fn indexed_and_unindexed_sorting_agree() {
+        let mut tracks = vec![
+            track("Öl", "Second", "Åsa"),
+            track("öl", "second", "Åsa"),
+            track("Alpha", "", "Zoë"),
+            track("", "First", "A"),
+            track("Z\0a", "First", "A"),
+            track("Blue", "First", "A"),
+        ];
+        for item in &mut tracks {
+            item.artist.clone_from(&item.album_artist);
+        }
+        let mut indexed = tracks.clone();
+        for row in &mut indexed {
+            row.prepare_search(std::path::Path::new("x.flac"));
+        }
+        for sort in [Sort::Title, Sort::Artist, Sort::Album] {
+            for descending in [false, true] {
+                let sorted = PlaylistView::build(indexed.clone(), sort, descending);
+                assert_eq!(
+                    sorted.order,
+                    PlaylistView::build(tracks.clone(), sort, descending).order
+                );
+                let position = |id| sorted.order.iter().position(|&i| i == id).unwrap();
+                assert!(position(0) < position(1));
+            }
+        }
+    }
+
+    #[test]
     fn natural_order_compares_digit_runs_as_numbers() {
         use std::cmp::Ordering::*;
         assert_eq!(natural_cmp("track 9", "track 10"), Less);
@@ -1555,6 +1648,32 @@ mod view_format_tests {
             PlaylistView::build_with(tracks, &spec(true)).order,
             [0, 1, 2]
         );
+    }
+
+    #[test]
+    fn favorite_grouping_matches_source_and_favorites_rows() {
+        let mut library = Library::default();
+        library.playlists[0].tracks = vec!["a.flac".into(), "b.flac".into()];
+        library.rebuild_locations();
+        library.add_favorite(Path::new("b.flac"));
+        library.group_format = "$if(%favorite%,Liked,Other)".into();
+        let listening = crate::listening::Listening::default();
+        for (index, expected) in [
+            (0, vec!["Other", "Liked"]),
+            (library.favorites.unwrap(), vec!["Liked"]),
+        ] {
+            let tracks = vec![TrackInfo::default(); library.playlists[index].tracks.len()];
+            let view = PlaylistView::for_list(tracks, &library, &listening, index);
+            let labels: Vec<_> = view
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    PlaylistRow::Album(label) => Some(label.as_str()),
+                    PlaylistRow::Track(_) => None,
+                })
+                .collect();
+            assert_eq!(labels, expected);
+        }
     }
 
     #[test]
@@ -1971,6 +2090,7 @@ mod tests {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         });
 
         assert_eq!(library.unique_playlist_name("Favorites"), "Favorites (2)");

@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, Visuals};
+use eframe::egui::{self, Color32, Visuals};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -211,6 +211,38 @@ impl Theme {
         ..Self::DEFAULT_STYLE
     };
 
+    const XP: Self = Self {
+        background: [255, 255, 255],
+        surface: [228, 238, 253],
+        text: [21, 48, 89],
+        accent: [16, 85, 180],
+        corner_radius: 8,
+        accent_strength_percent: 21,
+        ..Self::DEFAULT_STYLE
+    };
+
+    const OLD_XP: Self = Self {
+        background: [210, 232, 255],
+        surface: [126, 184, 237],
+        text: [0, 42, 104],
+        accent: [56, 151, 56],
+        density: Density::Compact,
+        corner_radius: 6,
+        high_contrast: true,
+        ..Self::DEFAULT_STYLE
+    };
+
+    pub fn upgrade_xp(&mut self) {
+        if *self == Self::OLD_XP {
+            *self = Self::XP;
+        }
+    }
+
+    // Keep the decorative chrome when changing density, type size or accent.
+    pub fn is_xp(self) -> bool {
+        self.background == Self::XP.background && self.surface == Self::XP.surface
+    }
+
     pub const PRESETS: [(&'static str, Self); 10] = [
         ("Library Desk", Self::LIBRARY_DESK),
         ("Studio", Self::STUDIO),
@@ -287,19 +319,7 @@ impl Theme {
                 ..Self::DEFAULT_STYLE
             },
         ),
-        (
-            "Windows XP",
-            Self {
-                background: [210, 232, 255],
-                surface: [126, 184, 237],
-                text: [0, 42, 104],
-                accent: [56, 151, 56],
-                density: Density::Compact,
-                corner_radius: 6,
-                high_contrast: true,
-                ..Self::DEFAULT_STYLE
-            },
-        ),
+        ("Windows XP", Self::XP),
     ];
 
     const DEFAULT_STYLE: Self = Self {
@@ -380,6 +400,28 @@ impl Theme {
         visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
         visuals.widgets.active.corner_radius =
             eframe::egui::CornerRadius::same(corner_radius.saturating_sub(3));
+        visuals.widgets.open = visuals.widgets.hovered;
+        visuals.widgets.open.fg_stroke.color = text;
+        visuals.widgets.active.bg_stroke.color = accent;
+        if self.is_xp() {
+            visuals.window_stroke.color = color([151, 180, 218]);
+            visuals.widgets.open.weak_bg_fill = color([197, 220, 251]);
+            visuals.widgets.open.bg_fill = color([197, 220, 251]);
+            visuals.widgets.open.fg_stroke.color = text;
+            visuals.widgets.noninteractive.bg_stroke.color = color([200, 217, 240]);
+            visuals.weak_text_color = Some(color(blend(self.text, self.surface, 0.26)));
+            visuals.text_edit_bg_color = Some(Color32::WHITE);
+            visuals.widgets.inactive.bg_fill = Color32::WHITE;
+            visuals.widgets.inactive.weak_bg_fill = color([246, 250, 255]);
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, color([140, 169, 207]));
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, color([222, 147, 32]));
+            visuals.widgets.hovered.weak_bg_fill = color([255, 241, 202]);
+            visuals.widgets.hovered.bg_fill = color([255, 246, 222]);
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+            visuals.widgets.inactive.fg_stroke.color = text;
+            visuals.widgets.hovered.fg_stroke.color = text;
+            visuals.widgets.active.fg_stroke.color = text;
+        }
         visuals
     }
 
@@ -389,6 +431,102 @@ impl Theme {
             color(blend(self.text, self.accent, 0.18)),
         )
     }
+}
+
+/// Bounded sampling of already decoded pixels. No resizing, allocation or I/O.
+pub(crate) fn sample_accent(image: &image::RgbaImage) -> Option<[u8; 3]> {
+    let (w, h) = image.dimensions();
+    let mut total = [0u32; 3];
+    let mut weight = 0;
+    for y in (0..h).step_by(h.div_ceil(24).max(1) as usize) {
+        for x in (0..w).step_by(w.div_ceil(24).max(1) as usize) {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            let chroma = r.max(g).max(b) - r.min(g).min(b);
+            if a < 160 || chroma < 32 {
+                continue;
+            }
+            for (sum, c) in total.iter_mut().zip([r, g, b]) {
+                *sum += u32::from(c) * u32::from(chroma);
+            }
+            weight += u32::from(chroma);
+        }
+    }
+    (weight > 0).then(|| total.map(|sum| (sum / weight) as u8))
+}
+
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let l = |v: [u8; 3]| {
+        let [r, g, b] = v.map(|c| {
+            let v = f32::from(c) / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (l(a), l(b));
+    a.max(b) / a.min(b)
+}
+
+impl crate::Player {
+    pub(crate) fn update_accent(&mut self, ctx: &egui::Context) {
+        let mut theme = self.display_theme();
+        self.playlist_art.theme_accent = theme.accent;
+        if let Some(sample) = if self.library.playlist_art.accent {
+            let i = self.library.selected;
+            self.playlist_art.accent(
+                ctx,
+                &self.library.playlists[i],
+                self.views.get(&i),
+                self.library.favorites == Some(i),
+            )
+        } else if self.library.artwork_accent {
+            self.playing
+                .as_ref()
+                .and_then(crate::Playing::cover)
+                .and_then(|c| c.accent)
+        } else {
+            None
+        } && let Some(accent) = [
+            sample,
+            blend(sample, theme.text, 0.33),
+            blend(sample, theme.text, 0.6),
+        ]
+        .into_iter()
+        .find(|&c| contrast(c, theme.background) >= 3. && contrast(c, theme.surface) >= 3.)
+        {
+            theme.accent = accent;
+        }
+        if !self.library.playlist_art.accent {
+            self.playlist_art.theme_accent = theme.accent;
+        }
+        if ctx.style().visuals.selection.stroke.color != color(theme.accent) {
+            ctx.set_visuals(theme.visuals());
+        }
+    }
+    pub(crate) fn display_theme(&self) -> Theme {
+        self.theme_draft
+            .as_ref()
+            .map_or(self.library.theme, |draft| draft.theme)
+    }
+}
+
+/// Each pair of vertices forms a horizontal colour stop across the panel.
+pub fn gradient(painter: &egui::Painter, rect: egui::Rect, stops: &[(f32, [u8; 3])]) {
+    let mut mesh = egui::Mesh::default();
+    for &(fraction, rgb) in stops {
+        let y = rect.top() + rect.height() * fraction;
+        let next = mesh.vertices.len() as u32;
+        mesh.colored_vertex(egui::pos2(rect.left(), y), color(rgb));
+        mesh.colored_vertex(egui::pos2(rect.right(), y), color(rgb));
+        if next >= 2 {
+            mesh.add_triangle(next - 2, next - 1, next);
+            mesh.add_triangle(next, next - 1, next + 1);
+        }
+    }
+    painter.add(mesh);
 }
 
 impl Default for Theme {
@@ -412,6 +550,23 @@ fn blend(base: [u8; 3], other: [u8; 3], amount: f32) -> [u8; 3] {
 mod tests {
     use super::{NamedTheme, Theme};
     use crate::{ThemeDraft, background};
+
+    #[test]
+    fn only_the_original_xp_preset_is_upgraded() {
+        let mut original = Theme::OLD_XP;
+        original.upgrade_xp();
+        assert!(original == Theme::XP);
+        let mut custom = Theme {
+            font_scale_percent: 112,
+            ..Theme::OLD_XP
+        };
+        custom.upgrade_xp();
+        assert_eq!(custom.font_scale_percent, 112);
+        assert!(custom.surface == Theme::OLD_XP.surface);
+        for (name, preset) in Theme::PRESETS {
+            assert_eq!(preset.is_xp(), name == "Windows XP");
+        }
+    }
 
     fn draft() -> ThemeDraft {
         ThemeDraft {

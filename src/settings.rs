@@ -42,236 +42,78 @@ impl Player {
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
-            .default_width(480.0)
+            .default_width(754.0)
+            .default_height(530.)
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (section, label) in [
-                        (Page::General, "General"),
-                        (Page::Audio, "Audio"),
-                        (Page::Playback, "Playback"),
-                        (Page::Appearance, "Appearance"),
-                        (Page::Columns, "Columns"),
-                        (Page::Hotkeys, "Hotkeys"),
-                        (Page::Converter, "Converter"),
-                        (Page::Integrations, "Integrations"),
-                        (Page::About, "About"),
-                    ] {
-                        ui.selectable_value(&mut page, section, label);
-                    }
-                });
-                ui.separator();
-                match page {
-                    Page::General => {
-                        changed |= ui
-                            .checkbox(&mut self.library.media_keys, "Use keyboard media keys")
-                            .changed();
-                        self.media_key_status(ui);
-                        ui.separator();
-                        if cfg!(windows) {
-                            ui.heading("Open from Windows");
-                            ui.weak(
-                                "Register the audio types Rust Player can play, then double-click a file in Explorer.",
-                            );
-                        } else {
-                            ui.heading("Open from the file manager");
-                            ui.weak(
-                                "Adds Rust Player to your applications menu and makes it the default for the audio types it can play.",
-                            );
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Set as default audio player").clicked() {
-                                self.file_assoc_status = match crate::file_assoc::register() {
-                                    Ok(()) => {
-                                        "Registered. Double-click an audio file to play it here."
-                                            .into()
-                                    }
-                                    Err(error) => format!("Could not register: {error}"),
-                                };
-                            }
-                            if ui.button("Remove association").clicked() {
-                                self.file_assoc_status = match crate::file_assoc::unregister() {
-                                    Ok(()) => "Association removed.".into(),
-                                    Err(error) => format!("Could not remove: {error}"),
-                                };
-                            }
-                            if ui.button("Check status").clicked() {
-                                self.file_assoc_status = if crate::file_assoc::is_registered() {
-                                    "Rust Player is the current default for supported audio files."
-                                        .into()
-                                } else {
-                                    "Rust Player is not the current default for audio files."
-                                        .into()
-                                };
+                let height = (ctx.content_rect().height() - 112.0).clamp(180.0, 590.0);
+                let wide = ui.available_width() >= 610.0
+                    && height >= 9.0 * (ui.spacing().interact_size.y + 3.0) + 60.0;
+                let pages = [
+                    (Page::General, "General"),
+                    (Page::Audio, "Audio"),
+                    (Page::Playback, "Playback"),
+                    (Page::Appearance, "Appearance"),
+                    (Page::Columns, "Columns"),
+                    (Page::Hotkeys, "Hotkeys"),
+                    (Page::Converter, "Converter"),
+                    (Page::Integrations, "Integrations"),
+                    (Page::About, "About"),
+                ];
+                if !wide {
+                    let current = pages.iter().find(|(id, _)| *id == page).unwrap().1;
+                    egui::ComboBox::from_id_salt("settings navigation")
+                        .width(ui.available_width())
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (section, label) in pages {
+                                ui.selectable_value(&mut page, section, label);
                             }
                         });
-                        if !self.file_assoc_status.is_empty() {
-                            ui.label(&self.file_assoc_status);
-                        }
-                        ui.separator();
-                        ui.heading("Updates");
-                        changed |= ui
-                            .checkbox(
-                                &mut self.library.check_for_updates,
-                                "Check for updates when Rust Player starts",
-                            )
-                            .changed();
-                        if ui.button("Check now").clicked() {
-                            self.updater.check(ctx, env!("CARGO_PKG_VERSION"));
-                        }
-                        match &self.updater {
-                            crate::update::State::Idle => {
-                                ui.weak("Updates are checked on GitHub. Downloads always require confirmation.");
-                            }
-                            crate::update::State::Checking(_) => {
-                                ui.weak("Checking GitHub for updates…");
-                            }
-                            crate::update::State::UpToDate => {
-                                ui.weak("Rust Player is up to date.");
-                            }
-                            crate::update::State::Available(release) => {
-                                let release = release.clone();
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(format!("{} is available.", release.version));
-                                    if ui.button("Release notes").clicked() {
-                                        ctx.open_url(egui::OpenUrl::new_tab(&release.page_url));
-                                    }
-                                    if ui.button("Download update").clicked() {
-                                        self.updater.download(ctx);
-                                    }
-                                });
-                            }
-                            crate::update::State::Downloading(_) => {
-                                ui.weak("Downloading and verifying the update…");
-                            }
-                            crate::update::State::Ready(_) => {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label("Verified update ready.");
-                                    if ui.button("Install and restart").clicked() {
-                                        match self.updater.install() {
-                                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                                            Err(error) => self.status = error,
-                                        }
-                                    }
-                                });
-                            }
-                            crate::update::State::Installing => {
-                                ui.weak("Installing the update; Rust Player will restart…");
-                            }
-                            crate::update::State::Failed(error) => {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                        }
-                    }
-                    Page::Audio => {
-                        let height = (ctx.content_rect().height() - 120.0).clamp(100.0, 560.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("audio settings")
-                            .max_height(height)
-                            .show(ui, |ui| self.audio_settings(ui));
-                    }
-                    Page::Playback => {
-                        changed |= self.gapless_settings(ui);
-                        changed |= self.format_settings(ui);
-                        changed |= ui
-                            .checkbox(
-                                &mut self.library.restore_last_track,
-                                "Restore last track and position on startup",
-                            )
-                            .changed();
-                        changed |= ui
-                            .checkbox(
-                                &mut self.library.restart_track_on_previous,
-                                "Restart the current track when pressing Previous after 3 seconds",
-                            )
-                            .changed();
-                    }
-                    Page::Appearance => {
-                        changed |= self.layout_settings(ui);
-                        changed |= ui.checkbox(&mut self.library.track_artwork, "Show album covers beside track titles").changed();
-                        changed |= ui
-                            .checkbox(&mut self.library.spectrum, "Show a spectrum beside the volume")
-                            .on_hover_text("Redraws about 30 times a second while music plays")
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.library.waveform_seekbar, "Show the waveform in the seekbar")
-                            .on_hover_text("Each track is read once in the background; the result is kept for next time")
-                            .changed();
-                        self.begin_theme_edit();
-                        self.theme_editor(ui);
-                    }
-                    Page::Columns => {
-                        let height = (ctx.content_rect().height() - 120.0).clamp(100.0, 560.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("column settings")
-                            .max_height(height)
-                            .show(ui, |ui| changed |= self.column_settings(ui));
-                    }
-                    Page::Hotkeys => {
-                        let height = (ctx.content_rect().height() - 120.0).clamp(100.0, 560.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("hotkey settings")
-                            .max_height(height)
-                            .show(ui, |ui| {
-                                changed |= self.hotkey_settings(ui);
-                                ui.add_space(12.0);
-                                changed |= self.window_shortcut_settings(ui);
-                            });
-                    }
-                    Page::Converter => {
-                        if self.converter_settings(ui) {
-                            changed = true;
-                            // The decoder uses the converter's FFmpeg path.
-                            crate::audio::ffmpeg::apply(
-                                self.library.ffmpeg_decoding,
-                                &self.library.converter,
-                            );
-                        }
-                    }
-                    Page::Integrations => {
-                        self.online_lyrics_setting(ui);
-                        changed |= ui
-                            .checkbox(
-                                &mut self.library.auto_save_lyrics,
-                                "Save lyrics found online next to the track",
-                            )
-                            .on_hover_text(
-                                "Writes a .lrc (synced) or .txt file beside the audio file. \
-                                 An existing lyrics file is never replaced.",
-                            )
-                            .changed();
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Discord").clicked() {
-                                self.dialogs.discord_settings = true;
-                            }
-                            if ui.button("Plugins").clicked() {
-                                self.dialogs.plugins_open = true;
-                            }
-                        });
-                        ui.separator();
-                        self.tag_source_settings(ui);
-                        ui.separator();
-                        self.lastfm_settings(ui);
-                        ui.separator();
-                        changed |= self.remote_settings(ui);
-                        ui.separator();
-                        changed |= self.dlna_settings(ui);
-                    }
-                    Page::About => {
-                        ui.label(concat!("Rust Player ", env!("CARGO_PKG_VERSION")));
-                        self.diagnostic_settings(ui);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("GitHub").clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(crate::PROJECT_URL));
-                            }
-                            if ui.button("Report a bug").clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
-                            }
-                        });
-                        ui.weak(
-                            "Use Copy diagnostics to include audio format details in a bug report.",
-                        );
-                    }
                 }
+                ui.horizontal_top(|ui| {
+                    if wide {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(156.0, height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(156.0);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for (section, label) in pages {
+                                    if matches!(section, Page::Appearance | Page::Converter) {
+                                        ui.add_space(6.0);
+                                        ui.separator();
+                                        ui.add_space(6.0);
+                                    }
+                                    if crate::navigation_item(ui, page == section, label).clicked()
+                                    {
+                                        page = section;
+                                    }
+                                }
+                            },
+                        );
+                        ui.separator();
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        if wide {
+                            let name = pages
+                                .iter()
+                                .find(|(section, _)| *section == page)
+                                .map_or("", |(_, name)| *name);
+                            ui.label(egui::RichText::new(name).size(22.).strong());
+                            ui.add_space(3.);
+                            ui.separator();
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings page", page as u8))
+                            .auto_shrink([false, false])
+                            .max_height((height - if wide { 50. } else { 44. }).max(120.))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 9.;
+                                changed |= self.settings_page(ui, page);
+                            });
+                    });
+                });
             });
         if page != Page::Hotkeys || !open {
             self.hotkey_recording = None;
@@ -283,6 +125,342 @@ impl Player {
         if changed {
             self.save();
         }
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui, page: Page) -> bool {
+        let ctx = &ui.ctx().clone();
+        // Keep unchecked boxes and radio buttons visible on low-contrast surfaces.
+        let border = ui.visuals().window_stroke.color;
+        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+        let mut changed = false;
+        match page {
+            Page::General => {
+                changed |= ui
+                    .checkbox(&mut self.library.media_keys, "Use keyboard media keys")
+                    .changed();
+                self.media_key_status(ui);
+                ui.separator();
+                if cfg!(windows) {
+                    ui.heading("Open from Windows");
+                    ui.weak("Register supported formats to open tracks from Explorer.");
+                } else {
+                    ui.heading("Open from the file manager");
+                    ui.weak("Add Rust Player to the applications menu and make it the default for supported formats.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Set as default audio player").clicked() {
+                        self.file_assoc_status = match crate::file_assoc::register() {
+                            Ok(()) => {
+                                "Registered. Double-click an audio file to play it here.".into()
+                            }
+                            Err(error) => format!("Could not register: {error}"),
+                        };
+                    }
+                    if ui.button("Remove association").clicked() {
+                        self.file_assoc_status = match crate::file_assoc::unregister() {
+                            Ok(()) => "Association removed.".into(),
+                            Err(error) => format!("Could not remove: {error}"),
+                        };
+                    }
+                    if ui.button("Check status").clicked() {
+                        self.file_assoc_status = if crate::file_assoc::is_registered() {
+                            "Rust Player is the current default for supported audio files.".into()
+                        } else {
+                            "Rust Player is not the current default for audio files.".into()
+                        };
+                    }
+                });
+                if !self.file_assoc_status.is_empty() {
+                    ui.label(&self.file_assoc_status);
+                }
+                ui.separator();
+                ui.heading("Updates");
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.check_for_updates,
+                        "Check for updates when Rust Player starts",
+                    )
+                    .changed();
+                changed |= ui
+                    .add_enabled(
+                        self.library.check_for_updates,
+                        egui::Checkbox::new(
+                            &mut self.library.automatic_updates,
+                            "Automatically download and install updates on exit",
+                        ),
+                    )
+                    .changed();
+                ui.weak("Automatic updates require startup checks. Verified updates install when you close the player.");
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.show_update_button,
+                        "Show update button in the header",
+                    )
+                    .changed();
+                if self.library.show_update_button
+                    && self.library.dismissed_update.is_some()
+                    && ui.small_button("Restore dismissed update button").clicked()
+                {
+                    self.library.dismissed_update = None;
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        !matches!(
+                            self.updater,
+                            crate::update::State::Checking(_)
+                                | crate::update::State::Downloading(_)
+                                | crate::update::State::Ready(_)
+                                | crate::update::State::Installing
+                        ),
+                        egui::Button::new("Check now"),
+                    )
+                    .clicked()
+                {
+                    self.updater.check(ctx, env!("CARGO_PKG_VERSION"));
+                }
+                match &self.updater {
+                    crate::update::State::Idle => {
+                        ui.weak("Checks GitHub for newer stable releases.");
+                    }
+                    crate::update::State::Checking(_) => {
+                        ui.weak("Checking GitHub for updates…");
+                    }
+                    crate::update::State::UpToDate => {
+                        ui.weak("Rust Player is up to date.");
+                    }
+                    crate::update::State::Available(release) => {
+                        let release = release.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{} is available.", release.version));
+                            if ui.button("Release notes").clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(&release.page_url));
+                            }
+                            if ui.button("Update and restart").clicked() {
+                                self.update_now(ctx);
+                            }
+                        });
+                    }
+                    crate::update::State::Downloading(_) => {
+                        ui.weak("Downloading and verifying the update…");
+                        if self.update_controls.restart_requested
+                            && ui.button("Cancel restart").clicked()
+                        {
+                            self.update_controls.restart_requested = false;
+                        }
+                    }
+                    crate::update::State::Ready(_) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(if self.library.auto_install_enabled() {
+                                "Verified update will install on exit."
+                            } else {
+                                "Verified update ready."
+                            });
+                            if ui.button("Install and restart").clicked() {
+                                self.update_now(ctx);
+                            }
+                        });
+                    }
+                    crate::update::State::Installing => {
+                        ui.weak("Installing the update; Rust Player will restart…");
+                    }
+                    crate::update::State::Failed(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                }
+            }
+            Page::Audio => {
+                self.audio_settings(ui);
+            }
+            Page::Playback => {
+                changed |= self.gapless_settings(ui);
+                changed |= self.format_settings(ui);
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.restore_last_track,
+                        "Restore last track and position on startup",
+                    )
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.restart_track_on_previous,
+                        "Restart the current track when pressing Previous after 3 seconds",
+                    )
+                    .changed();
+            }
+            Page::Appearance => {
+                changed |= self.layout_settings(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Accent source");
+                    let mut source = if self.library.playlist_art.accent {
+                        2
+                    } else {
+                        usize::from(self.library.artwork_accent)
+                    };
+                    for (i, label) in ["Theme", "Album artwork", "Playlist cover"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if ui.selectable_value(&mut source, i, label).changed() {
+                            self.library.artwork_accent = i == 1;
+                            self.library.playlist_art.accent = i == 2;
+                            changed = true;
+                        }
+                    }
+                });
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.playlist_art.header,
+                        "Show playlist cover and duration in header",
+                    )
+                    .changed();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Playlist covers");
+                    for (size, label) in [(0, "Off"), (24, "Small"), (30, "Medium"), (42, "Large")]
+                    {
+                        changed |= ui
+                            .selectable_value(&mut self.library.playlist_art.size, size, label)
+                            .changed();
+                    }
+                });
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.mini_always_show,
+                        "Mini player · Always show controls",
+                    )
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.library.reduce_motion, "Reduce motion")
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.track_artwork,
+                        "Show album covers beside track titles",
+                    )
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.spectrum,
+                        "Show a spectrum beside the volume",
+                    )
+                    .on_hover_text("Redraws about 30 times a second while music plays")
+                    .changed();
+                if self.library.spectrum {
+                    use crate::visualize::Mode;
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut self.library.spectrum_width, 60..=220)
+                                    .text("Width"),
+                            )
+                            .changed();
+                        let mut rgb = self.library.spectrum_color.unwrap_or_else(|| {
+                            ui.visuals().selection.stroke.color.to_array()[..3]
+                                .try_into()
+                                .unwrap()
+                        });
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            self.library.spectrum_color = Some(rgb);
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_label(self.library.spectrum_color.is_none(), "Use accent")
+                            .clicked()
+                        {
+                            self.library.spectrum_color = None;
+                            changed = true;
+                        }
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        for (mode, label) in [
+                            (Mode::Bars, "Bars"),
+                            (Mode::Line, "Line"),
+                            (Mode::Oscilloscope, "Oscilloscope"),
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut self.library.spectrum_mode, mode, label)
+                                .changed();
+                        }
+                        changed |= ui
+                            .checkbox(&mut self.library.spectrum_fast, "60 FPS")
+                            .changed();
+                        if self.library.spectrum_mode != Mode::Oscilloscope {
+                            changed |= ui
+                                .checkbox(&mut self.library.spectrum_smooth, "Smooth decay")
+                                .changed();
+                        }
+                    });
+                }
+                changed |= ui
+                            .checkbox(&mut self.library.waveform_seekbar, "Show the waveform in the seekbar")
+                            .on_hover_text("Each track is read once in the background; the result is kept for next time")
+                            .changed();
+                self.begin_theme_edit();
+                self.theme_editor(ui);
+            }
+            Page::Columns => {
+                changed |= self.column_settings(ui);
+            }
+            Page::Hotkeys => {
+                changed |= self.hotkey_settings(ui);
+                ui.add_space(12.0);
+                changed |= self.window_shortcut_settings(ui);
+            }
+            Page::Converter => {
+                if self.converter_settings(ui) {
+                    changed = true;
+                    // The decoder uses the converter's FFmpeg path.
+                    crate::audio::ffmpeg::apply(
+                        self.library.ffmpeg_decoding,
+                        &self.library.converter,
+                    );
+                }
+            }
+            Page::Integrations => {
+                self.online_lyrics_setting(ui);
+                changed |= ui
+                    .checkbox(
+                        &mut self.library.auto_save_lyrics,
+                        "Save lyrics found online next to the track",
+                    )
+                    .on_hover_text(
+                        "Writes a .lrc (synced) or .txt file beside the audio file. \
+                                 An existing lyrics file is never replaced.",
+                    )
+                    .changed();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Discord").clicked() {
+                        self.dialogs.discord_settings = true;
+                    }
+                    if ui.button("Plugins").clicked() {
+                        self.dialogs.plugins_open = true;
+                    }
+                });
+                ui.separator();
+                self.tag_source_settings(ui);
+                ui.separator();
+                self.lastfm_settings(ui);
+                ui.separator();
+                changed |= self.remote_settings(ui);
+                ui.separator();
+                changed |= self.dlna_settings(ui);
+            }
+            Page::About => {
+                ui.label(concat!("Rust Player ", env!("CARGO_PKG_VERSION")));
+                self.diagnostic_settings(ui);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("GitHub").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::PROJECT_URL));
+                    }
+                    if ui.button("Report a bug").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
+                    }
+                });
+                ui.weak("Use Copy diagnostics to include audio format details in a bug report.");
+            }
+        }
+        changed
     }
 
     fn layout_settings(&mut self, ui: &mut egui::Ui) -> bool {

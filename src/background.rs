@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EXTENSIONS: &[&str] = &[
+pub(crate) const EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico",
 ];
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -239,12 +239,14 @@ pub fn copy_to_profile(source: &Path, library_path: &Path) -> io::Result<PathBuf
 
 pub struct Cover {
     pub texture: egui::TextureHandle,
+    pub accent: Option<[u8; 3]>,
     pixels: Arc<image::RgbaImage>,
 }
 
 impl Cover {
     pub fn new(ctx: &egui::Context, pixels: image::RgbaImage) -> Self {
         Self {
+            accent: crate::theme::sample_accent(&pixels),
             texture: texture(ctx, &pixels),
             pixels: Arc::new(pixels),
         }

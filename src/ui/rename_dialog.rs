@@ -423,6 +423,7 @@ impl Player {
         self.library_generation += 1;
         self.invalidate_search();
         self.thumbs.invalidate_all();
+        self.playlist_art.clear();
         self.save();
         self.sync_cache_paths();
         if listening {

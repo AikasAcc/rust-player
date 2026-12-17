@@ -100,6 +100,40 @@ pub fn copy_verified<R: Read, W: Write>(
     Ok(())
 }
 
+/// Hash only regular, stable files. Cancel promptly between blocks.
+pub(crate) fn file_hash(
+    path: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    if !before.is_file() {
+        return None;
+    }
+    let mut h = Hasher::new().ok()?;
+    let mut buf = [0; 65536];
+    let mut total = 0;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        h.update(&buf[..n]).ok()?;
+    }
+    let after = path.metadata().ok()?;
+    if total != before.len()
+        || before.len() != after.len()
+        || before.modified().ok()? != after.modified().ok()?
+    {
+        return None;
+    }
+    h.finish().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;

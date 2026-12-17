@@ -52,6 +52,9 @@ impl Player {
             return;
         };
         let next = (|| {
+            if self.sleep.at_end(playing.id) {
+                return None;
+            }
             let crossfade = self.library.crossfade_seconds;
             if !self.library.gapless && crossfade == 0 {
                 return None;
@@ -174,6 +177,7 @@ impl Player {
             let position = playing.sink.get_pos();
             self.show_track(id, playing.sink, ctx);
             if let Some(playing) = &mut self.playing {
+                playing.stats_pos = playing.sink.listened();
                 playing.lastfm.rebase(event.listened_at_boundary);
             }
             self.save_playback(position);

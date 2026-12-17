@@ -1,6 +1,6 @@
 [package]
 name = "rust-player"
-version = "0.10.0"
+version = "0.11.0-rc10"
 default-run = "rust-player"
 edition = "2024"
 license = "MIT"
@@ -77,6 +77,7 @@ egui-winit = { version = "0.33", default-features = false, features = ["accesski
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "util"] }
 
 [features]
+ui-capture = []
 # ASIO output. Needs Steinberg's ASIO SDK and LLVM at build time; see the
 # README. Release builds leave it off.
 asio = ["cpal/asio"]

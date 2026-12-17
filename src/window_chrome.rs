@@ -192,7 +192,7 @@ pub(super) fn title_drag(ui: &Ui, rect: Rect) {
     }
 }
 
-pub(super) fn buttons(ui: &mut Ui) {
+pub(super) fn buttons(ui: &mut Ui, xp: bool) {
     let maximized = maximized(ui.ctx());
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
@@ -220,7 +220,28 @@ pub(super) fn buttons(ui: &mut Ui) {
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             let painter = ui.painter();
             let mut color = ui.visuals().weak_text_color();
-            if response.hovered() || response.has_focus() {
+            if xp {
+                let fill = match (index == 0, response.hovered() || response.has_focus()) {
+                    (true, true) => Color32::from_rgb(252, 98, 54),
+                    (true, false) => Color32::from_rgb(210, 63, 31),
+                    (false, true) => Color32::from_rgb(75, 156, 250),
+                    (false, false) => Color32::from_rgb(37, 112, 220),
+                };
+                let rect = response.rect.shrink(1.5);
+                painter.rect_filled(rect, 5, fill);
+                painter.rect_stroke(
+                    rect,
+                    5,
+                    Stroke::new(1.0_f32, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
+                painter.hline(
+                    rect.left() + 4.0..=rect.right() - 4.0,
+                    rect.top() + 2.0,
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(120)),
+                );
+                color = Color32::WHITE;
+            } else if response.hovered() || response.has_focus() {
                 let fill = if index == 0 {
                     color = Color32::WHITE;
                     Color32::from_rgb(168, 42, 53)

@@ -112,6 +112,24 @@ impl Converter {
             output.extend(pcm.iter().copied().map(|sample| finite(sample) * self.gain));
             return Ok(());
         }
+        // The channel matrix is the identity here. Feed complete stereo
+        // blocks directly, including any partial block from the previous call.
+        if self.source_channels == 2 && self.output_channels == 2 {
+            let mut frames = pcm.as_chunks::<2>().0;
+            while !frames.is_empty() {
+                let count = frames.len().min(BLOCK - self.planes[0].len());
+                let (block, rest) = frames.split_at(count);
+                for (channel, plane) in self.planes.iter_mut().enumerate() {
+                    plane.extend(block.iter().map(|frame| finite(frame[channel]) * self.gain));
+                }
+                frames = rest;
+                self.input_frames += count as u64;
+                if self.planes[0].len() == BLOCK {
+                    self.process_block(output)?;
+                }
+            }
+            return Ok(());
+        }
         for input in pcm.chunks_exact(self.source_channels) {
             self.input_frames += 1;
             for (index, weights) in self.mix.iter().enumerate() {
@@ -164,8 +182,15 @@ impl Converter {
         let start = self.delay.min(written);
         self.delay -= start;
         let frames = (target - self.output_frames).min((written - start) as u64) as usize;
-        for frame in start..start + frames {
-            output.extend(self.resampled.iter().map(|plane| finite(plane[frame])));
+        output.reserve(frames * self.output_channels);
+        if let [left, right] = self.resampled.as_slice() {
+            for frame in start..start + frames {
+                output.extend_from_slice(&[finite(left[frame]), finite(right[frame])]);
+            }
+        } else {
+            for frame in start..start + frames {
+                output.extend(self.resampled.iter().map(|plane| finite(plane[frame])));
+            }
         }
         self.output_frames += frames as u64;
         for plane in &mut self.planes {
@@ -222,6 +247,78 @@ fn channel_mix(source: &SourceFormat, output_channels: usize) -> Vec<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stereo_matches_independent_channels_across_packet_boundaries() -> Result<(), String> {
+        let source = SourceFormat {
+            codec: "pcm",
+            rate: 44_100,
+            channels: 2,
+            mask: 3,
+            bits: Some(24),
+            kind: super::super::decoder::SampleKind::Integer(24),
+            gain: None,
+        };
+        let quality = super::super::ResamplerQuality::High;
+        let mut stereo = Converter::new(&source, 48_000, 2, quality)?;
+        let mono = SourceFormat {
+            channels: 1,
+            mask: 4,
+            ..source
+        };
+        let mut input: Vec<_> = (0..4098).map(|i| (i as f32 * 0.1).sin()).collect();
+        input[98] = f32::NAN;
+        input[331] = f32::INFINITY;
+        let mut output = Vec::new();
+        stereo.set_gain(0.7);
+        for packet in input.chunks(246) {
+            stereo.push(packet, &mut output)?;
+        }
+        stereo.finish(&mut output)?;
+        for channel in 0..2 {
+            let mut reference = Converter::new(&mono, 48_000, 1, quality)?;
+            reference.set_gain(0.7);
+            let samples: Vec<_> = input.iter().skip(channel).step_by(2).copied().collect();
+            let mut expected = Vec::new();
+            reference.push(&samples, &mut expected)?;
+            reference.finish(&mut expected)?;
+            assert!(output.iter().skip(channel).step_by(2).eq(&expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Offline stereo throughput measurement"]
+    fn stereo_throughput() -> Result<(), String> {
+        use std::{hint::black_box, time::Instant};
+        for (rate, target) in [(44_100, 48_000), (96_000, 48_000), (48_000, 192_000)] {
+            let source = SourceFormat {
+                codec: "pcm",
+                rate,
+                channels: 2,
+                mask: 3,
+                bits: Some(24),
+                kind: super::super::decoder::SampleKind::Integer(24),
+                gain: None,
+            };
+            let input: Vec<_> = (0..rate * 2).map(|i| (i as f32 * 0.13).sin()).collect();
+            let mut output = Vec::with_capacity(target as usize * 2);
+            let mut converter =
+                Converter::new(&source, target, 2, super::super::ResamplerQuality::High)?;
+            let start = Instant::now();
+            let mut frames = 0;
+            for _ in 0..60 {
+                output.clear();
+                converter.push(black_box(&input), &mut output)?;
+                frames += black_box(&output).len() / 2;
+            }
+            output.clear();
+            converter.finish(&mut output)?;
+            assert_eq!(frames + output.len() / 2, target as usize * 60);
+            println!("{rate} -> {target}: {} us", start.elapsed().as_micros());
+        }
+        Ok(())
+    }
 
     #[test]
     fn every_quality_profile_resamples_a_sine() -> Result<(), String> {

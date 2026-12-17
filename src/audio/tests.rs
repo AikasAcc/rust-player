@@ -2,6 +2,22 @@ use super::{setup::FileBackend, *};
 use std::{fs, io::Write, path::PathBuf};
 
 #[test]
+fn device_changes_before_ui_refresh_keep_only_the_latest_output() {
+    let pending = PendingDevices::default();
+    for name in ["Speakers", "USB DAC", "Headphones"] {
+        pending.publish(shared::Devices {
+            default: Some(name.into()),
+            ..Default::default()
+        });
+    }
+    assert_eq!(
+        pending.take().and_then(|list| list.default).as_deref(),
+        Some("Headphones")
+    );
+    assert!(pending.take().is_none());
+}
+
+#[test]
 fn cue_segments_decode_and_seek_within_their_own_track() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let mut wav = fs::File::create(directory.path().join("disc.wav"))?;
@@ -170,7 +186,9 @@ fn decoder_ring_and_null_output_play_to_end() -> Result<(), Box<dyn std::error::
 fn compatible_tracks_write_the_continuous_reference_in_one_stream()
 -> Result<(), Box<dyn std::error::Error>> {
     check_continuous_output(48_000)?;
-    check_continuous_output(44_100)
+    check_continuous_output(44_100)?;
+    check_continuous_output(96_000)?;
+    check_continuous_output(192_000)
 }
 
 fn check_continuous_output(output_rate: u32) -> Result<(), Box<dyn std::error::Error>> {
@@ -643,4 +661,60 @@ fn asio_settings_load_in_every_build() {
     );
     let old: AsioSettings = serde_json::from_str("{}").unwrap();
     assert_eq!(old, AsioSettings::default());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Streams one second of silence in shared mode. Only queries exclusive capabilities."]
+fn probe_output_formats() -> Result<(), String> {
+    let filter = std::env::var("RUST_PLAYER_DEVICE")
+        .unwrap_or_default()
+        .to_lowercase();
+    let devices = shared::devices()?;
+    let device = devices
+        .output
+        .iter()
+        .find(|d| {
+            if filter.is_empty() {
+                Some(&d.id) == devices.default.as_ref()
+            } else {
+                d.label.to_lowercase().contains(&filter)
+            }
+        })
+        .ok_or("Output device not found")?;
+    let check = setup::DeviceCheck::run(Some(&device.id))?;
+    println!(
+        "{} shared {} exclusive {:?}",
+        device.label, check.shared_format, check.exclusive
+    );
+    if let Some(error) = check.probe_warning {
+        return Err(error);
+    }
+    let backend = shared::Shared::open(Some(&device.id))?;
+    let rate = backend.format().rate;
+    let channels = backend.format().channels;
+    assert_eq!(rate, check.shared_rate);
+    let samples = rate as usize * channels as usize;
+    let state = Arc::new(RenderState::new(Duration::ZERO, 0., false));
+    let (mut producer, consumer) = RingBuffer::new(samples);
+    for _ in 0..samples {
+        producer.push(0).map_err(|e| e.to_string())?;
+    }
+    state.eof.store(true, Release);
+    state.ready.store(true, Release);
+    let (stream, buffer) = backend.start(consumer, state.clone())?;
+    let start = std::time::Instant::now();
+    while !state.drained.load(Acquire) && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(stream);
+    println!(
+        "Shared frames {}, buffer {buffer:?}, underruns {}",
+        state.frames.load(Acquire),
+        state.underruns.load(Relaxed)
+    );
+    assert!(!state.output_lost.load(Relaxed));
+    assert_eq!(state.frames.load(Acquire), u64::from(rate));
+    assert_eq!(state.underruns.load(Relaxed), 0);
+    Ok(())
 }

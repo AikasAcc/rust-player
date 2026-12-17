@@ -354,9 +354,10 @@ fn artwork_scale() {
         }
         record(&mut rows, read, ROUNDS, started.elapsed().as_micros());
 
+        let mut decoder = thumbnails::ThumbnailDecoder::default();
         let started = Instant::now();
         for _ in 0..ROUNDS {
-            assert!(black_box(thumbnails::thumbnail(&track)).is_some());
+            assert!(black_box(decoder.read(&track)).is_some());
         }
         record(&mut rows, thumb, ROUNDS, started.elapsed().as_micros());
 
@@ -694,4 +695,106 @@ PROBE_MIB {}",
         used >> 20
     );
     black_box((kept, library, listening));
+}
+
+#[test]
+#[ignore = "Isolated 100k startup and playlist interaction probe"]
+fn startup_action_probe() {
+    use egui_kittest::kittest::Queryable;
+    let n = 100_000;
+    let mut rows = Vec::new();
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..n)
+        .map(|i| dir.path().join("missing").join(format!("Track {i}.wav")))
+        .collect();
+    for _ in 0..5 {
+        let mut test = crate::ui_tests::TestPlayer::with_library(|l| {
+            l.playlists[0].tracks = paths.clone();
+            l.playlists[0].sort = Sort::Album;
+        });
+        let start = Instant::now();
+        test.harness.get_by_label("Tracks").click();
+        for _ in 0..8 {
+            test.harness.step();
+            if test.player().library.playlists[0].sort == Sort::Title {
+                break;
+            }
+        }
+        assert_eq!(test.player().library.playlists[0].sort, Sort::Title);
+        record(&mut rows, "tracks_click", n, start.elapsed().as_micros());
+        test.wait_for("index", |p| p.views.contains_key(&0));
+        test.player().exit();
+    }
+    for _ in 0..5 {
+        let cpu = process_usage();
+        let start = Instant::now();
+        let tracks = metadata_cache::scan_for_test(&paths, &dir.path().join("cache.json"));
+        record(&mut rows, "scan_missing", n, start.elapsed().as_micros());
+        assert_eq!(tracks.len(), n);
+        let after = process_usage();
+        record(
+            &mut rows,
+            "scan_cpu",
+            n,
+            after.user_micros + after.kernel_micros - cpu.user_micros - cpu.kernel_micros,
+        );
+        println!(
+            "working {} peak {}",
+            after.working_set, after.peak_working_set
+        );
+    }
+    write_csv("startup-action", &rows);
+}
+
+#[test]
+#[ignore = "Isolated spectrum analysis and UI cost, no output device"]
+fn spectrum_cost() {
+    let mut rows = Vec::new();
+    let mut spectrum = visualize::Spectrum::default();
+    for rate in [44100, 48000, 96000, 192000, 384000] {
+        spectrum.window = (0..visualize::FFT_SIZE)
+            .map(|i| 0.5 * (i as f32 * std::f32::consts::TAU * 1000. / rate as f32).sin())
+            .collect();
+        for _ in 0..6 {
+            let start = Instant::now();
+            for _ in 0..3000 {
+                black_box(&mut spectrum).analyse(rate, 1. / 30.);
+            }
+            record(
+                &mut rows,
+                "fft_3000",
+                rate as usize,
+                start.elapsed().as_micros(),
+            );
+        }
+    }
+    let mut test = crate::ui_tests::TestPlayer::new();
+    for (name, on, minimized) in [
+        ("off", false, false),
+        ("visible", true, false),
+        ("minimized", true, true),
+    ] {
+        test.player().library.spectrum = on;
+        test.harness
+            .input_mut()
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .minimized = Some(minimized);
+        test.settle();
+        for _ in 0..6 {
+            let start = process_usage();
+            for _ in 0..1000 {
+                test.harness.step();
+            }
+            let end = process_usage();
+            record(
+                &mut rows,
+                name,
+                1000,
+                end.kernel_micros + end.user_micros - start.kernel_micros - start.user_micros,
+            );
+        }
+    }
+    write_csv("spectrum", &rows);
 }

@@ -1,18 +1,26 @@
 pub(crate) mod abx;
 mod album_list;
+mod appearance;
+#[cfg(feature = "ui-capture")]
+pub(crate) mod capture;
 pub(crate) mod convert_dialog;
 mod dialogs;
 mod dock_view;
+pub(crate) mod duplicates;
+pub(crate) mod grid;
 mod header;
 mod inspector;
 mod lyrics_view;
 pub(crate) mod media_servers;
 mod mini_player;
+pub(crate) mod navigation;
 mod playlist;
 mod plugin_actions;
 pub(crate) mod rename_dialog;
 pub(crate) mod rip_dialog;
 mod script_view;
 mod sidebar;
+pub(crate) mod sleep;
+pub(crate) mod stats;
 pub(crate) mod tag_tools;
 pub(crate) mod tools;

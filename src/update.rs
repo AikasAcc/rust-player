@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod windows;
 use crate::artwork;
 use eframe::egui;
 use serde::Deserialize;
@@ -33,6 +35,74 @@ pub enum State {
     Failed(String),
 }
 
+#[derive(Default)]
+pub struct Controls {
+    pub version: Option<String>,
+    pub restart_requested: bool,
+}
+
+impl Controls {
+    pub fn visible(&self, state: &State, library: &crate::Library) -> bool {
+        library.show_update_button
+            && self
+                .version
+                .as_deref()
+                .is_some_and(|version| library.dismissed_update.as_deref() != Some(version))
+            && matches!(
+                state,
+                State::Available(_) | State::Downloading(_) | State::Ready(_)
+            )
+    }
+}
+
+impl crate::Player {
+    pub(crate) fn update_now(&mut self, ctx: &egui::Context) {
+        match self.updater {
+            State::Available(_) | State::Downloading(_) => {
+                self.update_controls.restart_requested = true;
+                self.updater.download(ctx);
+            }
+            State::Ready(_) => {
+                self.update_controls.restart_requested = false;
+                match self.updater.install(true) {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(error) => self.status = error,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn poll_updates(&mut self, ctx: &egui::Context) {
+        let pending = matches!(self.updater, State::Downloading(_));
+        self.updater.poll(ctx);
+        match &self.updater {
+            State::Available(release) => {
+                if self.update_controls.version.as_ref() != Some(&release.version) {
+                    self.update_controls.version = Some(release.version.clone());
+                }
+                if self.library.auto_install_enabled() && !crate::credentials::sandboxed() {
+                    self.updater.download(ctx);
+                }
+            }
+            State::Ready(_) if self.update_controls.restart_requested => self.update_now(ctx),
+            State::Failed(error) => {
+                if pending {
+                    self.status = error.clone();
+                }
+                self.update_controls.restart_requested = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl crate::Library {
+    pub fn auto_install_enabled(&self) -> bool {
+        self.check_for_updates && self.automatic_updates
+    }
+}
+
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
@@ -53,7 +123,7 @@ impl State {
     pub fn check(&mut self, ctx: &egui::Context, current: &str) {
         if matches!(
             self,
-            Self::Checking(_) | Self::Downloading(_) | Self::Installing
+            Self::Checking(_) | Self::Downloading(_) | Self::Ready(_) | Self::Installing
         ) {
             return;
         }
@@ -105,18 +175,20 @@ impl State {
     }
 
     /// Linux allows replacing a running program: the new binary is verified
-    /// again, swapped in with a rename, and started; this process then closes.
+    /// again and swapped in with a rename. Only manual installs relaunch.
     #[cfg(not(windows))]
-    pub fn install(&mut self) -> Result<(), String> {
+    pub fn install(&mut self, restart: bool) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             let current = std::env::current_exe().map_err(|error| error.to_string())?;
             let (staged, digest) = staged_download(self)?;
             let installed = install_binary(&staged, &digest, &current);
             let _ = std::fs::remove_file(&staged);
             installed?;
-            Command::new(&current)
-                .spawn()
-                .map_err(|error| format!("Updated, but could not restart: {error}"))?;
+            if restart {
+                Command::new(&current)
+                    .spawn()
+                    .map_err(|error| format!("Updated, but could not restart: {error}"))?;
+            }
             Ok(())
         })();
         *self = match &result {
@@ -127,19 +199,20 @@ impl State {
     }
 
     #[cfg(windows)]
-    pub fn install(&mut self) -> Result<(), String> {
+    pub fn install(&mut self, restart: bool) -> Result<(), String> {
         let current = std::env::current_exe().map_err(|error| error.to_string())?;
-        let updater = current
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("Rust-Player-Updater.exe");
-        if !updater.is_file() {
-            return Err("Rust-Player-Updater.exe is missing next to Rust-Player.exe.".into());
+        if !matches!(self, State::Ready(_)) {
+            return Err("No verified update is ready to install.".into());
         }
+        let mut updater = windows::helper(&current).map_err(|e| {
+            format!("Cannot prepare update in the player folder. Check write access. {e}")
+        })?;
         // The child must never see a path that this process can delete while
         // it is reading. Persist the verified download before spawning it.
         let (staged, digest) = staged_download(self)?;
-        let started = Command::new(updater)
+        let started = Command::new(&updater)
+            .arg("--internal-update")
+            .args((!restart).then_some("--no-restart"))
             .arg("--wait-pid")
             .arg(std::process::id().to_string())
             .arg("--source")
@@ -155,6 +228,7 @@ impl State {
             *self = State::Failed(message.clone());
             return Err(message);
         }
+        updater.disable_cleanup(true);
         // The child now owns the staged file. A second click must not try to
         // hand it over again while the updater is already replacing the player.
         *self = State::Installing;
@@ -219,7 +293,7 @@ fn asset_name(tag: &str) -> String {
 }
 
 fn fetch_release(current: &str) -> Result<Option<Release>, String> {
-    let mut response = artwork::https_agent_with_timeout(std::time::Duration::from_secs(300))
+    let mut response = artwork::https_agent_with_timeout(std::time::Duration::from_secs(20))
         .get(RELEASE_API)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "Rust-Player-Updater")
@@ -272,7 +346,8 @@ fn release_from(release: ApiRelease, current: &str) -> Result<Option<Release>, S
 }
 
 fn download_release(release: &Release) -> Result<(tempfile::TempPath, String), String> {
-    let mut response = artwork::https_agent()
+    // Full release binaries can take minutes on a slow connection.
+    let mut response = artwork::https_agent_with_timeout(std::time::Duration::from_secs(300))
         .get(&release.download_url)
         .header("Accept", "application/octet-stream")
         .header("User-Agent", "Rust-Player-Updater")
@@ -348,6 +423,23 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_stream_is_never_an_install_candidate() {
+        struct Disconnect;
+        impl Read for Disconnect {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let partial = Cursor::new(b"abc").chain(Disconnect);
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(
+            stream_verified(partial, expected)
+                .unwrap_err()
+                .contains("Could not read")
+        );
+    }
+
+    #[test]
     fn compares_release_versions() {
         assert!(newer("v0.4.2", "0.4.1"));
         assert!(!newer("v0.4.1", "0.4.1"));
@@ -370,6 +462,55 @@ mod tests {
                 digest: digest.map(str::to_owned),
             }],
         }
+    }
+
+    #[test]
+    fn header_hides_one_version_and_arms_only_one_restart() {
+        let mut test = crate::ui_tests::TestPlayer::new();
+        assert!(!test.has("Update"));
+        let mut release = release_from(valid_api(), "0.6.0").unwrap().unwrap();
+        test.player().updater = State::Available(release.clone());
+        test.settle();
+        assert!(test.has("Update"));
+        test.click("×");
+        assert!(!test.has("Update"));
+        assert_eq!(
+            test.player().library.dismissed_update.as_deref(),
+            Some("v0.7.0")
+        );
+        release.version = "v0.8.0".into();
+        test.player().updater = State::Available(release);
+        test.settle();
+        assert!(test.has("Update"));
+        test.player().library.show_update_button = false;
+        test.settle();
+        assert!(!test.has("Update"));
+        test.player().library.show_update_button = true;
+        let (sender, receiver) = mpsc::channel();
+        test.player().updater = State::Downloading(receiver);
+        test.settle();
+        test.click("Update");
+        assert!(test.player().update_controls.restart_requested);
+        sender.send(Err("Test failure".into())).unwrap();
+        test.settle();
+        assert!(!test.player().update_controls.restart_requested);
+        assert!(!test.has("Update"));
+    }
+
+    #[test]
+    fn update_preferences_preserve_legacy_opt_out() {
+        let mut library: crate::Library =
+            serde_json::from_str(r#"{"check_for_updates":false}"#).unwrap();
+        assert!(!library.auto_install_enabled());
+        assert!(library.show_update_button);
+        library.check_for_updates = true;
+        assert!(library.auto_install_enabled());
+        library.automatic_updates = false;
+        library.show_update_button = false;
+        let saved: crate::Library =
+            serde_json::from_slice(&serde_json::to_vec(&library).unwrap()).unwrap();
+        assert!(!saved.auto_install_enabled());
+        assert!(!saved.show_update_button);
     }
 
     fn expected_url() -> String {

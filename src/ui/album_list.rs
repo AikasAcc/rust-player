@@ -378,6 +378,7 @@ impl Player {
                     smart_query: None,
                     album_list: false,
                     watch_folder: None,
+                    cover: Default::default(),
                 });
                 self.library.rebuild_locations();
                 self.library_generation += 1;
@@ -459,7 +460,7 @@ impl Player {
 
     /// Fills the album-list playlist with these tracks and plays the first,
     /// like foobar2000's "Library Selection" playlist.
-    fn play_album_list_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+    pub(crate) fn play_album_list_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if paths.is_empty() {
             return;
         }
@@ -483,6 +484,7 @@ impl Player {
                     smart_query: None,
                     album_list: true,
                     watch_folder: None,
+                    cover: Default::default(),
                 });
                 self.library.playlists.len() - 1
             }

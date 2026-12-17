@@ -17,7 +17,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config cmake clang \
-            xvfb imagemagick libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6
+            xvfb xauth imagemagick libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
@@ -26,23 +26,6 @@ jobs:
       # hand; the job still reports the failed tests.
       - run: cargo build --release --locked
         if: ${{ !cancelled() }}
-      - name: Start-up smoke test and screenshot
-        if: ${{ !cancelled() }}
-        # Starts a portable copy on a virtual screen, checks that it is still
-        # running after a few seconds, and saves a picture of the window.
-        run: |
-          mkdir -p smoke
-          cp target/release/rust-player smoke/
-          touch smoke/portable.txt
-          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
-            ./smoke/rust-player > smoke/log.txt 2>&1 &
-            pid=$!
-            sleep 10
-            import -window root smoke/screenshot.png
-            kill -0 $pid
-            alive=$?
-            kill $pid 2>/dev/null
-            exit $alive'
       - name: Package
         if: ${{ !cancelled() }}
         run: |
@@ -59,6 +42,36 @@ jobs:
           cp target/release/rust-player "dist/updater/Rust-Player-v${version}-linux-x86_64"
           (cd dist/updater && sha256sum "Rust-Player-v${version}-linux-x86_64" > "Rust-Player-v${version}-linux-x86_64.sha256")
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && sha256sum -c "$name.tar.gz.sha256")
+          (cd dist/updater && sha256sum -c "$name.sha256")
+          mkdir -p unpacked
+          tar -xzf "dist/$name.tar.gz" -C unpacked
+          test -x "unpacked/$name/rust-player"
+          cmp "unpacked/$name/rust-player" "dist/updater/$name"
+          test -s "unpacked/$name/LICENSE"
+          test -s "unpacked/$name/THIRD-PARTY-NOTICES.md"
+          echo "PLAYER_DIR=unpacked/$name" >> "$GITHUB_ENV"
+      - name: Packaged start-up smoke test and screenshot
+        if: ${{ !cancelled() && env.PLAYER_DIR != '' }}
+        # Starts a portable copy on a virtual screen, checks that it is still
+        # running after a few seconds, and saves a picture of the window.
+        run: |
+          mkdir -p smoke/data
+          echo '{"check_for_updates":false,"media_keys":false,"audio_setup_done":true,"restore_last_track":false}' > smoke/data/library.json
+          cp "$PLAYER_DIR/rust-player" smoke/
+          touch smoke/portable.txt
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -eu <<'SMOKE'
+          ./smoke/rust-player > smoke/log.txt 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 10
+          kill -0 "$pid"
+          import -window root smoke/screenshot.png
+          # A live process with a blank virtual display is a failed launch.
+          colors=$(identify -format '%k' smoke/screenshot.png)
+          test "$colors" -gt 1
+          kill -0 "$pid"
+          SMOKE
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

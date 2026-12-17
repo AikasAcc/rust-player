@@ -71,6 +71,15 @@ impl PlayQueue {
         self.next_id = id.checked_add(1).unwrap_or(1);
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub(crate) fn promote_tail(&mut self, count: usize) {
+        if count <= self.entries.len() {
+            self.entries.rotate_right(count);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -229,8 +238,31 @@ impl Player {
                 ui.weak("The playlist repeats after this pass.");
             }
             if count == 0 {
-                ui.strong("No more tracks in this pass");
-                ui.weak("Play a playlist or right-click a song to add it.");
+                ui.add_space(22.0);
+                ui.vertical_centered(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 30.0), egui::Sense::hover());
+                    let pen = egui::Stroke::new(2.0_f32, ui.visuals().weak_text_color());
+                    for (i, width) in [30.0, 21.0, 12.0].into_iter().enumerate() {
+                        ui.painter().hline(
+                            rect.left()..=rect.left() + width,
+                            rect.top() + 5.0 + 8.0 * i as f32,
+                            pen,
+                        );
+                    }
+                    let center = rect.right_bottom() - egui::vec2(7.0, 10.0);
+                    let accent = egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color);
+                    ui.painter()
+                        .hline(center.x - 5.0..=center.x + 5.0, center.y, accent);
+                    ui.painter()
+                        .vline(center.x, center.y - 5.0..=center.y + 5.0, accent);
+                    ui.strong(if self.playing.is_some() {
+                        "End of queue"
+                    } else {
+                        "Queue is empty"
+                    });
+                    ui.weak("Right-click a track and choose Add to Play Queue.");
+                });
                 return;
             }
             let height = ui.text_style_height(&egui::TextStyle::Body)
@@ -408,6 +440,7 @@ impl Player {
                                 }
                             }
                             response.context_menu(|ui| {
+                                crate::ui::navigation::menu(ui);
                                 if ui
                                     .add_enabled(
                                         position > section_start,

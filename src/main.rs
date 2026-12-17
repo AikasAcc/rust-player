@@ -39,6 +39,7 @@ mod metadata_cache;
 mod musicbrainz;
 mod paths;
 mod play_queue;
+mod playlist_art;
 mod playlist_io;
 mod plugins;
 mod presence;
@@ -94,6 +95,7 @@ type PlaylistExportResult = (String, Result<(), String>);
 struct Playing {
     id: TrackId,
     counted: bool,
+    stats_pos: Duration,
     lastfm: lastfm::Listen,
     sink: audio::AudioTrack,
     duration: Option<Duration>,
@@ -234,6 +236,7 @@ enum PlaylistAction {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ActivityTab {
+    Overview,
     #[default]
     History,
     Songs,
@@ -248,6 +251,8 @@ enum InspectorTab {
 
 #[derive(Clone, Copy)]
 enum HeaderAction {
+    Duplicates,
+    Sleep,
     UndoRename,
     Settings,
     Files,
@@ -781,6 +786,7 @@ mod search_results_tests {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         }
     }
 
@@ -902,6 +908,7 @@ mod smart_playlist_tests {
 struct FacetCache {
     list: usize,
     values: Vec<search::Facet>,
+    preview: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -943,6 +950,7 @@ struct Player {
     search_deadline: Option<Instant>,
     smart_refresh: SmartRefresh,
     facets: Option<FacetCache>,
+    album_grid: ui::grid::Grid,
     facets_expanded: bool,
     dialogs: Dialogs,
     indexer: metadata_cache::Indexer,
@@ -968,7 +976,9 @@ struct Player {
     status: String,
     status_timer: StatusTimer,
     updater: update::State,
+    update_controls: update::Controls,
     thumbs: thumbnails::Cache,
+    playlist_art: playlist_art::Cache,
     formats: title_format::Cache,
     /// Sort chosen by clicking a column header; applied next frame.
     header_sort: Option<(Sort, String)>,
@@ -979,6 +989,7 @@ struct Player {
     /// edits go through `Arc::make_mut`, which copies only while a save of
     /// the previous state is still running.
     listening: std::sync::Arc<listening::Listening>,
+    overview: ui::stats::Overview,
     listening_ranks: Option<listening::Rankings>,
 
     theme_draft: Option<ThemeDraft>,
@@ -1028,6 +1039,8 @@ struct Player {
     play_queue: play_queue::PlayQueue,
     inspector_tab: InspectorTab,
     lyrics_expanded: bool,
+    sleep: ui::sleep::Timer,
+    finder: ui::duplicates::Finder,
     mini_player_open: bool,
     imports: Vec<(usize, mpsc::Receiver<ImportResult>)>,
     /// Files handed over by Windows on a double-click. Imported and played on
@@ -1073,10 +1086,11 @@ struct Player {
     /// Bumped when indexed metadata or playlist contents change, so the
     /// album list knows to rebuild.
     library_generation: u64,
-    indexing: HashMap<usize, mpsc::Receiver<Vec<TrackInfo>>>,
+    indexing: HashMap<usize, mpsc::Receiver<metadata_cache::Indexed>>,
     /// Opt-in UI frame timing: set RUST_PLAYER_FRAME_LOG to a CSV path.
     frame_log: Option<std::io::BufWriter<std::fs::File>>,
     frame_log_count: usize,
+    startup_trace: Option<StartupTrace>,
 }
 
 /// `prune_favorites()` rewrites the Favorites playlist when a source is
@@ -1085,7 +1099,7 @@ struct Player {
 fn invalidate_favorites_cache(
     favorites: Option<usize>,
     views: &mut HashMap<usize, PlaylistView>,
-    indexing: &mut HashMap<usize, mpsc::Receiver<Vec<TrackInfo>>>,
+    indexing: &mut HashMap<usize, mpsc::Receiver<metadata_cache::Indexed>>,
 ) {
     if let Some(index) = favorites {
         views.remove(&index);
@@ -1093,14 +1107,13 @@ fn invalidate_favorites_cache(
     }
 }
 
-/// Reads `library.json` and `listening.json` at once: with a large library
-/// each takes a noticeable part of the time before the window appears.
-fn read_library_files(
-    library_path: &std::path::Path,
-) -> (
+type LibraryFiles = (
     std::io::Result<Library>,
     std::io::Result<listening::Listening>,
-) {
+);
+
+/// Read the two independent files concurrently.
+fn read_library_files(library_path: &std::path::Path) -> LibraryFiles {
     let listening_path = library_path.with_file_name("listening.json");
     std::thread::scope(|scope| {
         let listening = scope.spawn(|| listening::Listening::load(&listening_path));
@@ -1112,17 +1125,30 @@ fn read_library_files(
     })
 }
 
+fn load_startup(path: &std::path::Path) -> (LibraryFiles, metadata_cache::StartupPaths) {
+    let files = read_library_files(path);
+    let paths = files
+        .0
+        .as_ref()
+        .map(metadata_cache::StartupPaths::collect)
+        .unwrap_or_default();
+    (files, paths)
+}
+
 impl Player {
-    fn new(ctx: &egui::Context) -> Self {
-        let data = paths::data_dir();
-        Self::open(ctx, &data.folder, data.problem.clone())
+    #[cfg(test)]
+    fn open(ctx: &egui::Context, folder: &std::path::Path, problem: Option<String>) -> Self {
+        let files = load_startup(&folder.join("library.json"));
+        Self::from_files(ctx, folder, problem, files)
     }
 
-    /// Starts a player on the data in `folder`. The headless UI tests use a
-    /// temporary folder here, so they never touch the listener's library.
-    fn open(ctx: &egui::Context, folder: &std::path::Path, problem: Option<String>) -> Self {
+    fn from_files(
+        ctx: &egui::Context,
+        folder: &std::path::Path,
+        problem: Option<String>,
+        ((loaded_library, loaded_listening), paths): (LibraryFiles, metadata_cache::StartupPaths),
+    ) -> Self {
         let library_path = folder.join("library.json");
-        let (loaded_library, loaded_listening) = read_library_files(&library_path);
         let (library, library_needs_backup, mut status) = match loaded_library {
             Ok(library) => (library, false, problem.unwrap_or_default()),
             Err(error) => (
@@ -1204,6 +1230,7 @@ impl Player {
             search_deadline: None,
             smart_refresh: SmartRefresh::default(),
             facets: None,
+            album_grid: Default::default(),
             facets_expanded: false,
             background: background::Preview::default(),
             indexer: metadata_cache::Indexer::new(
@@ -1224,6 +1251,8 @@ impl Player {
             play_queue,
             inspector_tab: InspectorTab::Queue,
             lyrics_expanded: false,
+            sleep: Default::default(),
+            finder: Default::default(),
             mini_player_open: false,
             audio_release: None,
             open_job: None,
@@ -1237,12 +1266,15 @@ impl Player {
             status,
             status_timer: StatusTimer::new(),
             updater,
+            update_controls: Default::default(),
             thumbs: thumbnails::Cache::new(ctx),
+            playlist_art: Default::default(),
             formats: title_format::Cache::default(),
             header_sort: None,
             window_title: "Rust Player".into(),
 
             listening: std::sync::Arc::new(listening),
+            overview: Default::default(),
             listening_ranks: None,
 
             theme_draft: None,
@@ -1308,9 +1340,12 @@ impl Player {
             indexing: HashMap::new(),
             frame_log,
             frame_log_count: 0,
+            startup_trace: None,
         };
+        if let Some(rx) = player.indexer.startup(paths, ctx) {
+            player.indexing.insert(player.library.selected, rx);
+        }
         player.refresh_smart_playlists(ctx);
-        player.sync_cache_paths();
         player.last_rename = ui::rename_dialog::load_journal(&player.library_path);
         player
     }
@@ -1326,6 +1361,7 @@ impl Player {
     }
 
     fn invalidate_search(&mut self) {
+        self.album_grid.invalidate();
         self.search_results = None;
         self.facets = None;
     }
@@ -1341,6 +1377,17 @@ impl Player {
             invalidate_favorites_cache(self.library.favorites, &mut self.views, &mut self.indexing);
         }
         self.sync_cache_paths();
+        self.persist_library(true);
+    }
+
+    /// Selection and sorting change the visible rows, but never the file set
+    /// or queue. Do not copy all library paths to the indexer in that case.
+    fn save_view(&mut self) {
+        self.invalidate_search();
+        self.persist_library(false);
+    }
+
+    fn persist_library(&mut self, include_queue: bool) {
         let mut notices = Vec::new();
         if !self.prepare_backup(
             self.library_path.clone(),
@@ -1360,6 +1407,7 @@ impl Player {
             Ok(bytes) => {
                 self.save_worker.enqueue(self.library_path.clone(), bytes);
                 self.volume_changed = false;
+                self.volume_save_at = None;
                 if !notices.is_empty() {
                     self.status = notices.join(" ");
                 }
@@ -1369,7 +1417,9 @@ impl Player {
                 self.status = notices.join(" ");
             }
         }
-        self.save_queue();
+        if include_queue {
+            self.save_queue();
+        }
     }
 
     /// Persist only the explicit "PLAY NEXT" entries. The playlist part of the
@@ -1432,7 +1482,7 @@ impl Player {
 
     fn effective_volume(&self) -> f32 {
         if !self.library.muted {
-            self.library.volume
+            self.library.volume * self.sleep.multiplier(self.playing.as_ref())
         } else {
             Default::default()
         }
@@ -1452,7 +1502,8 @@ impl Player {
         if let Some(deadline) = self.volume_save_at {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                self.save();
+                self.volume_save_at = None;
+                self.persist_library(false);
             } else {
                 ctx.request_repaint_after(remaining);
             }
@@ -1908,6 +1959,9 @@ impl Player {
             return;
         }
         playing.counted = true;
+        if self.listening.stats.paused {
+            return;
+        }
         let Some(path) = self
             .library
             .track_path(playing.id)
@@ -1915,6 +1969,12 @@ impl Player {
         else {
             return;
         };
+        self.overview.invalidate();
+        std::sync::Arc::make_mut(&mut self.listening).stats.record(
+            listening::now(),
+            &playing.media.title,
+            &playing.media.artist,
+        );
         std::sync::Arc::make_mut(&mut self.listening).record(
             path,
             &playing.media.title,
@@ -2279,6 +2339,10 @@ impl Player {
         }
         self.invalidate_search();
         self.thumbs.invalidate_all();
+        self.playlist_art.clear();
+        if let Some(cache) = &mut self.album_grid.covers {
+            cache.invalidate_all();
+        }
     }
 
     fn smart_queries(&self) -> impl Iterator<Item = search::Query> + '_ {
@@ -2561,16 +2625,14 @@ impl Player {
     fn finish_indexes(&mut self, ctx: &egui::Context) {
         let mut changed = Vec::new();
         self.indexing.retain(|&list, rx| match rx.try_recv() {
-            Ok(tracks) => {
-                let mut metadata = self
-                    .views
-                    .remove(&list)
-                    .map_or_else(Vec::new, |view| view.tracks);
-                metadata.extend(tracks);
-                self.views.insert(
+            Ok(reply) => {
+                let view = reply.finish(
+                    self.views.remove(&list),
+                    &self.library,
+                    &self.listening,
                     list,
-                    PlaylistView::for_list(metadata, &self.library, &self.listening, list),
                 );
+                self.views.insert(list, view);
                 changed.push(list);
                 false
             }
@@ -2634,9 +2696,14 @@ impl Player {
             paint.request_repaint();
         });
         self.lastfm.track_changed();
+        self.account_audio(true);
+        if self.spectrum_at.take().is_some() {
+            self.spectrum.clear();
+        }
         self.playing = Some(Playing {
             id,
             counted: false,
+            stats_pos: Duration::ZERO,
             lastfm: lastfm::Listen::default(),
             sink,
             duration,
@@ -3186,12 +3253,15 @@ impl Player {
     }
 
     fn stop(&mut self) {
+        self.account_audio(true);
+        self.sleep.clear_track();
         self.clear_open_notice();
         self.open_job = None;
         self.observe_lastfm();
         self.lastfm.track_changed();
         self.save_playback(Duration::ZERO);
         self.playing = None;
+        self.waveforms.forget();
         self.clear_order();
         self.sync_presence();
     }
@@ -3371,7 +3441,20 @@ impl Player {
 
 impl eframe::App for Player {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(feature = "ui-capture")]
+        if paths::data_dir().portable && std::env::var_os("RUST_PLAYER_CAPTURE_GRID").is_some() {
+            self.album_grid.enabled = true;
+        }
+        let first = self
+            .startup_trace
+            .as_ref()
+            .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
         self.frame(ctx);
+        if first && let Some(t) = &mut self.startup_trace {
+            t.mark("first_ui_built");
+        }
+        #[cfg(feature = "ui-capture")]
+        ui::capture::record(ctx, self);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -3383,9 +3466,18 @@ impl Player {
     /// One frame of the whole window; the headless UI tests call it directly.
     fn frame(&mut self, ctx: &egui::Context) {
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
+        let motion = if self.library.reduce_motion {
+            0.0
+        } else {
+            0.12
+        };
+        if ctx.style().animation_time != motion {
+            ctx.style_mut(|s| s.animation_time = motion);
+        }
+        self.sleep_tick(ctx);
         self.setup.update(ctx);
         self.lastfm.poll(ctx);
-        self.updater.poll(ctx);
+        self.poll_updates(ctx);
         self.status_timer.observe(&self.status);
         let now = Instant::now();
         if self.status_timer.expired_at(now) {
@@ -3405,12 +3497,9 @@ impl Player {
         if std::mem::take(&mut self.restore_track) && self.library.restore_last_track {
             self.restore_playback(ctx);
         }
+        self.account_audio(false);
         self.update_audio(ctx);
         self.sync_plugins(ctx);
-        if let Some(playing) = &self.playing {
-            // The decoder keeps audible samples only while the spectrum is on.
-            playing.sink.set_tap(self.spectrum_wanted());
-        }
         self.update_window_title(ctx);
         self.run_transport_commands(ctx);
         self.sync_remote(ctx);
@@ -3438,6 +3527,12 @@ impl Player {
                 draft.background.select_file(path.clone());
                 false
             });
+        }
+        if let Some(path) = dropped.iter().find(|p| background::supported(p)) {
+            self.playlist_art.drop_path = Some(path.clone());
+            dropped.retain(|p| !background::supported(p));
+        } else {
+            self.playlist_art.drop_path = None;
         }
         self.import(dropped, ctx);
         self.finish_imports(ctx);
@@ -3469,7 +3564,12 @@ impl Player {
             .as_ref()
             .is_some_and(|playing| playing.sink.empty())
         {
-            if self.playing_sent_track() {
+            if self.playing_sent_track()
+                || self
+                    .playing
+                    .as_ref()
+                    .is_some_and(|p| self.sleep.at_end(p.id))
+            {
                 self.stop();
             } else {
                 self.advance_automatic(ctx);
@@ -3482,7 +3582,10 @@ impl Player {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
 
+        self.update_accent(ctx);
         self.header(ctx);
+        self.sleep_window(ctx);
+        self.duplicates_ui(ctx);
 
         let controls = match self.library.layout.controls {
             layout::Edge::Top => egui::TopBottomPanel::top("transport"),
@@ -3492,6 +3595,7 @@ impl Player {
             .frame(desk_surface(&ctx.style().visuals))
             .show(ctx, |ui| {
                 self.transport(ui, ctx);
+                self.sleep_controls(ui);
                 if !self.status.is_empty() {
                     let fade = self.status_timer.alpha_at(Instant::now());
                     ui.colored_label(
@@ -3523,6 +3627,15 @@ impl Player {
         self.musicbrainz_dialog(ctx);
         self.rip_dialog(ctx);
         self.media_servers_window(ctx);
+        // Decide after layout. Hidden dock tabs and narrow transports don't
+        // draw the spectrum even when their settings are enabled.
+        let visible = self.spectrum_pass == ctx.cumulative_pass_nr();
+        if let Some(playing) = &self.playing {
+            playing.sink.set_tap(visible);
+        }
+        if !visible && self.spectrum_at.take().is_some() {
+            self.spectrum.clear();
+        }
         if self.mini_player_open {
             self.mini_player(ctx);
         }
@@ -3544,11 +3657,12 @@ impl Player {
     }
 
     fn exit(&mut self) {
+        self.account_audio(true);
         self.remote = None;
         self.dlna = None;
         self.observe_lastfm();
         if self.volume_changed {
-            self.save();
+            self.persist_library(false);
         }
         if let Some(playing) = &self.playing {
             self.save_playback(playing.sink.get_pos());
@@ -3564,6 +3678,13 @@ impl Player {
             if let Some(error) = report.error {
                 crate::diagnostics::append_shutdown(&error);
             }
+        }
+        if self.library.auto_install_enabled()
+            && !credentials::sandboxed()
+            && matches!(self.updater, update::State::Ready(_))
+            && let Err(error) = self.updater.install(false)
+        {
+            crate::diagnostics::append_shutdown(&error);
         }
         if let Some(log) = &mut self.frame_log {
             let _ = log.flush();
@@ -3594,6 +3715,8 @@ fn desk_sections(ui: &mut egui::Ui, height: f32, center_width: f32) -> [egui::Ui
         child
     })
 }
+
+use ui::navigation::item as navigation_item;
 
 fn desk_surface(visuals: &egui::Visuals) -> egui::Frame {
     egui::Frame::new()
@@ -3828,7 +3951,7 @@ fn playlist_columns(
     text: [&str; 4],
     extra: &[(String, f32, bool)],
     flags: RowFlags,
-    tooltip: &str,
+    tooltip: Option<&std::path::Path>,
     artwork: Option<Option<egui::TextureId>>,
     artist: Option<(&str, bool)>,
 ) -> (egui::Response, bool) {
@@ -3843,29 +3966,43 @@ fn playlist_columns(
     if !flags.header {
         // The row is painted, not built from widgets; name it for screen
         // readers (and the headless UI tests) after its number and title.
-        let name = [text[1], text[2]]
-            .iter()
-            .filter(|part| !part.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" ");
         response.widget_info(|| {
+            let name = format!("{} {}", text[1], text[2]);
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
                 ui.is_enabled(),
                 flags.selected,
-                &name,
+                name.trim(),
             )
         });
     }
     let painter = ui.painter();
-    if flags.active || flags.selected || response.hovered() && !flags.header {
-        let fill = if flags.selected && !flags.active {
-            ui.visuals().widgets.inactive.weak_bg_fill
-        } else {
-            ui.visuals().selection.bg_fill
-        };
-        painter.rect_filled(rect, 0.0, fill);
+    if !flags.header {
+        let v = ui.visuals();
+        if flags.active || flags.selected {
+            painter.rect_filled(
+                rect,
+                0.,
+                if flags.active {
+                    v.selection.bg_fill
+                } else {
+                    v.widgets.hovered.weak_bg_fill
+                },
+            );
+            if flags.active {
+                painter.rect_filled(
+                    Rect::from_min_size(rect.min + vec2(0., 3.), vec2(3., rect.height() - 6.)),
+                    1.,
+                    v.selection.stroke.color,
+                );
+            }
+        } else if response.hovered() {
+            painter.rect_filled(
+                rect,
+                3.,
+                v.widgets.hovered.weak_bg_fill.gamma_multiply(0.55),
+            );
+        }
     }
     painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
     let left = rect.left();
@@ -3960,7 +4097,7 @@ fn playlist_columns(
                 &format!("  /  {name}"),
                 name,
                 active,
-                egui::Id::new(tooltip).with("artist-filter"),
+                response.id.with("artist-filter"),
                 ArtistLinkStyle {
                     font,
                     align: Align::Max,
@@ -3980,10 +4117,12 @@ fn playlist_columns(
             color,
         );
     }
-    let response = if tooltip.is_empty() {
-        response
+    let response = if let Some(path) = tooltip {
+        response.on_hover_ui(|ui| {
+            ui.label(path.display().to_string());
+        })
     } else {
-        response.on_hover_text(tooltip)
+        response
     };
     (response, artist_clicked)
 }
@@ -4028,26 +4167,46 @@ enum Icon {
     Shuffle,
 }
 
+const PLAYBACK_HEIGHT: f32 = 36.0;
+
 fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> bool {
     use egui::{Rect, Shape, Stroke, vec2};
+    let main = matches!(icon, Icon::Play | Icon::Pause);
     let response = ui
         .add_enabled(
             enabled,
             egui::Button::new("")
                 .frame(false)
                 .selected(selected)
-                .min_size(vec2(25.0, 28.0)),
+                .min_size(if main {
+                    vec2(PLAYBACK_HEIGHT, PLAYBACK_HEIGHT)
+                } else {
+                    vec2(27., 28.)
+                }),
         )
         .on_hover_text(label);
-    let main = matches!(icon, Icon::Play | Icon::Pause);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let accent = ui.visuals().selection.stroke.color;
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && enabled,
+        ui.style().animation_time,
+    );
     if main && enabled {
+        let radius = if response.is_pointer_button_down_on() {
+            14.5
+        } else {
+            16. + hover
+        };
         ui.painter()
-            .circle_filled(response.rect.center(), 12.5, accent);
-    } else if response.hovered() || selected {
-        ui.painter()
-            .rect_filled(response.rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+            .circle_filled(response.rect.center(), radius, accent);
+    } else if hover > 0.0 || selected {
+        let fill = ui.visuals().widgets.hovered.bg_fill;
+        ui.painter().rect_filled(
+            response.rect,
+            5.0,
+            fill.gamma_multiply(if selected { 1.0 } else { hover }),
+        );
     }
     let center = response.rect.center();
     let color = if main && enabled {
@@ -4056,6 +4215,8 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         } else {
             egui::Color32::WHITE
         }
+    } else if enabled && selected {
+        accent
     } else if enabled {
         ui.visuals().text_color()
     } else {
@@ -4334,12 +4495,19 @@ fn seek_bar(
             ui.visuals().weak_text_color().gamma_multiply(0.55),
         );
     } else {
-        painter.rect_filled(rail, 0.0, ui.visuals().window_stroke.color);
+        painter.rect_filled(rail, 2.0, ui.visuals().window_stroke.color);
     }
     if waveform.is_none() && fraction > 0.0 {
         let mut fill = rail;
         fill.max.x = rail.left() + rail.width() * fraction;
-        painter.rect_filled(fill, 0.0, ui.visuals().selection.stroke.color);
+        painter.rect_filled(fill, 2.0, ui.visuals().selection.stroke.color);
+    }
+    if response.hovered() || response.dragged() || response.has_focus() {
+        painter.circle_filled(
+            egui::pos2(rail.left() + rail.width() * fraction, rail.center().y),
+            4.5,
+            ui.visuals().selection.stroke.color,
+        );
     }
     painter.text(
         rect.left_center(),
@@ -4432,17 +4600,69 @@ fn apply_ui_chrome(ctx: &egui::Context, theme: theme::Theme) {
     });
 }
 
+/// Optional timing of milestones before and during the first GUI frame.
+/// Retain the samples until shutdown so logging never delays the first paint.
+struct StartupTrace {
+    start: Instant,
+    marks: Vec<(&'static str, Duration)>,
+}
+impl StartupTrace {
+    fn mark(&mut self, stage: &'static str) {
+        self.marks.push((stage, self.start.elapsed()));
+    }
+}
+impl Drop for StartupTrace {
+    fn drop(&mut self) {
+        if let Ok(mut f) =
+            std::fs::File::create(paths::data_dir().folder.join("startup-timing.csv"))
+        {
+            let _ = writeln!(f, "stage,micros");
+            for (stage, elapsed) in &self.marks {
+                let _ = writeln!(f, "{stage},{}", elapsed.as_micros());
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result {
+    let entered = Instant::now();
+    #[cfg(windows)]
+    update::windows::startup();
     // The player also runs as the host process of a CLAP plugin.
     if let Some(code) = audio::clap::child_main() {
         std::process::exit(code);
     }
     diagnostics::install();
+    // Start disk reads while eframe creates the window and graphics context.
+    let data = paths::data_dir();
+    let mut trace = (data.portable && std::env::var_os("RUST_PLAYER_STARTUP_TIMING").is_some())
+        .then(|| StartupTrace {
+            start: entered,
+            marks: Vec::new(),
+        });
+    // Build the default font set independently of both the graphics driver and
+    // the profile. A custom face still comes from the user's saved settings.
+    let defaults = std::thread::Builder::new()
+        .name("startup-fonts".into())
+        .spawn(fonts::defaults);
+    let load = move || load_startup(&data.folder.join("library.json"));
+    let startup = std::thread::Builder::new()
+        .name("library-startup".into())
+        .spawn(load);
     let viewport = egui::ViewportBuilder::default()
         // Windows draws its own title bar; other systems keep their window frame.
         .with_decorations(!cfg!(windows))
         .with_inner_size([1120.0, 680.0])
         .with_min_inner_size([680.0, 420.0]);
+    #[cfg(feature = "ui-capture")]
+    let viewport = if data.portable
+        && std::env::var_os("RUST_PLAYER_CAPTURE").is_some()
+        && let Some(pos) = ui::capture::position()
+    {
+        viewport.with_position(pos)
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -4450,8 +4670,26 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Rust Player",
         options,
-        Box::new(|creation| {
-            let mut player = Player::new(&creation.egui_ctx);
+        Box::new(move |creation| {
+            if let Some(t) = &mut trace {
+                t.mark("graphics_ready");
+            }
+            let files = startup
+                .ok()
+                .and_then(|worker| worker.join().ok())
+                .unwrap_or_else(load);
+            if let Some(t) = &mut trace {
+                t.mark("library_joined");
+            }
+            let mut player = Player::from_files(
+                &creation.egui_ctx,
+                &data.folder,
+                data.problem.clone(),
+                files,
+            );
+            if let Some(t) = &mut trace {
+                t.mark("player_created");
+            }
             player.startup_files = file_assoc::startup_paths();
             match audio::DeviceMonitor::new(&creation.egui_ctx) {
                 Ok(monitor) => player.audio_devices = Some(monitor),
@@ -4461,13 +4699,23 @@ fn main() -> eframe::Result {
             player.window_chrome = window_chrome::NativeChrome::new(creation);
             player.media_keys = media_keys::MediaKeys::new(creation, &creation.egui_ctx);
             apply_ui_chrome(&creation.egui_ctx, player.library.theme);
-            match fonts::load(player.library.font.as_deref()) {
-                Ok(fonts) => creation.egui_ctx.set_fonts(fonts),
-                Err(error) => {
-                    creation.egui_ctx.set_fonts(fonts::defaults());
-                    player.status = format!("Could not load saved font: {error}");
-                }
+            if let Some(t) = &mut trace {
+                t.mark("native_ready");
             }
+            let mut font_set = defaults
+                .ok()
+                .and_then(|job| job.join().ok())
+                .unwrap_or_else(fonts::defaults);
+            if let Some(path) = player.library.font.as_deref()
+                && let Err(error) = fonts::add_custom(&mut font_set, path)
+            {
+                player.status = format!("Could not load saved font: {error}");
+            }
+            creation.egui_ctx.set_fonts(font_set);
+            if let Some(t) = &mut trace {
+                t.mark("fonts_ready");
+            }
+            player.startup_trace = trace;
             Ok(Box::new(player))
         }),
     )

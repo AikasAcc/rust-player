@@ -116,21 +116,25 @@ pub fn brand_mark() -> (&'static str, FontFamily) {
 pub fn load(path: Option<&Path>) -> io::Result<FontDefinitions> {
     let mut fonts = defaults();
     if let Some(path) = path {
-        let bytes = read_font(path)?;
-        ttf_parser::Face::parse(&bytes, 0).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "Unreadable TTF or OTF font")
-        })?;
-        let name = "custom_ui".to_owned();
-        fonts
-            .font_data
-            .insert(name.clone(), FontData::from_owned(bytes).into());
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, name);
+        add_custom(&mut fonts, path)?;
     }
     Ok(fonts)
+}
+
+pub(crate) fn add_custom(fonts: &mut FontDefinitions, path: &Path) -> io::Result<()> {
+    let bytes = read_font(path)?;
+    ttf_parser::Face::parse(&bytes, 0)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Unreadable TTF or OTF font"))?;
+    let name = "custom_ui".to_owned();
+    fonts
+        .font_data
+        .insert(name.clone(), FontData::from_owned(bytes).into());
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, name);
+    Ok(())
 }
 
 #[cfg(test)]

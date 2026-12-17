@@ -1,4 +1,4 @@
-use crate::library::{Library, TrackInfo, save_json};
+use crate::library::{Library, PlaylistView, Sort, TrackInfo, ViewSpec, save_json};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -89,11 +89,8 @@ const LIST_FOLDER_FROM: usize = 3;
 /// directory listing. On Windows `read_dir` returns both without opening each
 /// file, which used to be most of the time of a scan. Symbolic links are left
 /// out, so they are still followed by `Stamp::read`.
-fn folder_stamps(folder: &Path) -> HashMap<OsString, Stamp> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return HashMap::new();
-    };
-    entries
+fn folder_stamps(folder: &Path) -> io::Result<HashMap<OsString, Stamp>> {
+    Ok(fs::read_dir(folder)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             if !entry.file_type().ok()?.is_file() {
@@ -107,7 +104,7 @@ fn folder_stamps(folder: &Path) -> HashMap<OsString, Stamp> {
             };
             Some((entry.file_name(), stamp))
         })
-        .collect()
+        .collect())
 }
 
 /// Stamps for `run`, paths that share one folder.
@@ -115,10 +112,17 @@ fn stamps<'a>(run: &'a [&PathBuf]) -> impl Iterator<Item = Option<Stamp>> + 'a {
     let listing = (run.len() >= LIST_FOLDER_FROM)
         .then(|| run[0].parent())
         .flatten()
-        .filter(|_| crate::cue::reference(run[0]).is_none())
-        .map(folder_stamps)
-        .unwrap_or_default();
+        .filter(|folder| !folder.as_os_str().is_empty() && crate::cue::reference(run[0]).is_none())
+        .map(folder_stamps);
+    // A disconnected library can contain thousands of siblings. Only a
+    // definite missing parent rules them all out. Virtual paths still need
+    // their own resolver, as do listing errors such as permission denied.
+    let absent = matches!(&listing, Some(Err(e)) if e.kind() == io::ErrorKind::NotFound);
+    let listing = listing.and_then(Result::ok).unwrap_or_default();
     run.iter().map(move |path| {
+        if absent && !crate::archive::is_member(path) && crate::cue::reference(path).is_none() {
+            return None;
+        }
         path.file_name()
             .and_then(|name| listing.get(name).cloned())
             .or_else(|| Stamp::read(path))
@@ -241,6 +245,19 @@ impl Cache {
                                     info.missing = true;
                                     return (info, None);
                                 }
+                                if stamp.is_none()
+                                    && crate::cue::reference(p).is_none()
+                                    && !crate::archive::is_member(p)
+                                {
+                                    return (
+                                        TrackInfo {
+                                            title: crate::library::file_title(p),
+                                            missing: true,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                    );
+                                }
                                 let mut info = TrackInfo::read(p);
                                 // Virtual CUE entries depend on the sheet and its referenced audio.
                                 info.missing = if let Some((sheet, _)) = crate::cue::reference(p) {
@@ -253,10 +270,7 @@ impl Cache {
                                     // A stamp exists only for a plain file.
                                     stamp.is_none()
                                 };
-                                let update = stamp.filter(|_| !info.missing).map(|stamp| Entry {
-                                    stamp,
-                                    info: info.clone(),
-                                });
+                                let update = stamp.filter(|_| !info.missing);
                                 (info, update)
                             })
                             .collect::<Vec<_>>()
@@ -269,18 +283,33 @@ impl Cache {
                     let results = worker.join().unwrap_or_else(|_| {
                         worker_failed = true;
                         (0..chunk.len())
-                            .map(|_| (TrackInfo::default(), None::<Entry>))
+                            .map(|_| (TrackInfo::default(), None::<Stamp>))
                             .collect()
                     });
-                    chunk.iter().copied().zip(results).collect::<Vec<_>>()
+                    (chunk, results)
                 })
                 .collect::<Vec<_>>()
         });
-        // Back to playlist order.
-        let mut results: Vec<Option<(TrackInfo, Option<Entry>)>> =
-            (0..paths.len()).map(|_| None).collect();
-        for (index, result) in chunks.into_iter().flatten() {
-            results[index] = Some(result);
+        // Scatter straight into the final playlist. The previous intermediate
+        // vectors each reserved space for a second TrackInfo even on cache hits.
+        let mut tracks: Vec<TrackInfo> = (0..paths.len()).map(|_| TrackInfo::default()).collect();
+        let mut dirty = false;
+        for (indices, results) in chunks {
+            for (&index, (mut info, update)) in indices.iter().zip(results) {
+                let path = &paths[index];
+                if let Some(stamp) = update {
+                    self.entries.insert(
+                        path.clone(),
+                        Entry {
+                            stamp,
+                            info: info.clone(),
+                        },
+                    );
+                    dirty = true;
+                }
+                info.prepare_search(path);
+                tracks[index] = info;
+            }
         }
         if worker_failed {
             crate::diagnostics::append_error(
@@ -288,19 +317,6 @@ impl Cache {
                 "A metadata scan worker stopped unexpectedly.",
             );
         }
-        let mut dirty = false;
-        let tracks = paths
-            .iter()
-            .zip(results.into_iter().map(Option::unwrap_or_default))
-            .map(|(p, (mut info, update))| {
-                if let Some(entry) = update {
-                    self.entries.insert(p.clone(), entry);
-                    dirty = true;
-                }
-                info.prepare_search(p);
-                info
-            })
-            .collect();
         (tracks, dirty)
     }
 
@@ -327,10 +343,94 @@ fn prune_if_changed(
     changed
 }
 
+/// A single snapshot for the initial scan and the cache keep-set. The selected
+/// range uses playlist order, including duplicates. Constructed on library load.
+#[derive(Default)]
+pub(crate) struct StartupPaths {
+    paths: Vec<PathBuf>,
+    selected: std::ops::Range<usize>,
+    ordering: Option<(Sort, bool)>,
+}
+impl StartupPaths {
+    pub fn collect(library: &Library) -> Self {
+        let count = library.playlists.iter().map(|p| p.tracks.len()).sum();
+        let mut paths = Vec::with_capacity(count);
+        let mut selected = 0..0;
+        for (i, p) in library.playlists.iter().enumerate() {
+            let start = paths.len();
+            paths.extend_from_slice(&p.tracks);
+            if i == library.selected {
+                selected = start..paths.len();
+            }
+        }
+        let ordering = initial_order(library, library.selected);
+        Self {
+            paths,
+            selected,
+            ordering,
+        }
+    }
+}
+// Custom expressions can depend on live listening stats and favorites.
+// Only built-in views are independent of this mutable UI state.
+fn initial_order(library: &Library, list: usize) -> Option<(Sort, bool)> {
+    let p = library.playlists.get(list)?;
+    (library.group_format.is_empty() && p.sort != Sort::Format).then_some((p.sort, p.descending))
+}
+
+pub(crate) enum Indexed {
+    Tracks(Vec<TrackInfo>),
+    Ready((Sort, bool), PlaylistView),
+}
+impl Indexed {
+    fn prepare(snapshot: &StartupPaths, tracks: Vec<TrackInfo>) -> Self {
+        if let Some((sort, descending)) = snapshot.ordering {
+            let spec = ViewSpec {
+                sort,
+                descending,
+                paths: &snapshot.paths[snapshot.selected.clone()],
+                ..Default::default()
+            };
+            Self::Ready((sort, descending), PlaylistView::build_with(tracks, &spec))
+        } else {
+            Self::Tracks(tracks)
+        }
+    }
+
+    pub fn finish(
+        self,
+        previous: Option<PlaylistView>,
+        library: &Library,
+        listening: &crate::listening::Listening,
+        list: usize,
+    ) -> PlaylistView {
+        let tracks = match self {
+            Self::Ready(order, view)
+                if previous.is_none() && initial_order(library, list) == Some(order) =>
+            {
+                return view;
+            }
+            Self::Ready(_, view) => view.tracks,
+            Self::Tracks(tracks) => tracks,
+        };
+        let merged = if let Some(mut view) = previous {
+            view.tracks.extend(tracks);
+            view.tracks
+        } else {
+            tracks
+        };
+        PlaylistView::for_list(merged, library, listening, list)
+    }
+}
 enum Job {
+    Startup {
+        snapshot: StartupPaths,
+        reply: mpsc::Sender<Indexed>,
+        ctx: eframe::egui::Context,
+    },
     Scan {
         paths: Vec<PathBuf>,
-        reply: mpsc::Sender<Vec<TrackInfo>>,
+        reply: mpsc::Sender<Indexed>,
         ctx: eframe::egui::Context,
     },
     Paths(Vec<PathBuf>),
@@ -352,10 +452,22 @@ impl Indexer {
             let mut last_keep = None;
             for job in recv {
                 match job {
+                    Job::Startup {
+                        snapshot,
+                        reply,
+                        ctx,
+                    } => {
+                        let (tracks, changed) =
+                            cache.scan(&snapshot.paths[snapshot.selected.clone()]);
+                        dirty |= changed;
+                        let _ = reply.send(Indexed::prepare(&snapshot, tracks));
+                        ctx.request_repaint();
+                        dirty |= prune_if_changed(&mut cache, &mut last_keep, snapshot.paths);
+                    }
                     Job::Scan { paths, reply, ctx } => {
                         let (tracks, changed) = cache.scan(&paths);
                         dirty |= changed;
-                        let _ = reply.send(tracks);
+                        let _ = reply.send(Indexed::Tracks(tracks));
                         ctx.request_repaint();
                     }
                     Job::Paths(paths) => {
@@ -383,11 +495,31 @@ impl Indexer {
         Self(send)
     }
 
+    pub fn startup(
+        &self,
+        snapshot: StartupPaths,
+        ctx: &eframe::egui::Context,
+    ) -> Option<mpsc::Receiver<Indexed>> {
+        if snapshot.selected.is_empty() {
+            self.set_paths(snapshot.paths);
+            return None;
+        }
+        let (reply, rx) = mpsc::channel();
+        self.0
+            .send(Job::Startup {
+                snapshot,
+                reply,
+                ctx: ctx.clone(),
+            })
+            .ok()?;
+        Some(rx)
+    }
+
     pub fn request(
         &self,
         paths: Vec<PathBuf>,
         ctx: &eframe::egui::Context,
-    ) -> mpsc::Receiver<Vec<TrackInfo>> {
+    ) -> mpsc::Receiver<Indexed> {
         let (reply, rx) = mpsc::channel();
         let _ = self.0.send(Job::Scan {
             paths,
@@ -451,7 +583,7 @@ mod tests {
             file(&a, "3.wav"),
             file(&a, "4.wav"),
         ];
-        let listed = folder_stamps(&a);
+        let listed = folder_stamps(&a).unwrap();
         assert_eq!(listed.len(), 4);
         assert_eq!(
             listed.get(std::ffi::OsStr::new("2.wav")),
@@ -472,6 +604,48 @@ mod tests {
         // A changed file is read again.
         fs::write(&paths[4], "longer than before").unwrap();
         assert!(cache.scan(&paths).1);
+    }
+
+    #[test]
+    fn startup_snapshot_keeps_other_lists_and_preserves_selected_order() {
+        let mut l = Library::default();
+        l.playlists[0].tracks = vec!["a".into()];
+        let mut second = l.playlists[0].clone();
+        second.tracks = vec!["b".into(), "a".into(), "b".into()];
+        l.playlists.push(second);
+        l.playlists.push(l.playlists[0].clone());
+        l.selected = 1;
+        let s = StartupPaths::collect(&l);
+        assert_eq!(s.paths.len(), 5);
+        assert_eq!(&s.paths[s.selected], &l.playlists[1].tracks);
+        l.playlists[1].tracks.clear();
+        let s = StartupPaths::collect(&l);
+        assert!(s.selected.is_empty());
+        assert_eq!(s.paths.len(), 2);
+    }
+
+    #[test]
+    fn startup_respects_sort_changes_during_indexing() {
+        let mut l = Library::default();
+        l.playlists[0].tracks = vec!["z".into(), "a".into()];
+        l.playlists[0].sort = Sort::Title;
+        let snapshot = StartupPaths::collect(&l);
+        let tracks: Vec<_> = ["z", "a"]
+            .into_iter()
+            .map(|t| TrackInfo {
+                title: t.into(),
+                ..Default::default()
+            })
+            .collect();
+        let reply = Indexed::prepare(&snapshot, tracks.clone());
+        assert!(matches!(&reply,Indexed::Ready(_,v) if v.order==[1,0]));
+        l.playlists[0].descending = true;
+        assert_eq!(reply.finish(None, &l, &Default::default(), 0).order, [0, 1]);
+        l.group_format = "%artist%".into();
+        assert!(matches!(
+            Indexed::prepare(&StartupPaths::collect(&l), tracks),
+            Indexed::Tracks(_)
+        ));
     }
 
     #[test]
@@ -645,6 +819,35 @@ mod tests {
         assert!(cache.entries.contains_key(&keep_path));
         assert!(!cache.entries.contains_key(&drop_path));
         assert!(!cache.prune(&keep));
+    }
+
+    #[test]
+    fn bare_filenames_are_not_an_absent_directory() {
+        let path = PathBuf::from("Cargo.toml");
+        let run = vec![&path; LIST_FOLDER_FROM];
+        assert!(stamps(&run).all(|s| s.is_some()));
+    }
+
+    #[test]
+    fn absent_folder_recovers_without_losing_titles() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("offline");
+        let paths: Vec<_> = (0..64)
+            .map(|i| folder.join(format!("Song {i}.wav")))
+            .collect();
+        let mut cache = Cache::default();
+        let (tracks, dirty) = cache.scan(&paths);
+        assert!(!dirty);
+        assert!(tracks.iter().all(|i| i.missing));
+        assert_eq!(tracks[3].title, "Song 3");
+        fs::create_dir(&folder)?;
+        crate::audio::setup::tone(&paths[3], 48000)?;
+        let (tracks, dirty) = cache.scan(&paths);
+        assert!(dirty && !tracks[3].missing && tracks[3].duration.is_some());
+        fs::remove_file(&paths[3])?;
+        let (tracks, _) = cache.scan(&paths);
+        assert!(tracks[3].missing && tracks[3].duration.is_some());
+        Ok(())
     }
 
     #[test]

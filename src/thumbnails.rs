@@ -9,6 +9,7 @@ pub struct Cache {
     jobs: mpsc::SyncSender<(u64, PathBuf)>,
     results: mpsc::Receiver<(u64, PathBuf, Option<ColorImage>)>,
     generation: u64,
+    capacity: usize,
     pending: HashSet<PathBuf>,
     images: HashMap<PathBuf, Option<TextureHandle>>,
     order: VecDeque<PathBuf>,
@@ -16,12 +17,20 @@ pub struct Cache {
 
 impl Cache {
     pub fn new(ctx: &Context) -> Self {
+        Self::with_size(ctx, 48, 256)
+    }
+
+    pub(crate) fn with_size(ctx: &Context, edge: u32, capacity: usize) -> Self {
         let (jobs, input) = mpsc::sync_channel::<(u64, PathBuf)>(32);
         let (output, results) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let mut decoder = ThumbnailDecoder {
+                edge: Some(edge),
+                last: None,
+            };
             for (generation, path) in input {
-                let image = thumbnail(&path);
+                let image = decoder.read(&path);
                 if output.send((generation, path, image)).is_err() {
                     break;
                 }
@@ -29,6 +38,7 @@ impl Cache {
             }
         });
         Self {
+            capacity,
             jobs,
             results,
             generation: 0,
@@ -49,11 +59,11 @@ impl Cache {
 
     pub fn get(&mut self, ctx: &Context, path: &Path) -> Option<TextureId> {
         while let Ok((generation, path, image)) = self.results.try_recv() {
-            self.pending.remove(&path);
             if generation != self.generation {
                 continue;
             }
-            if self.order.len() >= 256
+            self.pending.remove(&path);
+            if self.order.len() >= self.capacity
                 && let Some(old) = self.order.pop_front()
             {
                 self.images.remove(&old);
@@ -79,8 +89,32 @@ impl Cache {
     }
 }
 
-pub(crate) fn thumbnail(path: &Path) -> Option<ColorImage> {
-    let bytes = crate::library::Media::read(path).cover?;
+/// Adjacent tracks often contain identical compressed art. Compare the bytes
+/// so two different covers in the same folder can never share the wrong image.
+#[derive(Default)]
+pub(crate) struct ThumbnailDecoder {
+    edge: Option<u32>,
+    last: Option<(Vec<u8>, ColorImage)>,
+}
+
+impl ThumbnailDecoder {
+    pub(crate) fn read(&mut self, path: &Path) -> Option<ColorImage> {
+        self.decode(crate::library::Media::read(path).cover?)
+    }
+
+    fn decode(&mut self, bytes: Vec<u8>) -> Option<ColorImage> {
+        if let Some((previous, image)) = &self.last
+            && *previous == bytes
+        {
+            return Some(image.clone());
+        }
+        let image = decode_thumbnail(&bytes, self.edge.unwrap_or(48))?;
+        self.last = (bytes.capacity() <= 4 * 1024 * 1024).then(|| (bytes, image.clone()));
+        Some(image)
+    }
+}
+
+pub(crate) fn decode_thumbnail(bytes: &[u8], edge: u32) -> Option<ColorImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -89,8 +123,11 @@ pub(crate) fn thumbnail(path: &Path) -> Option<ColorImage> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = square_thumbnail(reader.decode().ok()?, 48);
-    Some(ColorImage::from_rgba_unmultiplied([48, 48], image.as_raw()))
+    let image = square_thumbnail(reader.decode().ok()?, edge);
+    Some(ColorImage::from_rgba_unmultiplied(
+        [edge as usize, edge as usize],
+        image.as_raw(),
+    ))
 }
 
 /// Shrinks the centered square of the cover with `imageops::thumbnail`, which
@@ -116,6 +153,22 @@ fn square_thumbnail(image: image::DynamicImage, edge: u32) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_covers_are_matched_by_content() {
+        let png = |value| {
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(50, 50, image::Rgb([value, 0, 0]))
+                .write_to(&mut data, image::ImageFormat::Png)
+                .unwrap();
+            data.into_inner()
+        };
+        let mut decoder = ThumbnailDecoder::default();
+        let red = decoder.decode(png(255)).unwrap();
+        assert_eq!(decoder.decode(png(255)).unwrap().pixels, red.pixels);
+        assert!(decoder.decode(vec![0; 5]).is_none());
+        assert_ne!(decoder.decode(png(0)).unwrap().pixels, red.pixels);
+    }
 
     #[test]
     fn covers_are_center_cropped_to_a_square_thumbnail() {

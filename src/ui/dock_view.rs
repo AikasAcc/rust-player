@@ -209,16 +209,6 @@ impl Player {
         self.dock.saved = None;
         self.album_lists.clear();
     }
-
-    /// Whether some view shows the spectrum, so the decoder keeps samples.
-    pub(crate) fn spectrum_wanted(&self) -> bool {
-        self.library.spectrum
-            || self
-                .library
-                .dock
-                .as_ref()
-                .is_some_and(|state| dock::contains(state, Kind::Spectrum))
-    }
 }
 
 /// A new panel of `kind`. A further album list gets levels of its own;

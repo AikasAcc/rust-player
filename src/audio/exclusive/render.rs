@@ -162,9 +162,12 @@ impl Renderer<'_> {
         let dither = native.output.dither && gain != 0.0;
         // WASAPI supplies one full event buffer; padding is zero-valued PCM.
         packet(native, |bytes| {
-            bytes.fill(0);
-            self.last.fill(0.0);
+            if native.output.transition_fades && count < needed {
+                self.last.fill(0.0);
+            }
             if let Ok(chunk) = self.consumer.read_chunk(count) {
+                // A full packet is overwritten below. Silence only the padding.
+                bytes[count * size..].fill(0);
                 let (head, tail) = chunk.as_slices();
                 for (i, (slot, &sample)) in bytes
                     .chunks_exact_mut(size)
@@ -188,6 +191,9 @@ impl Renderer<'_> {
                     }
                 }
                 chunk.commit_all();
+            } else {
+                bytes.fill(0);
+                self.last.fill(0.0);
             }
         })?;
         let frames = (count / channels) as u64;

@@ -441,3 +441,48 @@ fn pruning_favorites_drops_its_cached_view_and_index_job() {
     assert!(!indexing.contains_key(&favorites));
     drop(sender);
 }
+
+#[test]
+fn legacy_profile_round_trips_with_stable_identity() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("library.json");
+    std::fs::write(
+        &file,
+        r#"{
+        "favorites":1,"selected":0,
+        "playlists":[{"name":"Default","tracks":["a.wav","b.wav"]},{"name":"Favorites","tracks":["b.wav"],"sort":"Album"}],
+        "volume":0.37,"check_for_updates":false,"theme":{"accent":[91,142,201]},
+        "named_themes":[{"name":"Legacy","theme":{"accent":[91,142,201]},"font":null}],
+        "plugins":[{"path":"legacy.rhai","enabled":false}]
+    }"#,
+    )?;
+    let lib = Library::load(&file)?;
+    let id = lib.playlists[0].ids[1];
+    let mut saved: SavedTrack =
+        serde_json::from_str(r#"{"track":[0,1],"path":"b.wav","position":{"secs":4,"nanos":0}}"#)?;
+    saved.id = saved.resolve(&lib);
+    let playback = dir.path().join("playback.json");
+    library::save_json(&saved, &playback)?;
+    lib.save(&file)?;
+    let loaded = Library::load(&file)?;
+    assert_eq!(loaded.favorite_ids, [Some(id)]);
+    assert_eq!(loaded.playlists[0].ids[1], id);
+    assert_eq!(loaded.volume, 0.37);
+    assert!(!loaded.check_for_updates);
+    assert_eq!(loaded.theme.accent, [91, 142, 201]);
+    assert_eq!(loaded.named_themes[0].theme.accent, [91, 142, 201]);
+    assert!(!loaded.plugins[0].enabled && !loaded.plugins[0].allow_changes);
+    let restored: SavedTrack = serde_json::from_slice(&std::fs::read(playback)?)?;
+    assert_eq!(restored.resolve(&loaded), Some(id));
+    assert_eq!(restored.position.as_secs(), 4);
+    let history = dir.path().join("listening.json");
+    std::fs::write(
+        &history,
+        r#"{"history":[{"title":"B","artist":"Maker","time":123}],"songs":{"b.wav":{"title":"B","plays":5}}}"#,
+    )?;
+    listening::Listening::load(&history)?.save(&history)?;
+    let stats = listening::Listening::load(&history)?;
+    assert_eq!(stats.history[0].title, "B");
+    assert_eq!(stats.songs[std::path::Path::new("b.wav")].plays, 5);
+    Ok(())
+}

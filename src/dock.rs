@@ -125,6 +125,7 @@ pub fn next_id(state: &DockState<Tab>, kind: Kind) -> u32 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub fn contains(state: &DockState<Tab>, kind: Kind) -> bool {
     state.iter_all_tabs().any(|(_, tab)| tab.kind == kind)
 }

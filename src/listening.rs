@@ -9,13 +9,43 @@ use std::{
 #[serde(default)]
 pub struct Listening {
     pub history: Vec<Play>,
+    #[serde(default)]
+    pub(crate) stats: crate::ui::stats::Stats,
+    #[serde(deserialize_with = "read_songs")]
     pub songs: HashMap<PathBuf, Song>,
     pub artists: HashMap<String, Artist>,
     /// `path_key` → the spelling stored in `songs`. Finding a song by
     /// comparing every saved path made loading quadratic: about 0.75 s for
     /// 1,500 songs, before the window could appear.
     #[serde(skip)]
-    song_keys: HashMap<String, PathBuf>,
+    song_keys: HashMap<Box<str>, Box<Path>>,
+}
+
+/// JSON maps have no size hint. Collecting entries first lets the final map
+/// reserve once instead of repeatedly hashing every path as it grows.
+fn read_songs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<PathBuf, Song>, D::Error> {
+    struct Songs;
+    impl<'de> serde::de::Visitor<'de> for Songs {
+        type Value = HashMap<PathBuf, Song>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of paths to listening statistics")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::<(PathBuf, Song)>::new();
+            while let Some(entry) = map.next_entry()? {
+                entries.push(entry);
+            }
+            Ok(entries.into_iter().collect())
+        }
+    }
+    deserializer.deserialize_map(Songs)
 }
 
 pub struct Rankings {
@@ -108,12 +138,12 @@ impl Listening {
     /// spelling stays deterministic. Sorting and moving every song took about
     /// 0.65 s of the start-up with 250,000 songs.
     fn merge_duplicate_songs(&mut self) {
-        let mut keys: HashMap<String, PathBuf> = HashMap::with_capacity(self.songs.len());
-        let mut clashes: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut keys: HashMap<Box<str>, Box<Path>> = HashMap::with_capacity(self.songs.len());
+        let mut clashes: HashMap<Box<str>, Vec<PathBuf>> = HashMap::new();
         for path in self.songs.keys() {
-            match keys.entry(crate::library::path_key(path)) {
+            match keys.entry(crate::library::path_key(path).into_boxed_str()) {
                 Entry::Vacant(entry) => {
-                    entry.insert(path.clone());
+                    entry.insert(path.as_path().into());
                 }
                 Entry::Occupied(entry) => clashes
                     .entry(entry.key().clone())
@@ -123,7 +153,7 @@ impl Listening {
         }
         for (key, mut paths) in clashes {
             if let Some(first) = keys.get(&key) {
-                paths.push(first.clone());
+                paths.push(first.to_path_buf());
             }
             paths.sort_unstable();
             let mut group = paths.into_iter().filter_map(|path| {
@@ -144,7 +174,7 @@ impl Listening {
                 }
             }
             self.songs.insert(survivor.clone(), existing);
-            keys.insert(key, survivor);
+            keys.insert(key, survivor.into_boxed_path());
         }
         self.song_keys = keys;
     }
@@ -153,6 +183,9 @@ impl Listening {
     /// history, matched by title and artist. The history keeps only the
     /// latest 1,000 plays, so older first plays stay approximate.
     fn backfill_play_times(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
         let mut times: HashMap<(&str, &str), (u64, u64)> = HashMap::new();
         for play in &self.history {
             let entry = times
@@ -214,17 +247,22 @@ impl Listening {
         if let Some(song) = self.songs.get(path) {
             return Some(song);
         }
-        let saved = self.song_keys.get(&crate::library::path_key(path))?;
-        self.songs.get(saved)
+        let saved = self
+            .song_keys
+            .get(crate::library::path_key(path).as_str())?;
+        self.songs.get(saved.as_ref())
     }
 
     /// Moves a song's statistics to its new path after a rename. Plays merge
     /// if the new path already has statistics of its own.
     pub fn rename_song(&mut self, old: &Path, new: &Path) -> bool {
-        let Some(saved) = self.song_keys.remove(&crate::library::path_key(old)) else {
+        let Some(saved) = self
+            .song_keys
+            .remove(crate::library::path_key(old).as_str())
+        else {
             return false;
         };
-        let Some(song) = self.songs.remove(&saved) else {
+        let Some(song) = self.songs.remove(saved.as_ref()) else {
             return false;
         };
         let key = self.song_key(new);
@@ -243,9 +281,9 @@ impl Listening {
     /// The saved spelling of `path`, or `path` itself for a new song.
     fn song_key(&mut self, path: &Path) -> PathBuf {
         self.song_keys
-            .entry(crate::library::path_key(path))
-            .or_insert_with(|| path.to_path_buf())
-            .clone()
+            .entry(crate::library::path_key(path).into_boxed_str())
+            .or_insert_with(|| path.into())
+            .to_path_buf()
     }
 
     /// Kept for persistence tests; production writes go through `save_worker`.

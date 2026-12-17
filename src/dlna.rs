@@ -2045,6 +2045,7 @@ impl crate::Player {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            cover: Default::default(),
         });
         self.library.rebuild_locations();
         self.library.playlists.len() - 1
