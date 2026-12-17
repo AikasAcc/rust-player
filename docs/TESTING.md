@@ -2,6 +2,28 @@
 
 Run the [Windows build and playback regression checks](AUDIO-TESTING.md) on Windows 10 and 11. Record the Windows build, device and driver version, source format, negotiated output format and underruns. For sample-level loopback captures and a clear boundary between software and hardware claims, use the [hardware verification workflow](HARDWARE-VERIFICATION.md).
 
+## Linux preview checks
+
+1. Inspect the packaged executable with `readelf --version-info --wide rust-player`.
+   The highest numbered GLIBC symbol requirement must be at most 2.36.
+   Run the extracted binary on a clean desktop as well. A symbol check alone
+   cannot catch missing libraries or a broken graphics backend.
+2. Use a disposable folder with `portable.txt` next to the executable. Launch
+   with a WAV path containing spaces, then use **Add → Files** to pick another
+   track. Check the desktop portal and, in a session without a portal, Zenity.
+3. Check **Settings → Audio**, the first-run wizard and the signal path.
+   ALSA should be selected even with a copy of a Windows Exclusive or ASIO
+   profile. Confirm software volume and seeking work. Reopen the profile on
+   Windows and check that its output mode was retained.
+4. Verify actual output on both channels. A moving playhead alone does not
+   prove audio reached the device. Record the distro, display server, audio
+   device and whether a virtual or physical output was used.
+
+Keep the portable tarball and raw updater binary paired. Before distributing
+an AppImage, handle updates and desktop associations for the outer image.
+The existing updater replaces the running executable, which would be inside
+the mounted image.
+
 ## Headless UI tests
 
 `cargo test` also runs the whole player without a window (`src/ui_tests.rs`, built on `egui_kittest`). The tests find buttons by their visible name, click and type like a user, and check what the player did. They do not take over the desktop, the mouse or the keyboard, so the PC stays usable while they run. Run only these tests with `cargo test ui_tests`.

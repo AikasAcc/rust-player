@@ -870,7 +870,7 @@ fn pump<B: Backend>(
             return Err(message);
         }
         if state.output_lost.load(Relaxed) {
-            return Err("Windows interrupted the audio output".into());
+            return Err("Audio output was interrupted".into());
         }
         if let Some(updated) = state.changed_next(&mut seen_epoch) {
             desired = updated;
@@ -943,7 +943,7 @@ fn pump<B: Backend>(
                     return Err("Audio device was lost during seek".into());
                 }
                 if Instant::now() >= deadline {
-                    return Err("Windows audio output did not respond to the seek".into());
+                    return Err("Audio output did not respond to the seek".into());
                 }
                 thread::sleep(Duration::from_millis(2));
             }

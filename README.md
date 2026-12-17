@@ -37,8 +37,11 @@ Building from source requires the Windows SDK resource compiler with the MSVC to
 ## Linux (preview)
 
 Rust Player also builds for Linux x86_64 (X11 and Wayland). The Linux build is
-a preview: it is built and smoke-tested on GitHub Actions and runs on Ubuntu,
-but has seen little testing on other desktops and audio hardware.
+a preview. Starting with 0.11.1, the Linux CI build targets Debian 12
+(glibc 2.36) and checks the required glibc symbol versions before packaging.
+Audio uses ALSA. A Windows profile keeps its WASAPI preferences for the
+next Windows session. For file dialogs, install a desktop portal with a
+file chooser backend or Zenity.
 
 To build it, install Rust 1.100.0 and the build packages, then run
 `cargo build --release --locked`. On Debian and Ubuntu:

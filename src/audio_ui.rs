@@ -29,11 +29,21 @@ fn bit_perfect_options() -> crate::audio::OutputOptions {
 }
 
 impl Player {
+    /// Keep a portable profile's Windows mode, but never send it to ALSA.
+    pub(super) fn output_mode(&self) -> OutputMode {
+        if cfg!(target_os = "linux") {
+            OutputMode::Shared
+        } else {
+            self.library.audio_output.mode
+        }
+    }
+
     pub(super) fn output_request(&self) -> OutputRequest {
         OutputRequest {
             device: self.library.audio_device.clone(),
             asio: self.library.asio.clone(),
             options: crate::audio::OutputOptions {
+                mode: self.output_mode(),
                 effects_requested: self.library.audio_dsp.active(),
                 ..self.library.audio_output
             },
@@ -47,8 +57,7 @@ impl Player {
             .as_ref()
             .and_then(|playing| playing.sink.output.as_ref())
             .map_or(
-                self.library.audio_output.mode == OutputMode::Shared
-                    || self.library.audio_output.software_gain,
+                self.output_mode() == OutputMode::Shared || self.library.audio_output.software_gain,
                 |output| output.software_gain,
             )
     }
@@ -149,10 +158,10 @@ impl Player {
             if ui.button("Audio setup and PCM check").clicked() {
                 self.setup.open(
                     self.library.audio_device.clone(),
-                    self.library.audio_output.mode,
+                    self.output_mode(),
                 );
             }
-            if ui
+            if cfg!(windows) && ui
                 .button("Apply bit-perfect preset")
                 .on_hover_text("WASAPI Exclusive with no conversion, DSP, ReplayGain, fades, or software volume. Hardware verification still needs a digital loopback capture.")
                 .clicked()
@@ -184,69 +193,74 @@ impl Player {
                     }
                 });
             if options.output.is_empty() {
-                ui.weak("No Windows output devices currently available.");
+                ui.weak("No output devices currently available.");
             }
         }
-        egui::ComboBox::from_label("Output mode")
-            .selected_text(mode_label(options.mode))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut options.mode,
-                    OutputMode::Shared,
-                    mode_label(OutputMode::Shared),
-                );
-                ui.selectable_value(
-                    &mut options.mode,
-                    OutputMode::Exclusive,
-                    mode_label(OutputMode::Exclusive),
-                );
-                if crate::audio::ASIO_BUILT || options.mode == OutputMode::Asio {
+        let mut asio = self.library.asio.clone();
+        if cfg!(target_os = "linux") {
+            ui.label("Audio backend · ALSA");
+            ui.weak("System default follows your Linux audio settings. Choose a device above to override it.");
+        } else {
+            egui::ComboBox::from_label("Output mode")
+                .selected_text(mode_label(options.mode))
+                .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut options.mode,
-                        OutputMode::Asio,
-                        mode_label(OutputMode::Asio),
+                        OutputMode::Shared,
+                        mode_label(OutputMode::Shared),
                     );
-                }
-            });
-        let mut asio = self.library.asio.clone();
-        if options.mode == OutputMode::Asio {
-            self.asio_settings(ui, &mut asio);
-        }
-        if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
-            let name = match options.mode {
-                OutputMode::Asio => "ASIO",
-                _ => "Exclusive",
-            };
-            ui.checkbox(&mut options.convert_exclusive, format!("Allow {name} format conversion"))
+                    ui.selectable_value(
+                        &mut options.mode,
+                        OutputMode::Exclusive,
+                        mode_label(OutputMode::Exclusive),
+                    );
+                    if crate::audio::ASIO_BUILT || options.mode == OutputMode::Asio {
+                        ui.selectable_value(
+                            &mut options.mode,
+                            OutputMode::Asio,
+                            mode_label(OutputMode::Asio),
+                        );
+                    }
+                });
+            if options.mode == OutputMode::Asio {
+                self.asio_settings(ui, &mut asio);
+            }
+            if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
+                let name = match options.mode {
+                    OutputMode::Asio => "ASIO",
+                    _ => "Exclusive",
+                };
+                ui.checkbox(&mut options.convert_exclusive, format!("Allow {name} format conversion"))
                 .on_hover_text("Try a supported device format if the original rate, channels, or sample format cannot be opened.");
-            ui.checkbox(
-                &mut options.fallback_shared,
-                format!("Fall back to WASAPI Shared on an {name} error"),
-            );
-            ui.checkbox(
-                &mut options.software_gain,
-                format!("Enable software volume in {name}"),
-            );
-        }
-        if options.mode == OutputMode::Exclusive {
-            ui.checkbox(
-                &mut options.transition_fades,
-                "Fade out on pause, seek, and stop",
-            );
-        }
-        if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
-            ui.checkbox(&mut options.dop, "Send DSD as DoP (for DACs that support it)")
+                ui.checkbox(
+                    &mut options.fallback_shared,
+                    format!("Fall back to WASAPI Shared on an {name} error"),
+                );
+                ui.checkbox(
+                    &mut options.software_gain,
+                    format!("Enable software volume in {name}"),
+                );
+            }
+            if options.mode == OutputMode::Exclusive {
+                ui.checkbox(
+                    &mut options.transition_fades,
+                    "Fade out on pause, seek, and stop",
+                );
+            }
+            if matches!(options.mode, OutputMode::Exclusive | OutputMode::Asio) {
+                ui.checkbox(&mut options.dop, "Send DSD as DoP (for DACs that support it)")
                 .on_hover_text(
                     "Plays DSF and DFF files natively on a DAC that understands DSD over PCM. \
                      Only works without software volume, ReplayGain, effects, and fades. \
                      If the device cannot take it bit-perfectly, DSD is converted to PCM as before.",
                 );
-            let with_effects = crate::audio::OutputOptions {
-                effects_requested: self.library.audio_dsp.active(),
-                ..options
-            };
-            if options.dop && !with_effects.dop_possible() {
-                ui.weak("DoP is paused while volume, ReplayGain, effects, or fades are on.");
+                let with_effects = crate::audio::OutputOptions {
+                    effects_requested: self.library.audio_dsp.active(),
+                    ..options
+                };
+                if options.dop && !with_effects.dop_possible() {
+                    ui.weak("DoP is paused while volume, ReplayGain, effects, or fades are on.");
+                }
             }
         }
         egui::ComboBox::from_label("ReplayGain")
@@ -334,7 +348,7 @@ impl Player {
             ui.weak(if sink.failed {
                 self.status.as_str()
             } else {
-                "Opening Windows audio output…"
+                "Opening audio output…"
             });
             return;
         };
@@ -346,7 +360,11 @@ impl Player {
         } else if sink.bit_perfect_now() {
             "Bit-perfect PCM at the Windows driver input"
         } else if output.mode == OutputMode::Shared {
-            "WASAPI Shared uses the Windows mixer"
+            if cfg!(target_os = "linux") {
+                "PCM playback through ALSA"
+            } else {
+                "WASAPI Shared uses the Windows mixer"
+            }
         } else if output.direct.is_none() && output.mode == OutputMode::Asio {
             "ASIO playback with PCM processing"
         } else if output.direct.is_none() {
@@ -443,6 +461,7 @@ impl Player {
                 output.device.as_str(),
                 match output.mode {
                     OutputMode::Asio => "ASIO driver",
+                    _ if cfg!(target_os = "linux") => "ALSA device",
                     _ => "Windows endpoint",
                 },
             ),
@@ -473,7 +492,7 @@ impl Player {
             ui.label(format!("Underruns: {}", sink.underruns()));
         });
         if sink.priority_denied() {
-            ui.weak("Windows denied real-time thread priority.");
+            ui.weak("Real-time thread priority was denied.");
         }
         if output.mode != OutputMode::Asio
             && self
@@ -627,6 +646,7 @@ fn effect_status(active: bool) -> &'static str {
 
 fn mode_label(mode: OutputMode) -> &'static str {
     match mode {
+        OutputMode::Shared if cfg!(target_os = "linux") => "ALSA",
         OutputMode::Shared => "WASAPI Shared",
         OutputMode::Exclusive => "WASAPI Exclusive",
         OutputMode::Asio if crate::audio::ASIO_BUILT => "ASIO",

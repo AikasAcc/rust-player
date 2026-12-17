@@ -151,35 +151,39 @@ impl Player {
                 }
                 let mut rate = None;
                 if let Some(check) = &self.setup.check {
-                    ui.label(format!("Shared mix format · {}", check.shared_format));
-                    if check.exclusive.is_empty() {
-                        ui.weak("The driver reported no supported stereo Exclusive PCM formats.");
+                    if cfg!(target_os = "linux") {
+                        ui.label(format!("ALSA output · {}", check.shared_format));
                     } else {
-                        egui::CollapsingHeader::new("Driver-reported Exclusive stereo formats").show(ui, |ui| {
-                            for (rate, depths) in &check.exclusive {
-                                let depths = depths.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-                                ui.label(format!("{rate} Hz · {depths} bit"));
-                            }
+                        ui.label(format!("Shared mix format · {}", check.shared_format));
+                        if check.exclusive.is_empty() {
+                            ui.weak("The driver reported no supported stereo Exclusive PCM formats.");
+                        } else {
+                            egui::CollapsingHeader::new("Driver-reported Exclusive stereo formats").show(ui, |ui| {
+                                for (rate, depths) in &check.exclusive {
+                                    let depths = depths.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                                    ui.label(format!("{rate} Hz · {depths} bit"));
+                                }
+                            });
+                        }
+                        if let Some(warning) = &check.probe_warning {
+                            ui.weak(warning);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.setup.mode, OutputMode::Shared, "WASAPI Shared");
+                            ui.add_enabled_ui(check.tone_rate(OutputMode::Exclusive).is_some(), |ui| {
+                                ui.selectable_value(&mut self.setup.mode, OutputMode::Exclusive, "WASAPI Exclusive");
+                            });
                         });
-                    }
-                    if let Some(warning) = &check.probe_warning {
-                        ui.weak(warning);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.setup.mode, OutputMode::Shared, "WASAPI Shared");
-                        ui.add_enabled_ui(check.tone_rate(OutputMode::Exclusive).is_some(), |ui| {
-                            ui.selectable_value(&mut self.setup.mode, OutputMode::Exclusive, "WASAPI Exclusive");
-                        });
-                    });
-                    if ui.button(match check.recommended() {
-                        OutputMode::Shared => "Use recommended Shared mode",
-                        OutputMode::Exclusive | OutputMode::Asio => "Use recommended Exclusive mode",
-                    }).clicked() {
-                        self.setup.mode = check.recommended();
+                        if ui.button(match check.recommended() {
+                            OutputMode::Shared => "Use recommended Shared mode",
+                            OutputMode::Exclusive | OutputMode::Asio => "Use recommended Exclusive mode",
+                        }).clicked() {
+                            self.setup.mode = check.recommended();
+                        }
                     }
                     rate = check.tone_rate(self.setup.mode);
                 } else if self.setup.check_rx.is_some() {
-                    ui.weak("Checking Windows output formats…");
+                    ui.weak("Checking output formats…");
                 } else if ui.button("Check formats again").clicked() {
                     self.setup.probe(ctx);
                 }
@@ -225,7 +229,9 @@ impl Player {
         self.library.audio_setup_done = true;
         if apply {
             self.library.audio_device.clone_from(&self.setup.selected);
-            self.library.audio_output.mode = self.setup.mode;
+            if !cfg!(target_os = "linux") {
+                self.library.audio_output.mode = self.setup.mode;
+            }
         }
         self.save();
         if apply {

@@ -147,7 +147,7 @@ impl Player {
     fn abx_play(&mut self, side: Side, ctx: &egui::Context) {
         // The player and the comparison cannot share an exclusive device.
         if self.playing.is_some() {
-            if self.library.audio_output.mode == OutputMode::Shared {
+            if self.output_mode() == OutputMode::Shared {
                 self.pause();
             } else {
                 self.stop();

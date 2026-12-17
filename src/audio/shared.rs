@@ -70,7 +70,7 @@ impl Shared {
             .and_then(|id| host.device_by_id(&id))
             .filter(|device| device.default_output_config().is_ok())
             .or_else(|| host.default_output_device())
-            .ok_or("No Windows output device is available")?;
+            .ok_or("No audio output device is available")?;
         let supported = device
             .default_output_config()
             .map_err(|error| error.to_string())?;
@@ -78,7 +78,7 @@ impl Shared {
         let config = supported.config();
         if !(1..=32).contains(&config.channels) || !(8_000..=768_000).contains(&config.sample_rate)
         {
-            return Err("The Windows device uses an unsupported mix format".into());
+            return Err("The audio device uses an unsupported format".into());
         }
         let output = OutputFormat {
             id: device.id().map_err(|error| error.to_string())?.to_string(),
@@ -154,7 +154,7 @@ impl Backend for Shared {
             SampleFormat::I24 => self.stream::<cpal::I24>(renderer),
             SampleFormat::I32 => self.stream::<i32>(renderer),
             SampleFormat::U8 => self.stream::<u8>(renderer),
-            other => Err(format!("Unsupported WASAPI sample format: {other}")),
+            other => Err(format!("Unsupported output sample format: {other}")),
         }?;
         let frames = stream.buffer_size().ok();
         stream.play().map_err(|error| error.to_string())?;

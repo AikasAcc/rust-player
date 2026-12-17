@@ -8,17 +8,29 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    # Keep release and updater binaries usable on glibc 2.36 systems even
+    # when GitHub changes the host runner.
+    container: debian:bookworm
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
       - name: Build dependencies
         # ALSA for audio, cmake and clang for the bundled WavPack, and an X
         # server with software OpenGL for the start-up smoke test.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config cmake clang \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential libasound2-dev pkg-config cmake clang libclang-dev libgl1 libegl1 fonts-dejavu-core \
             xvfb xauth imagemagick libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6
-      - run: rustup component add rustfmt clippy
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain from rust-toolchain.toml
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --no-modify-path --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          channel=$(grep '^channel' rust-toolchain.toml | cut -d'"' -f2)
+          "$HOME/.cargo/bin/rustup" toolchain install "$channel" --profile minimal --component rustfmt,clippy
       - run: cargo fmt --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
@@ -29,6 +41,10 @@ jobs:
       - name: Package
         if: ${{ !cancelled() }}
         run: |
+          readelf --version-info --wide target/release/rust-player > versions.txt
+          required=$(grep -oE 'GLIBC_[0-9.]+' versions.txt | sort -Vu | tail -1)
+          echo "Highest required symbol version is $required"
+          dpkg --compare-versions "${required#GLIBC_}" le 2.36
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           name="Rust-Player-v${version}-linux-x86_64"
           mkdir -p "dist/$name"

@@ -140,6 +140,31 @@ fn starts_without_a_window_and_shows_the_main_controls() {
     assert!(test.has("Tools"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn alsa_uses_shared_pcm_without_rewriting_portable_windows_settings() {
+    for mode in [audio::OutputMode::Exclusive, audio::OutputMode::Asio] {
+        let mut test = TestPlayer::with_library(|library| {
+            library.audio_output.mode = mode;
+            library.audio_output.dop = true;
+            library.audio_output.software_gain = false;
+        });
+        test.click("Settings");
+        test.click("Audio");
+        assert!(test.has_text("Audio backend · ALSA"));
+        assert!(!test.has_text("WASAPI"));
+        assert!(!test.has_text("Apply bit-perfect preset"));
+        assert!(!test.has_text("Send DSD as DoP"));
+        assert!(test.player().software_volume_available());
+        let request = test.player().output_request();
+        assert_eq!(request.options.mode, audio::OutputMode::Shared);
+        assert!(!request.options.dop_possible());
+        assert_eq!(test.player().library.audio_output.mode, mode);
+        test.open_combo("ReplayGain");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn dop_setting_appears_only_for_exclusive_output_and_explains_when_it_pauses() {
     let mut test = TestPlayer::new();
@@ -215,7 +240,7 @@ fn wait_for_words(test: &mut TestPlayer, count: usize) -> Vec<u32> {
 }
 
 #[test]
-fn dsd_reaches_a_dop_dac_bit_perfectly_through_the_real_ui_path() {
+fn dsd_uses_the_supported_signal_path_for_a_dop_capable_device() {
     let _audio = audio_lock();
     audio::capture::DEVICE
         .bit_perfect
@@ -233,6 +258,15 @@ fn dsd_reaches_a_dop_dac_bit_perfectly_through_the_real_ui_path() {
     test.play(vec![file]);
     let words = wait_for_words(&mut test, 8);
     let format = recording().format.lock().unwrap().clone().unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(format.mode, audio::OutputMode::Shared);
+        assert!(format.direct.is_none());
+        assert!(words.iter().all(|word| f32::from_bits(*word).abs() <= 1.0));
+        test.click("Settings");
+        test.click("Audio");
+        assert!(test.has_text("PCM playback through ALSA"));
+        return;
+    }
     assert_eq!(format.rate, 176_400);
     assert_eq!(format.direct, Some(audio::decoder::SampleKind::Integer(24)));
     assert_eq!(
@@ -267,6 +301,11 @@ fn dsd_falls_back_to_pcm_when_the_device_is_not_bit_perfect() {
         words.iter().all(|&word| f32::from_bits(word).abs() <= 1.0),
         "the words are PCM floats, never DoP markers"
     );
+    if cfg!(target_os = "linux") {
+        // Linux decodes to PCM from the start, without a failed DoP attempt.
+        assert_eq!(format.mode, audio::OutputMode::Shared);
+        return;
+    }
     assert!(
         test.player().status.contains("converted to PCM"),
         "the listener is told why: {:?}",

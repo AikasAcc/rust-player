@@ -110,7 +110,7 @@ impl Player {
                     env!("CARGO_PKG_VERSION"),
                     std::env::consts::OS,
                     std::env::consts::ARCH,
-                    self.library.audio_output.mode
+                    self.output_mode()
                 );
                 if let Some(playing) = &self.playing {
                     use std::fmt::Write;
