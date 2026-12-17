@@ -2,6 +2,72 @@
 
 Plain-language notes for Windows 10 and 11 users. This file tells you what changed, why you might care, and what did **not** change.
 
+## v0.11.0
+
+- Browse albums in a grid, add playlist covers and choose artwork-based accents.
+- Review listening charts, set a sleep timer and find duplicate tracks without deleting audio files.
+- Control automatic updates and install verified updates directly from the header.
+- Improve startup and large-library navigation. Stop waveform work on playback stop and spectrum analysis when hidden.
+- Keep the logo and sort direction visible without optional symbol fonts, including on Linux.
+
+## v0.11.0-rc10 (local preview)
+
+- Stopping playback now cancels pending waveform analysis. Invalid waveform cache entries are rejected before loading.
+- Duplicate review wraps actions in narrow windows and shows full titles on hover. The player rechecks that a track can still be removed before changing the playlist.
+- The project README now shows the library, album grid and appearance settings using sample tracks.
+
+## v0.11.0-rc9 (local preview)
+
+- Align the playback buttons vertically in the main window and mini player across theme densities.
+
+## v0.11.0-rc8 (local preview)
+
+- The spectrum now collects samples only when its panel or transport display is visible. Hidden tabs and minimized windows stop requesting samples. Multiple views share the same analysis.
+- The display respects the 30 or 60 Hz analysis limit during scrolling and clears old levels on track changes. The transport reserves space for the optional spectrum on medium-sized windows.
+- The FFT reuses precomputed coefficients. Audio output and the playback engine are unchanged.
+
+## v0.11.0-rc7 (local preview)
+
+- Switching playlists or sorting no longer copies the entire library into the metadata worker. Changing volume also avoids rebuilding the album grid and rewriting the queue.
+- Scans use fewer temporary buffers and skip redundant file opens when an entire folder is missing. Cached tags stay available.
+- The album grid skips offscreen artwork. Hover over a truncated album or the current track to see its title.
+- Mini-player controls stay visible under the pointer. Streams without a timeline use a shorter panel. Escape closes the floating window.
+- Updates allow up to five minutes for the binary download. Locked or read-only player files produce a clearer error. If both restart and rollback fail, the player keeps the previous executable and reports its location.
+
+## v0.11.0-rc6 (local preview)
+
+- Playlist tiles without artwork now vary by playlist name within the active theme. Favorites keeps its heart. Your images and album collages are unchanged.
+- Click **Update** next to the logo to download, verify and restart. The small **×** dismisses that version only. Restore it or hide the button for all versions under **Settings → General → Updates**.
+- Automatic updates are enabled by default when startup checks are enabled. The player downloads stable releases in the background, checks SHA-256 and installs a completed update on exit without reopening. Turn automatic updates off to keep manual installation. Hiding the button does not disable automatic updates.
+
+## v0.11.0-rc5 (local preview)
+
+- The player prepares its default fonts while Windows creates the graphics context. Saved custom fonts still take precedence and invalid files fall back to the default set.
+- The initial metadata scan and the cache cleanup share a single snapshot of the library paths. The selected playlist is scanned first. Repeated entries keep their order and the cache retains files from other playlists.
+- Standard sorting and grouping for the selected playlist now run on the indexing worker at startup. Changing the sort during a scan takes priority over the initial order. Custom expressions still use the current playback and favorites data.
+
+## v0.11.0-rc4 (local preview)
+
+- Playlist placeholders now use scalable vector artwork. This reduces memory use when a large header cover is visible and avoids missing symbols with custom fonts.
+- The cover cache reuses its worker across changes and ignores obsolete results.
+- **Tools → Find duplicates** now separates possible editions from exact matches. Recognized suffixes include live recordings, radio edits, album versions and remasters. Duration may differ in this group. Review the recordings before removing a reference. A scan never deletes files.
+
+## v0.11.0-rc3 (local preview)
+
+- Added custom and automatic playlist covers, playlist accents, cover sizing and total duration.
+- Added listening charts with daily tracking, spectrum width and color controls, and file sizes and formats in duplicate review.
+
+## v0.11.0-rc2 (local preview)
+
+The library and settings now share a set of vector icons. Hover over an album for quick playback. The playback bar has a larger play button and a seek handle on hover. Expanded lyrics highlight the current line, and the mini-player keeps controls over the artwork.
+
+## v0.11.0-rc1 (local preview)
+
+- Added an album grid with playback, queue and playlist actions, a sleep timer, duplicate review and local listening summaries.
+- Added cover accents, motion preferences, mini-player controls that hide when idle, line and oscilloscope views.
+- Changed Windows updates to use a temporary copy of the player. A permanent updater executable is no longer required.
+- Cached the short list of playlist filter suggestions and separated album thumbnails from small row artwork.
+
 ## How to read this file
 
 - **Added** – something new you can use.

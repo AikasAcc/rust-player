@@ -1,19 +1,28 @@
 # Rust Player
 
-<img width="1328" height="765" alt="6ddlm8sn" src="https://github.com/user-attachments/assets/7fb29fef-3497-4629-830f-dd3284cf8f8a" />
+![Rust Player 0.11 showing the album grid with record sleeves for missing artwork](docs/screenshots/album-grid-0.11.png)
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
+
+## Rust Player v0.11.0
+
+[Library](docs/screenshots/library-0.11.png) · [Album grid](docs/screenshots/albums-0.11.png) · [Appearance settings](docs/screenshots/appearance-0.11.png)
+
+See [release notes](docs/RELEASE-NOTES-0.11.0.md) for playlist artwork, listening charts, the album grid, sleep timer, artwork accents, visualizations, activity overview and duplicate review.
 
 ## Quick start
 
 Rust Player targets Windows 10 and 11 on x64. Download the Windows ZIP from [GitHub Releases](https://github.com/AikasAcc/rust-player/releases), extract it, and run `rust-player.exe`. The executable is unsigned, so Windows SmartScreen or antivirus software may flag it. The release includes a SHA-256 checksum for verifying the ZIP.
 
-Starting with v0.5.0, keep the updater helper `Rust-Player-Updater.exe` alongside
-`rust-player.exe`. Packaging now places both in the release ZIP; older published
-ZIPs may need the extra copy. In-app updates use a release asset named
-`Rust-Player-v<version>-Windows-x64.exe` with a SHA-256 digest. Open
-**Settings → General** to check for and install updates. Users of v0.4.0 need
-to extract the v0.5.0 ZIP once.
+- Playlist tiles without artwork now vary by playlist name within the active theme. Favorites keeps its heart. Your images and album collages are unchanged.
+- Click **Update** next to the logo to download, verify and restart. The small **×** dismisses that version only. Restore it or hide the button for all versions under **Settings → General → Updates**.
+- Automatic updates are enabled by default when startup checks are enabled. The player downloads stable releases in the background, checks SHA-256 and installs a completed update on exit without reopening. Turn automatic updates off to keep manual installation. Hiding the button does not disable automatic updates.
+
+This build includes the Windows updater. Use **Settings → General** to check for
+updates and install a verified release in a writable folder. A temporary copy
+of the player replaces the executable after exit and is removed on restart.
+If an older build reports a missing updater, manually replace the closed player
+with this build once.
 
 To build from source, run `cargo build --release --locked` with Rust 1.100.0 as
 pinned in `rust-toolchain.toml`. Use `cargo run --locked` for a development run.
@@ -296,7 +305,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-NEXT.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.11.0.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 

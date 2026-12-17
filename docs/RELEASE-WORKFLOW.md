@@ -20,9 +20,17 @@ Every step that changes shared state requires explicit maintainer approval:
 
 The scripts in `scripts/` deliberately stop at the package boundary.
 
-## Current release state
+## Local package checks
 
-- Stable: **v0.10.0**, `prerelease = false`, tag `v0.10.0` at commit `cfc2dcb`, published 2026-12-07: the same program as v0.10.0-rc3 with the version number changed. The listening test, the manual checklist and the hardware checks were not performed; the release notes state them as outstanding. Its four assets (ZIP, EXE and their `.sha256` files) were checked against the local package after upload.
+The first build writes to `target/release-package/<version>`. If the version folder already exists, the script leaves it untouched and prints a fresh path under `target/package-rebuilds/<timestamp>/<version>`. Use the printed path for the current assets. The script reopens the ZIP and compares its six entries against the updater executable and staged documents.
+
+See the [0.11.0 release notes](RELEASE-NOTES-0.11.0.md) for the RC10 verification scope. Linux CI now verifies the archive and updater hashes, checks that the installed binary is executable and matches the updater, then starts a copy from the unpacked archive.
+
+## Release history
+
+- **v0.11.0** includes a Windows x64 distribution and a Linux x86_64 preview. See the [release notes](RELEASE-NOTES-0.11.0.md) for features, checks and limitations. The Linux workflow supplies a tar.gz archive and a standalone updater binary with matching SHA-256 files.
+
+- Previous stable: **v0.10.0**, `prerelease = false`, tag `v0.10.0` at commit `cfc2dcb`, published 2026-12-07: the same program as v0.10.0-rc3 with the version number changed. The listening test, the manual checklist and the hardware checks were not performed; the release notes state them as outstanding. Its four assets (ZIP, EXE and their `.sha256` files) were checked against the local package after upload.
 - Superseded preview: **v0.10.0-rc3**, `prerelease = true`: the OpenHome queue for UPnP control points (off by default) and three fixes from tests with a phone: the home-network address instead of a VPN's, the renderer's accepted formats with both UPnP devices on, and sent tracks that stop at their end. The remote control from a phone, UPnP with BubbleUPnP and the OpenHome queue were checked by the user. Promotion to v0.10.0 needs the listening test, the manual checklist and the hardware checks listed in its release notes.
 - Superseded preview: **v0.10.0-rc2**, `prerelease = true`: everything since rc1 (internet radio, free layout, DSP chain and CLAP plugins, small analysis tools, FFmpeg formats and archives, Discogs/AcoustID tags, CD ripping, UPnP client, server and renderer, DoP, queries, ratings, plugin API v2, script panels, remote control, large-library speed-ups, SACD images) and two fixes from end-to-end tests. Promotion to v0.10.0 needs the listening test, the manual checklist and the network and hardware checks listed in its release notes.
 - Superseded preview: **v0.10.0-rc1**, `prerelease = true`: foobar2000-style title formatting and columns, Opus, global hotkeys, album list and folder watching, renaming files by pattern, converter, multi-value tags and MusicBrainz, spectrum and waveform seekbar, faster search and scans, portable mode, crossfade and layout presets. Promotion to v0.10.0 needs the listening test and the manual checklist.
@@ -42,7 +50,7 @@ The scripts in `scripts/` deliberately stop at the package boundary.
    Git tag and the asset labels add the leading `v`: `vX.Y.Z` or `vX.Y.Z-rcN`.
    `scripts/package-release.ps1` rejects a label that does not exactly match the
    `[package]` version in `Cargo.toml`.
-2. Update `docs/CHANGELOG.md` and `docs/RELEASE-NOTES-NEXT.md`. Both are English by convention because they are GitHub-facing.
+2. Update `docs/CHANGELOG.md` and `docs/RELEASE-NOTES-<version>.md` (or `docs/RELEASE-NOTES-NEXT.md` for a preview). Both are English by convention because they are GitHub-facing.
 3. Review `docs/TESTING.md`, `docs/AUDIO-TESTING.md` and
    `docs/HARDWARE-VERIFICATION.md`. Digital captures at the DAC input and
    listening tests are checks for the user or a named maintainer on their own
@@ -62,16 +70,14 @@ The script runs, in order:
 cargo fmt --check
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
-cargo build --release --locked
+cargo build --profile dist --locked --target-dir target/package-build
 ```
 
 It then assembles `target/release-package/<version>/`. The ZIP contains:
 
-- `rust-player.exe` from `target/release/`
-- `Rust-Player-Updater.exe`, renamed from `target/release/rust_player_updater.exe`
-  (`src/update.rs` looks for this exact name next to the player)
+- `rust-player.exe` from `target/package-build/dist/` for a stable build
 - `LICENSE`, `THIRD-PARTY-NOTICES.md` and generated `THIRD-PARTY-LICENSES.txt`
-- `CHANGELOG.md` and `RELEASE-NOTES-NEXT.md` from `docs/`
+- `CHANGELOG.md` and the versioned release notes from `docs/`
 
 Alongside the ZIP, the script produces:
 
@@ -108,8 +114,12 @@ artifact still requires the approval gates above.
 ## Verify before publishing
 
 - Extract the ZIP on a clean Windows 10 and a Windows 11 profile and start
-  `rust-player.exe`. Confirm that `Rust-Player-Updater.exe`, `LICENSE`,
+  `rust-player.exe`. Confirm that `LICENSE`,
   `THIRD-PARTY-NOTICES.md` and `THIRD-PARTY-LICENSES.txt` are present.
+- Run the player alone in a writable test directory with a portable.txt marker.
+  Test an update to a newer version and confirm restart, the installed digest
+  and removal of the temporary update executable. Use a newer version number
+  than the current stable release before publishing changes to the updater.
 - Confirm the SHA-256 of the downloaded archive and of the updater asset:
 
 ```powershell

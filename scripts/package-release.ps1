@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string] $Version
+    [string] $Version,
+    [switch] $Preview
 )
 
 Set-StrictMode -Version Latest
@@ -117,32 +118,40 @@ Write-Host "Building and checking $Version (Windows x64, PC only)"
 Invoke-Cargo @('fmt', '--check')
 Invoke-Cargo @('clippy', '--release', '--locked', '--all-targets', '--', '-D', 'warnings')
 Invoke-Cargo @('test', '--release', '--locked')
-$packageBuild = Join-Path $target 'package-build'
-# The dist profile adds whole-program LTO: a smaller and faster EXE for a
-# much longer build, so only packages use it.
-Invoke-Cargo @('build', '--profile', 'dist', '--locked', '--target-dir', 'target/package-build')
-
-$playerExe = Join-Path $packageBuild 'dist/rust-player.exe'
-$updaterExe = Join-Path $packageBuild 'dist/rust_player_updater.exe'
-foreach ($exe in @($playerExe, $updaterExe)) {
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        throw "Expected build output is missing: $exe"
-    }
+if ($Preview) {
+    if ($Version -notmatch '-rc[0-9]+$') { throw 'Preview builds require an RC version.' }
+    Invoke-Cargo @('build', '--release', '--locked')
+    $playerExe = Join-Path $target 'release/rust-player.exe'
+} else {
+    # Stable packages use whole-program LTO.
+    Invoke-Cargo @('build', '--profile', 'dist', '--locked', '--target-dir', 'target/package-build')
+    $playerExe = Join-Path $target 'package-build/dist/rust-player.exe'
+}
+if (-not (Test-Path -LiteralPath $playerExe -PathType Leaf)) {
+    throw "Expected build output is missing: $playerExe"
 }
 
+# Claim a new directory before writing anything. A previous stage can be a
+# live portable installation, including the listener's only copy of their data.
 $packageDir = Join-Path $target "release-package/$Version"
-if (Test-Path $packageDir) {
-    Remove-Item $packageDir -Recurse -Force
+if (Test-Path -LiteralPath $packageDir) {
+    $run = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $packageDir = Join-Path $target "package-rebuilds/$run/$Version"
+    Write-Host "Keeping the existing package. Rebuild destination: $packageDir"
 }
+New-Item -ItemType Directory -Path $packageDir | Out-Null
 $stage = Join-Path $packageDir 'stage'
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
+New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item -LiteralPath $playerExe -Destination (Join-Path $stage 'rust-player.exe')
-Copy-Item -LiteralPath $updaterExe -Destination (Join-Path $stage 'Rust-Player-Updater.exe')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE')
 Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.md')
 Copy-Item -LiteralPath (Join-Path $root 'docs/CHANGELOG.md') -Destination (Join-Path $stage 'CHANGELOG.md')
-Copy-Item -LiteralPath (Join-Path $root 'docs/RELEASE-NOTES-NEXT.md') -Destination (Join-Path $stage 'RELEASE-NOTES-NEXT.md')
+$notes = "RELEASE-NOTES-$manifestVersion.md"
+if (-not (Test-Path -LiteralPath (Join-Path $root "docs/$notes"))) {
+    $notes = 'RELEASE-NOTES-NEXT.md'
+}
+Copy-Item -LiteralPath (Join-Path $root "docs/$notes") -Destination (Join-Path $stage $notes)
 
 $metadataJson = Invoke-Cargo @('metadata', '--locked', '--format-version', '1') -PassOutput
 $licenseCount = New-ThirdPartyLicenseBundle -MetadataJson $metadataJson `
@@ -162,6 +171,31 @@ $updateExe = Join-Path $packageDir $updateExeName
 Copy-Item -LiteralPath $playerExe -Destination $updateExe
 $updateHash = (Get-FileHash -Algorithm SHA256 -Path $updateExe).Hash.ToLowerInvariant()
 Set-Content -Path "$updateExe.sha256" -Value "$updateHash  $updateExeName" -Encoding ascii
+
+# Verify the delivered archive independently of the staging directory.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    $expected = @('rust-player.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md',
+        'THIRD-PARTY-LICENSES.txt', 'CHANGELOG.md', $notes)
+    if ($archive.Entries.Count -ne $expected.Count) { throw 'Unexpected ZIP contents' }
+    foreach ($name in $expected) {
+        $entry = $archive.GetEntry($name)
+        if (!$entry -or !$entry.Length) { throw "Missing or empty ZIP entry: $name" }
+        $stream = $entry.Open()
+        try {
+            $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+        } finally {
+            $stream.Dispose()
+        }
+        $reference = if ($name -eq 'rust-player.exe') { $updateHash } else {
+            (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash
+        }
+        if ($actual -ne $reference) { throw "ZIP content mismatch: $name" }
+    }
+} finally {
+    $archive.Dispose()
+}
 
 Write-Host "Package: $zip"
 Write-Host "SHA256:  $hash"

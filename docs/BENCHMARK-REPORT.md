@@ -4,6 +4,235 @@ Purpose: reproducible, machine-evaluable micro-measurements as the basis for the
 UI-thread offload (audit item 6). **Limitation:** these are compute times in release
 test processes. They are neither UI frame times nor audio measurements.
 
+## Windows preview 0.11.0-rc10 · 2026-12-17
+
+[Raw measurements](benchmarks/0.11.0-rc10/)
+
+Four launches of a portable release build with the UI capture feature, 16 sample tracks, updates and restore disabled. Polling for the visible Rust Player window on display 2 gave **233–291 ms**, median **260.5 ms**. Internal first UI construction took 206–234 ms. These repeated launches do not measure a cold boot.
+
+| Synthetic tracks | Load library and history together | Word search | Additional working set after load | With playlist view | With album list |
+|---:|---:|---:|---:|---:|---:|
+| 100,000 | 126.9 ms | 8.1 ms | 63 MiB | 114 MiB | 137 MiB |
+| 250,000 | 264.6 ms | 12.7 ms | 195 MiB | 323 MiB | 380 MiB |
+
+One large_library_scale run took 7.46 s and used 5.25 CPU seconds in the parent benchmark process. Each memory column is a separate process delta, not an additive cost. In large_library.csv the memory_*_mib rows are MiB despite the shared micros column name. These numbers include synthetic data preparation in the overall run time. No playback or long-term leak conclusion follows from them.
+
+Run each of large_library_scale, startup_action_probe and library_search_scale separately with `cargo test --release --locked benchmarks::<name> -- --exact --ignored --nocapture --test-threads=1`.
+
+### Local regression checks
+
+- 23 UI tests passed, including transport alignment across 12 theme configurations, 4 display scales and 3 window sizes. General settings and Windows XP were also inspected on display 2.
+- 18 updater tests passed. A separate offline installation used a copy of the RC9 helper with the RC10 Windows binary and its matching checksum in a temporary directory. A short-lived process simulated the player exit. The old executable stayed intact while waiting. After exit the installed hash matched RC10, the library hash was unchanged, the staged download was removed and a cleanup marker was present.
+- Live release discovery, download, automatic relaunch, next-start helper cleanup, Linux runtime and hardware playback remain unverified in this pass.
+
+## Windows preview 0.11.0-rc8 · 2026-12-17
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0. No window, output device or playback. [Comparison samples](benchmarks/0.11.0-rc8/fft-comparison.csv) cover the standalone spectrum routines extracted from each revision and compiled with rustc -O. Four alternating series, each with a warmup and five batches of 3,000 analyses of the same 1 kHz sine at half amplitude. Timings are median wall microseconds per analysis (20 batches per rate and build). This is not whole-player CPU usage.
+
+| Sample rate | RC7 µs | RC8 µs | Reduction |
+| ---: | ---: | ---: | ---: |
+| 44100 | 41.29 | 25.92 | 37.2% |
+| 48000 | 39.56 | 24.07 | 39.2% |
+| 96000 | 39.82 | 22.95 | 42.4% |
+| 192000 | 39.00 | 22.05 | 43.5% |
+| 384000 | 39.41 | 21.67 | 45.0% |
+
+A separate comparison of silence, impulses, sine waves and deterministic noise over 1,000 windows per rate returned identical bits for all 140,000 band values. Regression tests also compare selected FFT bins to direct DFT sums. The optimized loop uses the same coefficients across stages and builds its table only on first use.
+
+[RC8 process measurements](benchmarks/0.11.0-rc8/benchmark-spectrum.csv) are reproducible via `cargo test --release --locked spectrum_cost -- --ignored --nocapture --test-threads=1`. The first sample per scenario is warmup. Rows named fft_3000 measure total wall microseconds for 3,000 iterations. The other rows measure Windows user plus kernel CPU microseconds for 1,000 forced headless frames without playback. The medians were 140.625 ms with the spectrum off, 140.625 ms visible and 140.625 ms minimized. The timer steps were about 15.625 ms per batch. These timings do not resolve a difference in idle UI cost. A separate visibility test checks that minimization stops analysis, clears stale state and resumes on restore.
+
+455 package tests passed, 22 ignored by default including the benchmark run separately. ZIP and standalone executable hashes matched. Actual playback CPU usage, underruns, monitor changes, native Linux and extended hardware sessions remain unverified.
+
+## Windows preview 0.11.0-rc7 · 2026-12-16
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0. Release builds with no playback. These tests use synthetic missing WAV paths. They do not measure tag decoding on real music, time to first sound or audio stability.
+
+### Playlist interaction and offline scan
+
+Five repetitions per build of `cargo test --release --locked startup_action_probe -- --ignored --nocapture --test-threads=1`. The RC6 baseline includes the new test harness. RC7 measurements were taken after the scan and sort changes, before later UI and installer work. The probe creates 100,000 distinct entries in one absent directory. It measures the headless Tracks click through the frame where the sort becomes Title. It then measures five independent cache scans with process CPU time summed across threads. Memory is the Windows process peak working set across the complete probe, including fixture construction. Timings are medians.
+
+| Build | Tracks click ms | Missing folder scan ms | Scan CPU ms | Peak working set MiB |
+| --- | ---: | ---: | ---: | ---: |
+| [rc6](benchmarks/0.11.0-rc7/rc6-action.csv) | 33.59 | 3591.45 | 13937.50 | [258.8](benchmarks/0.11.0-rc7/rc6-memory.csv) |
+| [rc7](benchmarks/0.11.0-rc7/rc7-action.csv) | 18.68 | 87.82 | 312.50 | [208.1](benchmarks/0.11.0-rc7/rc7-memory.csv) |
+
+Sorting no longer sends the indexer an unchanged file set. The scan avoids reopening absent files and no longer allocates several full-size vectors of optional cache entries. Memory sampled after a scan stayed near 127 MiB in both runs. The lower peak does not imply less idle memory.
+
+### Packaged Windows launch
+
+[Alternating comparison](../scripts/compare-startup.ps1) with -RequirePlayerTitle, one warmup and ten measured runs per build and size. [Raw timings](benchmarks/0.11.0-rc7/startup.csv) and [binary hashes](benchmarks/0.11.0-rc7/builds.csv). The visibility and WM_NULL columns are both elapsed time since process launch. Private memory is sampled one second after the message reply.
+
+| Entries | Build | Median visible ms (range) | Median reply ms (range) | Median private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | rc6 | 269.5 (250–288) | 309.5 (282–350) | 148.6 |
+| 0 | rc7 | 257.5 (243–288) | 310.5 (287–357) | 153.1 |
+| 100000 | rc6 | 267.5 (252–281) | 334.5 (314–377) | 253.7 |
+| 100000 | rc7 | 273.0 (239–285) | 341.0 (305–411) | 256.0 |
+
+The large-profile medians against RC6 moved up by 5.5 ms to visibility and 6.5 ms to WM_NULL. The ranges overlap and the result does not establish a native responsiveness improvement. The 1-second private-memory values also rose slightly. RC7 has normally completed the missing-directory scan by this sample, whereas RC6 is still scanning. This is a different metric from peak working set in the test process.
+
+### Original RC4 reference check
+
+A second [series](benchmarks/0.11.0-rc7/rc4-comparison.csv) uses the [original RC4 and current RC7 binaries](benchmarks/0.11.0-rc7/rc4-builds.csv) to revisit the earlier 59 ms observation. Same settings and sample counts as above.
+
+| Entries | Build | Median visible ms (range) | Median reply ms (range) | Median private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | rc4 | 286.0 (258–303) | 348.0 (303–370) | 147.9 |
+| 0 | rc7 | 264.0 (238–299) | 319.5 (299–337) | 153.6 |
+| 100000 | rc4 | 298.5 (288–312) | 358.5 (326–476) | 269.8 |
+| 100000 | rc7 | 262.5 (247–331) | 332.5 (303–398) | 252.1 |
+
+Against RC4 the large-library response was 26 ms earlier and visibility was 36 ms earlier. This run did not reproduce the earlier RC5 regression. The two comparisons use different time windows. Do not mix their baselines or interpret WM_NULL as a guarantee of interactivity.
+
+### RC7 checks
+
+The headless grid fixture used 10,000 synthetic albums at 960 × 600. For 60 scroll jumps the measured median was 151 microseconds, p95 240 microseconds, maximum 336 microseconds. The end-of-list overshoot includes an extra settle frame. No GPU or actual cover decoding was measured. Main navigation and transport bounds were checked at three sizes, four pixel scales and twelve themes. Hardware display transitions remain untested.
+
+The package suite passed 453 tests, with 21 ignored by default. The startup action probe ran separately. ZIP and EXE hashes matched, three fresh portable launches passed and the RC7 installer replaced an isolated RC6 with and without restart, preserving the test profile. The public GitHub update channel and native Linux were outside this test. Hardware playback and long runs remain deferred.
+
+## Windows preview 0.11.0-rc5 · 2026-12-16
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0. All runs used local portable fixtures with no playback, media keys, remote services or update checks. The large fixture contains 100,000 synthetic missing paths. These measurements do not measure decoder startup or first sound.
+
+### First UI layout
+
+[Stage probe](../scripts/measure-startup-stages.ps1) with five runs after a warmup. The baseline uses RC4 with only the opt-in timing markers added. RC5 uses the packaged binary with the same markers enabled. These runs were sequential. Times begin at Rust main entry and are retained in memory until exit. Graphics includes native initialization up to the app creation callback. Fonts measures the remaining UI-thread work after native controls are ready, including any wait for font loading. The last column is cumulative to the end of the first UI layout, before presentation. Other columns are medians of individual intervals in milliseconds and need not sum to the cumulative median.
+
+| Entries | Build | Graphics | Library wait | Player | Native controls | Fonts | Layout | Total ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | [rc4](benchmarks/0.11.0-rc5/rc4-stages.csv) | 186.38 | 0.01 | 1.82 | 6.57 | 17.49 | 7.84 | 219.62 |
+| 0 | [rc5](benchmarks/0.11.0-rc5/rc5-stages.csv) | 185.78 | 0.01 | 1.64 | 6.47 | 0.00 | 6.38 | 200.40 |
+| 100000 | [rc4](benchmarks/0.11.0-rc5/rc4-stages.csv) | 193.31 | 0.01 | 12.22 | 6.58 | 17.59 | 20.11 | 250.50 |
+| 100000 | [rc5](benchmarks/0.11.0-rc5/rc5-stages.csv) | 197.67 | 0.01 | 1.49 | 6.18 | 0.01 | 7.48 | 213.82 |
+
+### Alternating packaged builds
+
+[Window probe](../scripts/compare-startup.ps1) with two series of six trials each after a warmup for each profile and build. Results pool twelve observations per row. See the [second series](benchmarks/0.11.0-rc5/repeat.csv), [first series](benchmarks/0.11.0-rc5/startup.csv) and [binary hashes](benchmarks/0.11.0-rc5/builds.csv). The -RequirePlayerTitle switch excludes earlier windows without the Rust Player title. Reference RC4 and candidate RC5 used release binaries without diagnostic logging. Visible measures from process creation to the first positive IsWindowVisible poll for the named window, with 5 ms polling. Reply measures a WM_NULL response. Neither guarantees the playlist is ready. Private memory is sampled one second later.
+
+| Entries | Build | Median visible ms (range) | Median reply ms | Median private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | rc4 | 242.0 (227–271) | 267.5 | 147.5 |
+| 0 | rc5 | 227.5 (224–243) | 256.5 | 148.0 |
+| 100000 | rc4 | 312.0 (262–341) | 338.5 | 266.5 |
+| 100000 | rc5 | 273.0 (220–297) | 397.5 | 249.0 |
+
+The original untitled probe sometimes returned a visible window well before the first UI layout. The titled probe is used for both packaged builds here. Older visibility results using the untitled probe are not directly comparable.
+
+An [intermediate build](benchmarks/0.11.0-rc5/early-builds.csv) overlapped default fonts and shared the path snapshot but still built the view in the GUI. Its [six large-profile trials](benchmarks/0.11.0-rc5/early.csv) showed the named window after 243 ms compared to 266 ms for RC4, but the median message reply was later at 363 ms versus 298 ms. This motivated moving initial built-in sorting and grouping to the indexer. Custom expressions and changed ordering still rebuild against live state.
+
+For 100,000 entries the window appeared earlier in both series (320.5 to 287 ms and 275 to 235.5 ms). Pooled private memory fell by about 17.5 MiB. The first message reply regressed in both series (360 to 403 ms and 302 to 358.5 ms). The pooled regression of 59 ms remains open. This probe cannot determine actual click latency. Measure the first handled playlist action and time spent applying index results before promoting this preview. With an empty profile the median reply improved by 11 ms and private memory increased by about 0.5 MiB.
+
+Release checks passed including formatting, strict Clippy, 441 passing tests (20 ignored), package checksums, three extracted portable launches and an isolated RC4 to RC5 update with restart. Hardware playback, long runs and native Linux were outside this pass.
+
+## Windows preview 0.11.0-rc4 · 2026-12-16
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0, optimized release binaries. This investigation targets the extra private memory seen with RC3. No audio was played. These are short Windows process samples and do not establish long-term memory behavior.
+
+### Isolating the playlist header
+
+Three starts per setting on an empty portable profile. Each sample was taken 1.2 seconds after WaitForInputIdle. The RC4 isolation build includes the vector placeholder change, before the later worker and duplicate-finder edits. Reproduce the four modes with [the cover probe](../scripts/measure-playlist-covers.ps1) using -Version rc3 or rc4. See [RC3 samples](benchmarks/0.11.0-rc4/rc3-covers.csv) and [RC4 samples](benchmarks/0.11.0-rc4/rc4-covers.csv).
+
+| Median private MiB | Both | Header only | Sidebar only | Neither |
+| --- | ---: | ---: | ---: | ---: |
+| rc3 | 158.91 | 158.84 | 148.55 | 148.17 |
+| rc4 | 147.55 | 147.49 | 147.91 | 147.45 |
+
+The increase was present with the large placeholder even with no tracks. After replacing the font-based placeholder with vector shapes, the four modes were within one MiB of each other. Actual artwork decode costs were outside this isolation test.
+
+### Packaged preview comparison
+
+[scripts/compare-startup.ps1](../scripts/compare-startup.ps1) alternated the RC3 reference and RC4 candidate, one warmup each then six runs per profile. Large profiles point to synthetic missing files. The visibility probe polls at 5 ms intervals. Reply measures WM_NULL response. Neither measures audio readiness. Private memory is sampled one second after reply. See [binary digests](benchmarks/0.11.0-rc4/builds.csv) and [raw samples](benchmarks/0.11.0-rc4/startup.csv).
+
+| Entries | Build | Median visible ms | Median reply ms | Median private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | RC3 | 55.5 | 74.0 | 158.7 |
+| 0 | RC4 | 61.0 | 71.0 | 148.1 |
+| 100000 | RC3 | 55.0 | 74.0 | 277.5 |
+| 100000 | RC4 | 66.0 | 83.0 | 265.2 |
+
+The first comparison showed an 11 ms higher median visibility time on the large fixture. We repeated the alternating run with the same binaries. [Repeat samples](benchmarks/0.11.0-rc4/repeat-startup.csv).
+
+| Entries | Build | Median visible ms | Median reply ms | Median private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | RC3 | 58.0 | 66.5 | 158.9 |
+| 0 | RC4 | 55.0 | 72.5 | 147.5 |
+| 100000 | RC3 | 57.0 | 72.5 | 275.5 |
+| 100000 | RC4 | 63.5 | 81.5 | 263.2 |
+
+Private memory fell by 10.6–11.4 MiB on the empty profile and by 12.3 MiB on the large fixture in both runs. The large fixture took 6.5–11 ms longer to show its window and 9 ms longer to answer the probe in RC4. This above-10% relative regression remains open. The empty profile did not reproduce a consistent delay. The probes do not identify a cause. The last large-profile memory sample in each arm of the repeat was unusually low and is retained in the data.
+
+### Verification and limitations
+
+- 439 tests passed, 20 optional tests skipped. Formatting, strict release Clippy, and ZIP and standalone SHA-256 checks passed. The executable extracted from the ZIP matched the standalone binary. A fresh portable profile with a custom cover launched twice.
+- A local RC3 helper updated an isolated renamed player in a folder containing spaces and a non-ASCII character. The binary digest, cleanup and profile checks passed. The checks compared track count and contents of the first favorite, queue identity, history title, custom cover path, volume and the saved position on disk. Automatic playback restoration was off. The first probe compared differently normalized paths. The second needed another close request. A third run using a refreshed process handle and a three-second delay passed in one go.
+- Native Linux testing is pending. The installed Ubuntu WSL2 distribution could not start because virtualization is disabled. Neither machine settings nor the public update channel were changed. No live hardware, exclusive output or long listening tests were performed for RC4.
+
+## Windows preview 0.11.0-rc3 · 2026-12-16
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0. Release builds on the same PC. We launched the RC2 package first, then RC3. Each portable profile had a warmup (row zero) and five measured runs. No audio, updates or media keys. The large profile refers to 100,000 synthetic missing files. Time starts before process creation and ends when the top-level window reports visible, polled at 5 ms intervals. Private memory is sampled one second later. These consecutive runs do not establish a speedup or measure time to first painted frame, audio readiness or sustained memory use.
+
+| Profile | Build | Median visible ms (range) | Median private MiB | Samples |
+| --- | --- | ---: | ---: | --- |
+| empty | rc2 | 34 (32–37) | 148.0 | [CSV](benchmarks/0.11.0-rc3/rc2-startup.csv) |
+| empty | rc3 | 31 (28–32) | 158.9 | [CSV](benchmarks/0.11.0-rc3/rc3-startup.csv) |
+| large | rc2 | 36 (29–42) | 260.3 | [CSV](benchmarks/0.11.0-rc3/rc2-startup.csv) |
+| large | rc3 | 31 (29–36) | 272.1 | [CSV](benchmarks/0.11.0-rc3/rc3-startup.csv) |
+
+436 tests passed in the release suite with 20 opted out. Formatting and strict Clippy passed. Both package digests matched. A freshly extracted portable profile launched twice with the custom artwork path intact. A separate local update from RC2 to RC3 in a directory with spaces and a non-ASCII character used a renamed EXE, preserved 16 test entries and cleaned up the helper and download. The first restart poll after two seconds was inconclusive. A subsequent check found a responsive window and verified the new binary digest. Public downloads, Linux, extended listening, device changes and exclusive-mode tests remain outside this run.
+
+
+### RC3 software benchmarks
+
+One full run of scripts/run-benchmarks.ps1 and two repeats of the large-library test. See [raw metrics](benchmarks/0.11.0-rc3). Durations below are compute times. They exclude UI rendering. The historical comparison uses the two RC1 probe runs below, because the RC2 baseline here covered startup only.
+
+- At 100,000 synthetic tracks the median of seven no-match phrase searches was 3.517 ms and a single word took 4.103 ms. The generated view took 59.542 ms.
+- The empty-cache pass over 100,000 temporary WAV hard links took 4.625 s. The median of three unchanged passes was 0.972 s. Earlier RC1 cold passes took 3.859 and 4.463 s. The incremental passes were about 0.89 s. This run was slower. A single cold pass with different filesystem conditions is insufficient to attribute that difference to player code.
+- At 250,000 entries the three word searches took 14.357, 13.819 and 13.764 ms. The rating-format sort initially took 192.175 ms. Repeats took 151.520 and 147.967 ms versus 139.949 and 141.084 ms previously. Loaded/view/album-list memory medians were 195/323/380 MiB, matching the prior probes.
+- One-second private memory was about 11–12 MiB higher than RC2 in the startup sample. Further steady-state profiling is needed to explain the difference. The startup samples do not demonstrate a memory leak.
+
+## Windows preview 0.11.0-rc1 · 2026-12-16
+
+Windows 11 Pro, Ryzen 7 5700X, 31.93 GiB RAM, Rust 1.100.0. Default release profile. The reference is the local integrated-updater 0.10.0 build. The candidate is the player extracted from the RC ZIP. See [binary digests](benchmarks/0.11.0-rc1/builds.csv) and [raw samples](benchmarks/0.11.0-rc1/startup.csv).
+
+### Startup comparison
+
+Run scripts/compare-startup.ps1 with -Reference and -Candidate. Each portable profile has an unmeasured warmup (row zero), then ten trials in alternating order. No music is played. The large profile references 100,000 synthetic missing paths. These results do not describe decoding real files. Time starts before process creation. The first metric polls for a visible top-level window. The second waits for a WM_NULL response. Neither measures the first painted frame, library readiness or first sound. Private memory is sampled roughly one second after the response. Numbers are medians with observed min–max.
+
+| Entries | Build | Visible ms | Message reply ms | Private MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | reference | 34.5 (31.0–49.0) | 44.5 (40.0–287.0) | 147.5 (146.2–152.8) |
+| 0 | candidate | 38.0 (30.0–49.0) | 45.5 (39.0–276.0) | 147.2 (146.0–159.4) |
+| 100000 | reference | 34.0 (25.0–39.0) | 37.0 (35.0–285.0) | 266.2 (265.1–271.5) |
+| 100000 | candidate | 32.5 (27.0–39.0) | 38.5 (36.0–288.0) | 266.9 (265.1–272.4) |
+
+Do not infer a startup improvement from small differences in these samples. Message replies include scheduling outliers. This short run cannot establish sustained memory use or rule out leaks.
+
+### RC verification
+
+- 431 regular tests passed and 20 opt-in tests were skipped by the standard command. Formatting and strict release Clippy passed.
+- A separate 1-second Shared check on the Audient iD4 rendered 96,000 silent frames at 96 kHz stereo f32 with a 960-frame buffer, no device loss and zero underruns. The Exclusive query reported 96 kHz at 16/24 bits. No Exclusive stream was opened.
+- ZIP and EXE checksums matched the sidecars. The extracted binary matched the standalone download byte for byte.
+- An isolated 0.10.0 update process waited for a live test player, replaced it with RC1 in a writable path containing non-ASCII characters, restarted and cleaned up the temporary executable and download. A test playlist and update preference survived. On the first attempt an automated close shortly after restart required a second request. A repeat with a two-second delay closed normally.
+- WSL2 reported disabled virtualization. Cross-checking the Linux Rust target stopped at a missing x86_64-linux-gnu-gcc. A native Linux run is pending.
+
+### Library probes
+
+Two complete RC runs, 18:04:08 and 18:06:43 local time. The earlier three runs overlapped code changes and are excluded. [Raw CSV files](benchmarks/0.11.0-rc1) include the complete per-scenario timings. No claim of speedup relative to an earlier build. Scan figures use generated WAV hard links on local storage. Each size has two empty-cache trials and six incremental passes. All figures below are medians.
+
+| Files | Empty metadata cache ms | Incremental ms |
+| ---: | ---: | ---: |
+| 1000 | 241.6 | 7.3 |
+| 10000 | 396.8 | 83.2 |
+| 50000 | 2103.9 | 429.1 |
+| 100000 | 4161.1 | 890.7 |
+
+| Synthetic entries | Load library and listening ms | Word search ms | Artist search ms | Album tree process MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 100000 | 92.3 | 5.4 | 6.9 | 137.0 |
+| 250000 | 239.2 | 12.6 | 17.4 | 380.0 |
+
+These are in-process probes. The album tree is distinct from the cover grid. The search figures exclude input debounce and painting. Further checks include cold boot, real library playback under load, long-running resource measurements, Linux runtime, exclusive listening and public update delivery.
+
 ## Environment
 
 - Windows 11 Pro, AMD Ryzen 7 5700X (8 physical / 16 logical cores), 31.93 GiB RAM

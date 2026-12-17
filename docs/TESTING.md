@@ -129,3 +129,39 @@ The Phase 6 preview played the synthetic WASAPI track in both visible-window tri
 | GIF | 103.6 MiB | 11.28% | 17.5% |
 
 Visible-window CPU and GPU readings varied substantially across runs. These samples confirm playback during the test and do not isolate the incremental cost of the GIF.
+
+## 0.11.0-rc3 preview checks
+
+- Use a disposable profile with four albums with different images. Verify a four-tile collage in the sidebar and header. Check a single album, missing art, Favorites and smart playlists.
+- Right-click an unselected playlist, assign a PNG, restart, duplicate the playlist, then remove and regenerate the copy's cover. The original should retain its image. Drop a JPEG on another playlist and check the target. Move the JPEG and restart to check the error badge.
+- Toggle header, sidebar sizes, and accent source independently. Check the grid/list switch at 800 and 1120 pixels. Test a watched folder and partially indexed durations.
+- Select a month in Activity. Compare the day bars and undated remainder with persisted time. Test paused tracking and reset in a disposable profile only.
+- Change spectrum color and width. Verify duplicate sizes, playback protection and removal of references only.
+
+## 0.11.0-rc4 preview checks
+
+- Compare memory with the same empty portable profile and each combination of sidebar and header artwork. Use the same binary path layout and display settings for each build. See the benchmark report for raw samples.
+- Change a cover repeatedly while its source is being read. Check that the last image wins. Select another playlist and check for stale artwork.
+- Scan tracks named Song, Song (Live), Song - Radio Edit and Song (Part II). The first three should appear as possible editions for the same artist. Different artists and Part II should stay separate. Confirm that cancellation preserves the playlist.
+
+## 0.11.0-rc5 startup
+
+Use scripts/measure-startup-stages.ps1 -Binary <exe> to collect process-relative timings in temporary portable profiles. RUST_PLAYER_STARTUP_TIMING enables this diagnostic in portable mode. It writes startup-timing.csv on exit. The first UI marker measures completed layout, before presentation. Use scripts/compare-startup.ps1 -RequirePlayerTitle separately for visible-window and message-response measurements.
+
+Test both an empty profile and a selected playlist in the middle of a multi-playlist library with duplicate paths, an empty playlist, Favorites and a missing track. Confirm the selected list does not acquire rows from adjacent lists. Switch playlists during indexing and verify titles after completion. Try a saved font and an unavailable font. The latter should report the error and keep the built-in fonts.
+
+## 0.11.0-rc7 regression checks
+
+- Run `cargo test --release --locked startup_action_probe -- --ignored --nocapture --test-threads=1` for the isolated 100,000-entry click and missing-directory benchmark. Keep the output and `target/benchmark-startup-action.csv` for each binary. Use a separate process for each build.
+- The regular suite includes `theme_scale_matrix` (ten presets and two large-font themes at four scales and three sizes), `grid_ten_thousand_albums` (60 jumps), and `mini_controls_fit_and_stay_centered`. These checks use headless geometry and synthetic input. Check actual display changes, cover decoding and focus separately.
+- Pause the floating player. Hold the pointer over the transport for three seconds, then move away. Check that the controls remain while hovered, hide after leaving and respect always-visible and reduced-motion preferences. Press Escape in the floating window and confirm the main player remains open.
+- Update checks include interrupted streams, read-only and locked targets, checksum failure and failed restart. Test a real published update separately after approval. Keep the current install and music profile out of the test folder.
+
+## RC10 regression checks
+
+- Run `cargo test --release --locked legacy_profile_round_trips_with_stable_identity`. The temporary profile exercises old playlist references, Favorites, volume, update preferences, theme colors, disabled plugin permissions, resume position and listening history. Run `version_one_plugins_keep_working` separately to check the original plugin API.
+- Stop playback during waveform generation. Switch tracks and confirm the old waveform never replaces the new one. Repeat with a truncated cache file.
+- Open duplicate review at a narrow width, start playback of a candidate and confirm that the active entry cannot be removed.
+- For documentation captures, build with `cargo build --release --locked --features ui-capture`. Copy the executable into an isolated folder with `portable.txt` and a synthetic library in `data/library.json`. Set `RUST_PLAYER_CAPTURE=1`, `RUST_PLAYER_CAPTURE_DOCS=1` and optionally `RUST_PLAYER_CAPTURE_POSITION=x,y` using desktop coordinates. Launch the copy and review library.png, albums.png and appearance.png in data before publishing. Always package a normal build without the capture feature.
+- Inspect the Linux smoke screenshot at original size. Check the right-facing logo next to Rust Player and the small triangle beside the sorted column. Reverse the sort manually and verify that the triangle flips in place. Check the XP header and a custom font without symbol glyphs.
+- Linux CI uses a virtual X display. A successful screenshot does not test real audio hardware, Wayland or device switching.

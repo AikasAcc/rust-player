@@ -1,0 +1,16 @@
+scenario,size,micros
+tracks_click,100000,20344
+tracks_click,100000,14856
+tracks_click,100000,18591
+tracks_click,100000,19183
+tracks_click,100000,20691
+scan_missing,100000,80836
+scan_cpu,100000,296875
+scan_missing,100000,82338
+scan_cpu,100000,312500
+scan_missing,100000,82080
+scan_cpu,100000,296875
+scan_missing,100000,80421
+scan_cpu,100000,250000
+scan_missing,100000,87679
+scan_cpu,100000,312500

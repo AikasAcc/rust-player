@@ -1,0 +1,8 @@
+key,value
+started_unix_secs,1797465224
+wall_micros,7462125
+cpu_user_micros,4375000
+cpu_kernel_micros,875000
+page_faults,715095
+peak_working_set_bytes,771399680
+profile,release
