@@ -1,6 +1,10 @@
 # Rust Player – Change Log
 
-Plain-language notes for Windows 10 and 11 users. This file tells you what changed, why you might care, and what did **not** change.
+## v0.11.1
+
+- Build the Linux preview on Debian 12 and check glibc requirements before packaging.
+- Show ALSA in audio setup and the signal path on Linux. Keep Windows output preferences when using a portable profile on Linux.
+- Use platform-neutral messages for shared audio device errors.
 
 ## v0.11.0
 

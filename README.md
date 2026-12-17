@@ -4,11 +4,11 @@
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
-## Rust Player v0.11.0
+## Rust Player v0.11.1
 
 [Library](docs/screenshots/library-0.11.png) · [Album grid](docs/screenshots/albums-0.11.png) · [Appearance settings](docs/screenshots/appearance-0.11.png)
 
-See [release notes](docs/RELEASE-NOTES-0.11.0.md) for playlist artwork, listening charts, the album grid, sleep timer, artwork accents, visualizations, activity overview and duplicate review.
+See the [v0.11.1 release notes](docs/RELEASE-NOTES-0.11.1.md) for Linux startup compatibility and ALSA settings. The [v0.11.0 overview](docs/RELEASE-NOTES-0.11.0.md) covers playlist artwork, listening charts, the album grid and more.
 
 ## Quick start
 
@@ -308,7 +308,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.11.0.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.11.1.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 
