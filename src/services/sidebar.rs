@@ -37,7 +37,8 @@ impl Player {
             let mut online = None;
             let mut manage = false;
             let account = &self.dialogs.services.accounts[i];
-            if account.lists.lists.is_empty()
+            if service != Service::YouTube
+                && account.lists.lists.is_empty()
                 && account.token.is_empty()
                 && account.job.is_none()
                 && account.message.is_empty()
@@ -109,12 +110,13 @@ impl Player {
                         let row = row.on_hover_text(&list.name);
                         if row.clicked() || row.double_clicked() {
                             *selected = index;
-                            if service == Service::Spotify
+                            if matches!(service, Service::Spotify | Service::YouTube)
                                 && !account.token.is_empty()
                                 && account.job.is_none()
                                 && let Some(link) = &list.service
                                 && !link.id.is_empty()
-                                && !account.spotify.fetched.contains(&link.id)
+                                && (service == Service::YouTube
+                                    || !account.spotify.fetched.contains(&link.id))
                             {
                                 online = if link.id == "spotify:liked" {
                                     Some(super::List {
@@ -235,11 +237,23 @@ impl Player {
                                 .on_hover_text("Spotify Account Data ZIP, Playlist JSON or CSV")
                                 .clicked();
                         } else {
-                            manage |= ui.small_button("Connect or import").clicked();
+                            manage |= ui
+                                .small_button(if service == Service::YouTube {
+                                    "Connect YouTube Music"
+                                } else {
+                                    "Connect or import"
+                                })
+                                .clicked();
                         }
                         #[cfg(not(windows))]
                         {
-                            manage |= ui.small_button("Connect or import").clicked();
+                            manage |= ui
+                                .small_button(if service == Service::YouTube {
+                                    "Connect YouTube Music"
+                                } else {
+                                    "Connect or import"
+                                })
+                                .clicked();
                         }
                     }
                     if account.job.is_some() {
@@ -383,7 +397,7 @@ mod tests {
         t.settle();
         assert!(!t.has("▾   Spotify"));
         assert!(!t.has("▾   SoundCloud"));
-        assert!(!t.has("▾   YouTube Music"));
+        assert!(t.has("▾   YouTube Music") || t.has("▸   YouTube Music"));
         t.player().dialogs.services.open = true;
         t.settle();
         assert!(t.has("Sign in with Spotify"));

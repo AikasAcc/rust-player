@@ -2,6 +2,8 @@
 #[cfg(windows)]
 mod embedded;
 #[cfg(windows)]
+mod video_window;
+#[cfg(windows)]
 mod youtube;
 #[cfg(windows)]
 pub(crate) use youtube::{eligible, music_lyrics};
@@ -187,6 +189,7 @@ fn error(e: ureq::Error) -> String {
 #[derive(Default)]
 pub(crate) struct Services {
     pub web_open: bool,
+    #[cfg(windows)]
     web_service: Service,
     #[cfg(windows)]
     pub web: web::Web,
@@ -203,6 +206,8 @@ pub(crate) struct Services {
 }
 #[derive(Default)]
 struct Account {
+    #[cfg(windows)]
+    notice: Option<String>,
     pending: Option<Vec<native::Snapshot>>,
     signing_in: bool,
     reveal: bool,
@@ -229,6 +234,8 @@ enum Reply {
     Refreshed(Option<auth::Token>),
     Loaded(Page, bool),
     Edited,
+    #[cfg(windows)]
+    VideoAdded(Result<String>),
 }
 impl Services {
     pub(crate) fn browser_panel(&mut self, ctx: &egui::Context) {
@@ -433,6 +440,9 @@ impl Account {
                 } else {
                     self.signing_in = true;
 
+                    self.selected = None;
+                    self.lists = Page::default();
+                    self.tracks = Page::default();
                     self.token = t.access_token;
                     self.load(s, ctx, false);
                 }
@@ -455,6 +465,14 @@ impl Account {
                 } else {
                     *dest = page;
                 }
+            }
+            #[cfg(windows)]
+            Ok(Reply::VideoAdded(result)) => {
+                self.message = match result {
+                    Ok(name) => format!("Added to YouTube Music · {name}"),
+                    Err(error) => format!("YouTube Music could not save the song. {error}"),
+                };
+                self.notice = Some(self.message.clone());
             }
             Ok(Reply::Edited) => {
                 self.input.clear();

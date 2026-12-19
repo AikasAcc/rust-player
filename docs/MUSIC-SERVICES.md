@@ -33,7 +33,7 @@ Press **Ctrl+F** in the playlist view to filter its tracks locally. This field n
 
 Import your own Spotify playlist export as described above. Local and Jellyfin recordings matched during import take priority. Double-click an unmatched track. The player first searches YouTube Music for an exact title and artist match. If that fails, it tries the YouTube Data API when configured or TheAudioDB and MusicBrainz otherwise. These lookups send artist and title to the services used. You do not need a personal API key or Google login. Automatic matches are cached for this session.
 
-To fix a missing or incorrect match, right-click the row, choose **Link YouTube video…**, paste a YouTube URL and select **Save and play**. Manual links survive restarts. Use **Forget match** to clear a selection. The video replaces the normal right inspector during playback. Rust Player sends playback commands to the visible official YouTube iframe. The video may require a click to start. Ads, regional restrictions and embedding permissions are controlled by YouTube. Minimizing the window stops video playback. WebView2 handles audio separately from Rust Player DSP.
+To fix a missing or incorrect match, right-click the row, choose **Link YouTube video…**, paste a YouTube URL and select **Save and play**. Manual links survive restarts. Use **Forget match** to clear a selection. The video replaces the normal right inspector during playback. Rust Player sends playback commands to the visible official YouTube iframe. The video may require a click to start. Ads, regional restrictions and embedding permissions are controlled by YouTube. On Windows, minimizing Rust Player moves the current video into a small visible window. Restore the main window or close the floating window to dock it again. WebView2 handles audio separately from Rust Player DSP.
 
 For local playback, right-click an unmatched row and choose **Link local audio file…**. Spotify Free does not supply audio through this integration. Local covers take priority. For eligible account imports, the player can display supplied Spotify thumbnails with links in the context menus. Artwork may be unavailable offline.
 
@@ -121,6 +121,14 @@ Double-click a track. A matching local or Jellyfin track uses the native audio e
 ### YouTube Music
 
 On Windows, use the main search field to browse songs and albums directly in Rust Player. The embedded player uses WebView2. Enable the waveform under **Settings → Appearance → Player** to store a small local peak file per video in the profile's waveforms folder. Skipped sections remain empty until you listen to them. If process audio is unavailable the regular seekbar still works.
+
+#### Save songs to your YouTube account
+
+Expand **YouTube Music** on the left and choose **Connect YouTube Music** or the three dots. For account access, enable YouTube Data API v3 for a Google Desktop OAuth client and enter the client ID and secret in Rust Player. Sign in with the Google account that owns the playlist. Account credentials are session-only. Public search does not need these credentials.
+
+The sidebar lists playlists returned for your channel. Click one to load or refresh it. In song search, choose **+ Add → YouTube Music** and a playlist name to write the video to your account immediately. A success message appears after YouTube confirms the write. Local playlists remain local. Previously downloaded playlist views refresh when reopened. A locally modified snapshot is preserved. YouTube Music-only collections and saved playlists owned by other users may not appear in the channel API.
+
+Last.fm uses the same account settings as local playback and excludes paused time and large jumps. The large lyrics view and the sidebar share the active video's lyrics.
 
 #### Alternative browser session
 

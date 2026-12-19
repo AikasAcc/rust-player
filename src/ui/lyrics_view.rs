@@ -30,6 +30,28 @@ impl Player {
                     );
                 }
             });
+            #[cfg(windows)]
+            if self.dialogs.services.embedded.video() {
+                if let Some(track) = self
+                    .dialogs
+                    .services
+                    .embedded
+                    .row
+                    .and_then(|id| self.video_path(id))
+                    .and_then(crate::stream::media)
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(10.);
+                        ui.strong(track.title);
+                        ui.weak(track.artist);
+                        if ui.small_button("Search lyrics").clicked() {
+                            self.request_video_lyrics(ctx);
+                        }
+                    });
+                }
+                self.expanded_video_lyrics(ui);
+                return;
+            }
             let Some(playing) = &self.playing else {
                 ui.label("Play a track to see its lyrics.");
                 return;

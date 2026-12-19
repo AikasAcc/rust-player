@@ -4234,6 +4234,7 @@ impl Player {
         self.sync_video_state();
         #[cfg(windows)]
         if self.fullscreen_video(ctx) {
+            self.observe_lastfm();
             self.flush_volume(ctx);
             self.refresh_windows_controls();
             return;

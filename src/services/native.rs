@@ -524,6 +524,13 @@ fn replace_synced(list: &mut crate::library::Playlist, tracks: Vec<PathBuf>) {
 }
 impl crate::Player {
     pub(crate) fn poll_music_services(&mut self, ctx: &eframe::egui::Context) {
+        #[cfg(windows)]
+        if let Some(message) = self.dialogs.services.accounts[Service::YouTube as usize]
+            .notice
+            .take()
+        {
+            self.show_notice(message);
+        }
         let services = &mut self.dialogs.services;
         let mut revealed = false;
         for (i, s) in [Service::Spotify, Service::SoundCloud, Service::YouTube]

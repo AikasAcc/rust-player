@@ -436,6 +436,22 @@ impl Client {
 
 impl Player {
     pub(super) fn observe_lastfm(&mut self) {
+        #[cfg(windows)]
+        {
+            let video = &mut self.dialogs.services.embedded;
+            if video.video()
+                && let Some(media) = &video.tags
+            {
+                self.lastfm.observe(
+                    &mut video.lastfm,
+                    media,
+                    Some(video.duration),
+                    video.listened,
+                    video.playing,
+                );
+                return;
+            }
+        }
         if let Some(playing) = &mut self.playing {
             self.lastfm.observe(
                 &mut playing.lastfm,
@@ -450,6 +466,13 @@ impl Player {
     pub(super) fn lastfm_settings(&mut self, ui: &mut egui::Ui) {
         let was_enabled = self.library.lastfm_enabled;
         if self.lastfm.settings(ui, &mut self.library) {
+            #[cfg(windows)]
+            if was_enabled != self.library.lastfm_enabled {
+                let video = &mut self.dialogs.services.embedded;
+                video.lastfm.rebase(video.listened);
+                video.lastfm.heard = Duration::ZERO;
+                video.lastfm.began = None;
+            }
             if was_enabled != self.library.lastfm_enabled
                 && let Some(playing) = &mut self.playing
             {

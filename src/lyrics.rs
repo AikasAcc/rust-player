@@ -668,17 +668,16 @@ mod tests {
             album: "",
             duration: Some(Duration::from_secs(267)),
         };
-        for (name, fetch) in [
-            ("KuGou", kugou as Service),
-            #[cfg(windows)]
-            ("YouTube Music", youtube_music),
-        ] {
+        let check = |name: &str, fetch: Service| {
             let hit = fetch(&agent, &q)
                 .unwrap()
                 .unwrap_or_else(|| panic!("{name} no match"));
             assert!(hit.text.to_lowercase().contains("yellow"), "{name}");
             println!("{name} synced={}", hit.synced);
-        }
+        };
+        check("KuGou", kugou);
+        #[cfg(windows)]
+        check("YouTube Music", youtube_music);
     }
     fn hit(text: &str) -> Attempt {
         Ok(Hit::new(text.to_string()))

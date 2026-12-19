@@ -3,6 +3,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body,#video{width:100%;height:100%;margin:0;border:0;background:#111;overflow:hidden}</style>
 <div id="video"></div>
+<style>iframe#video{position:fixed;inset:0;width:100vw!important;height:100vh!important;display:block}</style>
 <script>
 const key=location.pathname.slice(1);
 // WebView2 can drop pointerleave inside a cross-origin child frame.
@@ -27,7 +28,11 @@ window.onYouTubeIframeAPIReady=()=>{
  videoId:key.slice(2),width:"100%",height:"100%",
  playerVars:{origin:location.origin,playsinline:1,controls:1,fs:1},
  events:{
- onReady:e=>{e.target.setVolume(volume);e.target.playVideo()},
+ onReady:e=>{
+ const fit=()=>e.target.setSize(innerWidth,innerHeight);
+ window.addEventListener("resize",fit);
+ fit();
+ e.target.setVolume(volume);e.target.playVideo()},
  onStateChange:e=>{
  if(e.data===0){ended=true;document.title=key+":end";return}
  if(e.data===1||e.data===2){ended=false;window.checkPosition()}

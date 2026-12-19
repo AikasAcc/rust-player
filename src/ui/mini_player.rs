@@ -76,8 +76,8 @@ impl Player {
             let elapsed = host.elapsed;
             let duration = host.duration;
             let art = self
-                .video_thumb(root)
-                .map(|tex| (tex, egui::Vec2::splat(224.)));
+                .video_large_art(root)
+                .map(|tex| (tex, egui::Vec2::splat(768.)));
             Some((song.title, song.artist, art, elapsed, Some(duration)))
         });
         let (title, artist, art, position, duration) = media.unwrap_or_else(|| {

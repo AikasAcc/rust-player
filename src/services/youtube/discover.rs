@@ -66,6 +66,7 @@ pub(super) struct Discovery {
     rows: Rows,
     playing: Rows,
     covers: Option<crate::thumbnails::Cache>,
+    large_art: Option<crate::thumbnails::Cache>,
     message: String,
 }
 const GRID_GAP: f32 = 12.;
@@ -575,6 +576,51 @@ fn add_song(rows: &mut Vec<Hit>, item: &Value) {
 fn thumbnail(item: &Value) -> Option<PathBuf> {
     thumbnail_from(&item["thumbnail"])
 }
+fn youtube_destinations(
+    ui: &mut egui::Ui,
+    account: &crate::services::Account,
+    video: String,
+    selection: &mut Option<(String, crate::services::List)>,
+) -> usize {
+    if account.token.is_empty() || account.lists.lists.is_empty() {
+        return 0;
+    }
+    ui.strong("YouTube Music");
+    let mut count = 0;
+    for list in &account.lists.lists {
+        if list.id.is_empty() {
+            continue;
+        }
+        count += 1;
+        let row = ui
+            .push_id(&list.id, |ui| {
+                ui.add_enabled(account.job.is_none(), egui::Button::new(&list.name))
+                    .on_hover_text("Save directly to your YouTube account")
+            })
+            .inner;
+        if row.clicked() {
+            *selection = Some((video.clone(), list.clone()));
+            ui.close();
+        }
+    }
+    ui.separator();
+    ui.strong("Local playlists");
+    count
+}
+
+fn large_url(url: &str) -> String {
+    if url.starts_with("https://i.ytimg.com/") {
+        return url.replace("/mqdefault.jpg", "/hqdefault.jpg");
+    }
+    if artwork_url(url)
+        && let Some((base, size)) = url.rsplit_once('=')
+        && (size.starts_with('w') || size.starts_with('s'))
+        && size.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+    {
+        return format!("{base}=w768-h768-l90-rj");
+    }
+    url.to_owned()
+}
 fn thumbnail_from(source: &Value) -> Option<PathBuf> {
     let img = source["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
         .as_array()
@@ -1031,6 +1077,8 @@ impl Player {
         let mut play = None;
         let mut play_album = false;
         let mut add = None;
+        let account = &mut self.dialogs.services.accounts[super::Service::YouTube as usize];
+        let mut remote_add = None;
         let mut artist = None;
         let mut open = true;
         egui::CentralPanel::default()
@@ -1310,6 +1358,14 @@ impl Player {
                                                     egui::ScrollArea::vertical()
                                                         .max_height(250.)
                                                         .show(ui, |ui| {
+                                                            if let Some(video) = direct(source) {
+                                                                count += youtube_destinations(
+                                                                    ui,
+                                                                    account,
+                                                                    video,
+                                                                    &mut remote_add,
+                                                                );
+                                                            }
                                                             for (i, p) in self
                                                                 .library
                                                                 .playlists
@@ -1503,6 +1559,14 @@ impl Player {
 
             let id = d.playing[idx].id;
             self.start(id, ctx);
+        } else if let Some((video, list)) = remote_add {
+            let client = account.api(super::Service::YouTube);
+            account.run(ctx, move || {
+                let result = client
+                    .edit(&list, crate::services::Edit::Add(video), &[])
+                    .map(|_| list.name);
+                Ok(crate::services::Reply::VideoAdded(result))
+            });
         } else if let Some((idx, list)) = add {
             let r = &d.rows[idx];
             let path = r.playlist_path();
@@ -1647,6 +1711,18 @@ impl Player {
             .video_id()
             .map(|v| format!("https://i.ytimg.com/vi/{v}/mqdefault.jpg"))
     }
+    pub(crate) fn video_large_art(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        let url = self.video_art(self.dialogs.services.embedded.row?)?;
+        let large = large_url(&url);
+        self.dialogs
+            .services
+            .youtube
+            .discover
+            .large_art
+            .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 768, 4, 1))
+            .get(ctx, Path::new(&format!("{PREFIX}image/{large}")))
+            .or_else(|| self.video_thumb(ctx))
+    }
     pub(crate) fn video_thumb(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
         let url = self.video_art(self.dialogs.services.embedded.row?)?;
         self.dialogs
@@ -1663,6 +1739,17 @@ impl Player {
 mod tests {
     use super::*;
 
+    #[test]
+    fn mini_art_can_use_a_larger_google_image() {
+        assert_eq!(
+            large_url("https://lh3.googleusercontent.com/a=w120-h120-l90-rj"),
+            "https://lh3.googleusercontent.com/a=w768-h768-l90-rj"
+        );
+        assert_eq!(
+            large_url("https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"),
+            "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+        );
+    }
     #[test]
     fn official_video_requires_matching_credits_and_type() {
         let column = |text: &str| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":text}]}}});

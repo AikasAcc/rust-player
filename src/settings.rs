@@ -110,7 +110,18 @@ impl Player {
         };
         let mut open = true;
         let mut changed = false;
-        egui::Window::new("Settings")
+        let window = egui::Window::new("Settings");
+        #[cfg(windows)]
+        let window = if let Some(video) = self.dialogs.services.embedded.video_rect {
+            let mut safe = ctx.content_rect().shrink(6.);
+            safe.max.x = video.left() - 8.;
+            window
+                .constrain_to(safe)
+                .max_width((safe.width() - 30.).max(220.))
+        } else {
+            window
+        };
+        window
             .open(&mut open)
             .collapsible(false)
             .default_width(798.0)

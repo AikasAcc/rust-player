@@ -45,7 +45,8 @@ fn cursor_in_video(frame: &eframe::Frame, [x, y, w, h]: [i32; 4]) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Embedded {
-    view: Option<WebView>,
+    popup: Option<Rc<super::video_window::VideoWindow>>,
+    view: Option<Rc<WebView>>,
     pub(crate) video_rect: Option<egui::Rect>,
     pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
     bounds: Option<[i32; 4]>,
@@ -61,6 +62,10 @@ pub(crate) struct Embedded {
     pub(crate) detached_path: Option<std::path::PathBuf>,
     pub(crate) playing: bool,
     pub(crate) elapsed: Duration,
+    pub(crate) lastfm: crate::lastfm::Listen,
+    pub(crate) tags: Option<crate::library::Media>,
+    pub(crate) listened: Duration,
+    seek_pending: std::cell::Cell<bool>,
     pub(crate) duration: Duration,
     deadline: Option<Instant>,
 }
@@ -73,6 +78,7 @@ impl Embedded {
             return;
         }
         if self.video() != super::youtube::video(&id) {
+            self.popup = None;
             self.view = None;
             self.bounds = None;
             self.video_hovered = false;
@@ -89,6 +95,10 @@ impl Embedded {
         self.playing = false;
         self.duration = Duration::ZERO;
         self.elapsed = Duration::ZERO;
+        self.listened = Duration::ZERO;
+        self.tags = None;
+        self.lastfm = Default::default();
+        self.seek_pending.set(false);
         self.deadline = Some(Instant::now() + Duration::from_secs(10));
     }
     pub(crate) fn browser_pid(&self) -> Option<u32> {
@@ -108,6 +118,7 @@ impl Embedded {
         self.target.strip_prefix(SHELL)?.strip_prefix("yt")
     }
     pub(crate) fn seek(&self, pos: Duration) {
+        self.seek_pending.set(true);
         if let Some(view) = &self.view {
             let _ = view.evaluate_script(&format!(
                 "window.requestSeek?.({})",
@@ -181,7 +192,16 @@ impl Embedded {
             && ms > 0
             && ticks <= ms / 500
         {
-            self.elapsed = Duration::from_millis(ticks * 500);
+            let position = Duration::from_millis(ticks * 500);
+            let delta = position.saturating_sub(self.elapsed);
+            if !self.seek_pending.replace(false)
+                && self.playing
+                && state == "0"
+                && delta <= Duration::from_secs(1)
+            {
+                self.listened += delta;
+            }
+            self.elapsed = position;
             self.duration = Duration::from_millis(ms);
             self.playing = state == "0";
             if (self.playing && ticks > 0) || (self.video() && !self.playing) {
@@ -272,7 +292,9 @@ impl Embedded {
             if self.pending {
                 view.load_url(&target).map_err(|_| ())?;
             }
-            view.set_bounds(area).map_err(|_| ())?;
+            if !self.popup.as_ref().is_some_and(|p| p.layout(area)) {
+                view.set_bounds(area).map_err(|_| ())?;
+            }
         } else {
             let profile = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?)
                 .join("Rust Player/MediaWidgets");
@@ -327,6 +349,10 @@ impl Embedded {
                 .map_err(|_| ())?;
             if self.video() {
                 self.watch_fullscreen(&view, ctx)?;
+            }
+            let view = Rc::new(view);
+            if self.video() {
+                self.popup = super::video_window::VideoWindow::install(frame, &view, area);
             }
             self.view = Some(view);
         }
@@ -401,6 +427,32 @@ impl Embedded {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_scrobble_time_excludes_pauses_and_seeks() {
+        let mut t = crate::ui_tests::TestPlayer::new();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        p.library.playlists[0].tracks.push("test.mp3".into());
+        p.library.rebuild_locations();
+        let id = p.library.track_id((0, 0)).unwrap();
+        let host = &mut p.dialogs.services.embedded;
+        host.play("ytabcdefghijk".into(), id);
+        for (ticks, state) in [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (180, 0),
+            (181, 1),
+            (181, 0),
+            (182, 0),
+            (12, 0),
+        ] {
+            host.event
+                .replace(format!("ytabcdefghijk:{ticks}:180000:{state}"));
+            host.poll(&ctx);
+        }
+        assert_eq!(host.listened, std::time::Duration::from_millis(1500));
+    }
     #[test]
     fn playlist_start_and_skip_use_embedded_tracks() {
         let mut test = crate::ui_tests::TestPlayer::with_library(|l| {

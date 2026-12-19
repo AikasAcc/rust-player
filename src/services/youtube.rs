@@ -234,6 +234,17 @@ impl Player {
             .services
             .embedded
             .play(format!("yt{video}"), id);
+        self.dialogs.services.embedded.tags =
+            self.video_path(id)
+                .and_then(stream::media)
+                .map(|track| crate::library::Media {
+                    tagged_title: !track.title.trim().is_empty()
+                        && !track.artist.eq_ignore_ascii_case("Unknown artist"),
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album,
+                    ..Default::default()
+                });
         self.dialogs.services.youtube.lyrics = VideoLyrics::default();
         if self.library.online_lyrics && !crate::credentials::sandboxed() {
             self.request_video_lyrics(ctx);
@@ -462,53 +473,56 @@ impl Player {
         let host = &mut self.dialogs.services.embedded;
 
         if host.video() && ctx.input(|i| i.viewport().minimized == Some(true)) {
-            host.close();
-            self.show_notice("YouTube stopped while minimized.");
             return;
         }
         host.video_rect = None;
         if host.video() {
-            let mut stop = false;
+            let available = ctx.available_rect().width();
+            let reserve = if self.dialogs.settings_page.is_some() {
+                480.
+            } else {
+                300.
+            };
+            let max_width = (available * 0.58).min(available - reserve).max(224.);
+            let expanded = self.lyrics_expanded;
             egui::SidePanel::right("youtube-video")
                 .default_width(364.)
-                .min_width(224.)
+                .width_range(224.0..=max_width)
                 .show(ctx, |ui| {
                     let host = &mut self.dialogs.services.embedded;
                     let youtube = &mut self.dialogs.services.youtube;
                     let lyrics = &mut youtube.lyrics;
-                    let width = ui.available_width();
-                    let height = (width * 9. / 16.).max(200.);
-                    if width >= 200. && ui.available_height() >= height {
-                        host.video_rect = Some(
-                            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
-                                .0,
-                        );
+                    let size = video_size(ui.available_size());
+                    let (slot, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), size.y),
+                        egui::Sense::hover(),
+                    );
+                    host.video_rect = Some(egui::Rect::from_center_size(slot.center(), size));
+                    if expanded {
+                        ui.strong("Queue");
                     } else {
-                        stop = true;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut youtube.show_queue, true, "Queue");
+                            ui.selectable_value(&mut youtube.show_queue, false, "Lyrics");
+                            if !youtube.show_queue {
+                                search_lyrics = ui
+                                    .add_enabled(
+                                        lyrics.pending.is_none(),
+                                        egui::Button::new("Search lyrics"),
+                                    )
+                                    .clicked();
+                            }
+                        });
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut youtube.show_queue, true, "Queue");
-                        ui.selectable_value(&mut youtube.show_queue, false, "Lyrics");
-                        if !youtube.show_queue {
-                            search_lyrics = ui
-                                .add_enabled(
-                                    lyrics.pending.is_none(),
-                                    egui::Button::new("Search lyrics"),
-                                )
-                                .clicked();
-                        }
-                    });
-                    if youtube.show_queue {
+                    if youtube.show_queue || expanded {
                         if let Some(id) = host.row {
                             chosen = self.youtube_queue(ui, id);
                         }
-                    } else if let Some(pos) = lyrics.draw(ui, host.elapsed) {
+                    } else if let Some(pos) = lyrics.draw(ui, host.elapsed, false) {
                         host.seek(pos);
                     }
                 });
-            if stop {
-                self.stop();
-            } else if let Some(id) = chosen {
+            if let Some(id) = chosen {
                 self.start(id, ctx);
             }
         }
@@ -516,7 +530,22 @@ impl Player {
             self.request_video_lyrics(ctx);
         }
     }
-    fn request_video_lyrics(&mut self, ctx: &egui::Context) {
+    pub(crate) fn expanded_video_lyrics(&mut self, ui: &mut egui::Ui) {
+        let host = &self.dialogs.services.embedded;
+        let lyrics = &mut self.dialogs.services.youtube.lyrics;
+        ui.add_space(12.);
+        let gutter = (ui.available_width() * 0.10).max(8.);
+        ui.horizontal_top(|ui| {
+            ui.add_space(gutter);
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - gutter).max(1.));
+                if let Some(pos) = lyrics.draw(ui, host.elapsed, true) {
+                    host.seek(pos);
+                }
+            });
+        });
+    }
+    pub(crate) fn request_video_lyrics(&mut self, ctx: &egui::Context) {
         let Some(song) = self
             .dialogs
             .services
@@ -631,15 +660,31 @@ impl Player {
         }
     }
 }
+fn video_size(available: egui::Vec2) -> egui::Vec2 {
+    let h = (available.y - 44.).max(200.);
+    let w = available.x.min(h * 16. / 9.).max(200.);
+    egui::vec2(w, (w * 9. / 16.).max(200.))
+}
 #[derive(Default)]
 struct VideoLyrics {
     pending: Option<mpsc::Receiver<Result<Option<crate::lyrics::Found>>>>,
     text: String,
     lines: Vec<(std::time::Duration, String)>,
     active: Option<usize>,
+    large: bool,
 }
 impl VideoLyrics {
-    fn draw(&mut self, ui: &mut egui::Ui, pos: std::time::Duration) -> Option<std::time::Duration> {
+    fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        pos: std::time::Duration,
+        large: bool,
+    ) -> Option<std::time::Duration> {
+        let size = (ui.available_width() * 0.052).clamp(22., 44.);
+        if large {
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(size));
+            ui.spacing_mut().item_spacing.y = size * 0.55;
+        }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -659,28 +704,34 @@ impl VideoLyrics {
             .partition_point(|(at, _)| *at <= pos)
             .checked_sub(1);
         let mut seek = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.lines.is_empty() {
-                ui.label(&self.text);
-            }
-            for (index, (stamp, line)) in self.lines.iter().enumerate() {
-                let current = Some(index) == active;
-                let text = egui::RichText::new(line);
-                let row = ui
-                    .add(
-                        egui::Label::new(if current { text.strong() } else { text.weak() })
-                            .wrap()
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if current && self.active != active {
-                    row.scroll_to_me(Some(egui::Align::Center));
+        egui::ScrollArea::vertical()
+            .id_salt(("video-lyrics", large))
+            .show(ui, |ui| {
+                if large {
+                    ui.add_space(28.);
                 }
-                if row.clicked() {
-                    seek = Some(*stamp);
+                if self.lines.is_empty() {
+                    ui.label(&self.text);
                 }
-            }
-        });
+                for (index, (stamp, line)) in self.lines.iter().enumerate() {
+                    let current = Some(index) == active;
+                    let text = egui::RichText::new(line);
+                    let row = ui
+                        .add(
+                            egui::Label::new(if current { text.strong() } else { text.weak() })
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if current && (self.active != active || self.large != large) {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if row.clicked() {
+                        seek = Some(*stamp);
+                    }
+                }
+            });
+        self.large = large;
         self.active = active;
         seek
     }
@@ -696,7 +747,7 @@ pub(super) fn catalog_cover(source: &str) -> Option<Vec<u8>> {
         url.to_owned()
     } else {
         let id = source.strip_prefix("video/").filter(|s| valid(s))?;
-        format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
+        format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
     };
     static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let mut response = HTTP
@@ -771,6 +822,30 @@ mod tests {
             l.rebuild_locations();
         })
     }
+    #[test]
+    fn video_fits_short_and_wide_panels() {
+        for (w, h) in [(500., 275.), (1000., 380.), (220., 500.)] {
+            let video = video_size(egui::vec2(w, h));
+            assert!(video.x <= w + 0.01 && video.y <= h - 43.9 && video.y >= 200.);
+        }
+    }
+
+    #[test]
+    fn expanded_video_uses_current_lyrics_and_tags() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let id = p.library.track_id((0, 0)).unwrap();
+        p.start(id, &ctx);
+        let services = &mut p.dialogs.services;
+        assert!(services.embedded.tags.as_ref().unwrap().tagged_title);
+        services.youtube.lyrics.text = "Test lyrics for the big view".into();
+        p.lyrics_expanded = true;
+        t.settle();
+        assert!(t.has_text("Test lyrics for the big view"));
+        assert!(!t.has_text("Play a track to see its lyrics"));
+    }
+
     #[test]
     fn saved_video_shuffle_survives_skip_and_auto_advance() {
         let mut t = fixture();
