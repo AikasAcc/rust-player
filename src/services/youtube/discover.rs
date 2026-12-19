@@ -701,6 +701,9 @@ fn youtube_destinations(
 }
 
 fn large_url(url: &str) -> String {
+    sized_url(url, 768)
+}
+pub(super) fn sized_url(url: &str, edge: u32) -> String {
     if url.starts_with("https://i.ytimg.com/") {
         return url.replace("/mqdefault.jpg", "/hqdefault.jpg");
     }
@@ -709,7 +712,14 @@ fn large_url(url: &str) -> String {
         && (size.starts_with('w') || size.starts_with('s'))
         && size.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
     {
-        return format!("{base}=w768-h768-l90-rj");
+        let current = size[1..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or_default();
+        if current < edge {
+            return format!("{base}=w{edge}-h{edge}-l90-rj");
+        }
     }
     url.to_owned()
 }
@@ -724,7 +734,7 @@ fn thumbnail_from(source: &Value) -> Option<PathBuf> {
                 v["url"].as_str().filter(|s| artwork_url(s))?,
             ))
         })
-        .min_by_key(|(w, _)| w.abs_diff(224))?;
+        .min_by_key(|(w, _)| (*w < 384, w.abs_diff(384)))?;
     Some(PathBuf::from(format!("{PREFIX}image/{}", img.1)))
 }
 
@@ -1226,7 +1236,7 @@ impl Player {
                         let photo = d.portrait.as_deref().and_then(|path| {
                             d.covers
                                 .get_or_insert_with(|| {
-                                    crate::thumbnails::Cache::with_workers(ctx, 224, 96, 4)
+                                    crate::thumbnails::Cache::with_workers(ctx, 384, 48, 4)
                                 })
                                 .get(ctx, path)
                         });
@@ -1268,7 +1278,7 @@ impl Player {
                 }
                 let covers = d
                     .covers
-                    .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 224, 96, 4));
+                    .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 384, 48, 4));
                 let albums = matches!(d.section, Section::Albums);
                 let grid = if albums {
                     &mut d.album_list
@@ -1652,11 +1662,19 @@ impl Player {
             let id = d.playing[idx].id;
             self.start(id, ctx);
         } else if let Some((video, list)) = remote_add {
+            let Some(path) = d
+                .rows
+                .iter()
+                .find(|r| direct(stream::url(&r.path)).as_ref() == Some(&video))
+                .map(Hit::playlist_path)
+            else {
+                return;
+            };
             let client = account.api(super::Service::YouTube);
             account.run(ctx, move || {
                 let result = client
                     .edit(&list, crate::services::Edit::Add(video), &[])
-                    .map(|_| list.name);
+                    .map(|_| (list, path));
                 Ok(crate::services::Reply::VideoAdded(result))
             });
         } else if let Some((idx, list)) = add {
@@ -1749,7 +1767,7 @@ impl Player {
                             && let Some(tex) = d
                                 .covers
                                 .get_or_insert_with(|| {
-                                    crate::thumbnails::Cache::with_workers(ui.ctx(), 224, 96, 4)
+                                    crate::thumbnails::Cache::with_workers(ui.ctx(), 384, 48, 4)
                                 })
                                 .get(ui.ctx(), path)
                         {
@@ -1782,7 +1800,7 @@ impl Player {
     pub(crate) fn video_art(&self, id: TrackId) -> Option<String> {
         let path = self.video_path(id)?;
         if let Some(url) = path.to_str()?.split('|').nth(6).filter(|s| artwork_url(s)) {
-            return Some(url.to_owned());
+            return Some(sized_url(url, 384));
         }
         if let Some(url) = self
             .dialogs
@@ -1795,13 +1813,13 @@ impl Player {
             .and_then(|r| r.cover.as_deref())
             .and_then(|p| stream::url(p).strip_prefix(&format!("{PREFIX}image/")))
         {
-            return Some(url.to_owned());
+            return Some(sized_url(url, 384));
         }
         self.dialogs
             .services
             .embedded
             .video_id()
-            .map(|v| format!("https://i.ytimg.com/vi/{v}/mqdefault.jpg"))
+            .map(|v| format!("https://i.ytimg.com/vi/{v}/hqdefault.jpg"))
     }
     pub(crate) fn video_large_art(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
         let url = self.video_art(self.dialogs.services.embedded.row?)?;
@@ -1822,7 +1840,7 @@ impl Player {
             .youtube
             .discover
             .covers
-            .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 224, 96, 4))
+            .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 384, 48, 4))
             .get(ctx, Path::new(&format!("{PREFIX}image/{url}")))
     }
 }
@@ -1856,6 +1874,21 @@ mod tests {
             text.lines().count(),
             crate::library::timed_lyrics(&text).len()
         );
+    }
+    #[test]
+    fn selects_high_density_thumbnail_without_downgrading() {
+        let data = serde_json::json!({"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+            {"width":224,"url":"https://lh3.googleusercontent.com/a=w224"},
+            {"width":512,"url":"https://lh3.googleusercontent.com/a=w512"}]}}});
+        assert!(
+            thumbnail_from(&data)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with("w512")
+        );
+        let original = "https://lh3.googleusercontent.com/a=w1024-h1024";
+        assert_eq!(large_url(original), original);
     }
     #[test]
     fn mini_art_can_use_a_larger_google_image() {

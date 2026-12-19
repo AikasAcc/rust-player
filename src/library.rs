@@ -1326,7 +1326,6 @@ impl Library {
         entries
     }
 
-    #[cfg(any(windows, test))]
     pub fn is_favorite(&self, path: &Path) -> bool {
         self.favorite_paths.contains_key(&favorite_key(path))
             || self

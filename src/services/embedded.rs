@@ -149,7 +149,9 @@ impl Embedded {
         if !soundcloud(&id) && !super::youtube::video(&id) {
             return;
         }
-        if self.video() != super::youtube::video(&id) {
+        if self.video() != super::youtube::video(&id)
+            || (self.video() && self.video_id() != id.strip_prefix("yt"))
+        {
             self.view = None;
             #[cfg(windows)]
             {
@@ -159,6 +161,9 @@ impl Embedded {
             }
             self.video_rect = None;
             self.fullscreen = Default::default();
+        }
+        if self.fullscreen.get() {
+            self.exit_fullscreen();
         }
         self.target = format!("{SHELL}{id}");
         self.ended = false;
@@ -432,6 +437,12 @@ impl Embedded {
             let mut context = WebContext::new(Some(profile));
 
             let evt = self.event.clone();
+            let active = self.fullscreen.clone();
+            let expected = self
+                .target
+                .strip_prefix(SHELL)
+                .unwrap_or_default()
+                .to_owned();
             let wake = ctx.clone();
             let builder = WebViewBuilder::new_with_web_context(&mut context);
             let builder = if self.video() {
@@ -469,7 +480,10 @@ impl Embedded {
                 .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                 .with_download_started_handler(|_, _| false)
                 .with_document_title_changed_handler(move |title| {
-                    if title == "rp-error" || title.contains(':') {
+                    if title.strip_suffix(":fullscreen") == Some(expected.as_str()) {
+                        active.set(true);
+                        wake.request_repaint();
+                    } else if title == "rp-error" || title.contains(':') {
                         evt.replace(title);
                         wake.request_repaint();
                     }
@@ -509,7 +523,10 @@ impl Embedded {
                             if let Some(source) = source {
                                 let mut full = Default::default();
                                 source.ContainsFullScreenElement(&mut full)?;
-                                active.set(full.as_bool());
+                                // Enter only after the current document confirms user activation.
+                                if !full.as_bool() {
+                                    active.set(false);
+                                }
                                 wake.request_repaint();
                             }
                             Ok(())

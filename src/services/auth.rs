@@ -16,6 +16,33 @@ pub(super) struct Login {
     verifier: String,
     state: String,
 }
+pub(super) fn desktop_client(bytes: &[u8]) -> Result<(String, String)> {
+    let bad = "Choose a Google Desktop OAuth client JSON file.";
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| bad)?;
+    let installed = &value["installed"];
+    let field = |key: &str| {
+        installed[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
+            .ok_or_else(|| bad.to_owned())
+    };
+    let id = field("client_id")?;
+    if !id.ends_with(".apps.googleusercontent.com") {
+        return Err(bad.to_owned());
+    }
+    Ok((id.into(), field("client_secret")?.into()))
+}
+#[test]
+fn desktop_client_accepts_only_installed_apps() {
+    let sample=br#"{"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"demo","auth_uri":"https://untrusted.invalid"}}"#;
+    assert_eq!(desktop_client(sample).unwrap().1, "demo");
+    assert!(desktop_client(br#"{"web":{"client_secret":"demo"}}"#).is_err());
+    assert!(
+        desktop_client(br#"{"installed":{"client_id":"test.apps.googleusercontent.com"}}"#)
+            .is_err()
+    );
+}
 fn nonce() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }

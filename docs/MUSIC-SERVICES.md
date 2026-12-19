@@ -9,7 +9,7 @@ There are two ways to get playlist metadata into Rust Player.
 1. Choose **Add… → Music services… → Spotify → Sign in with Spotify**. The official authorization page opens in your default browser. When access is granted, expand Spotify in the sidebar. Select **Liked Songs** or a playlist to load it into the normal table. Spotify may withhold playlist contents even when it returns the playlist name.
 2. If the application has no access, request [Spotify Account Data](https://www.spotify.com/account/privacy/). Use **Add… → Music services… → Spotify → Import playlists…** and select the ZIP. Playlist JSON files and tracks in YourLibrary.json are imported. The importer ignores unrelated account files. This is a snapshot, not an ongoing account connection.
 
-### Online search on Windows
+## Online search
 
 Press **Ctrl+K**, enter a song, artist or **Artist - Title**, then press **Enter**. Submitted searches go to the public YouTube Music web search. No personal API key is required. This is an unofficial integration and can break if the site changes.
 
@@ -123,13 +123,13 @@ Double-click a track. A matching local or Jellyfin track uses the native audio e
 
 ### YouTube Music
 
-On Windows, use the main search field to browse songs and albums directly in Rust Player. The embedded player uses WebView2. Enable the waveform under **Settings → Appearance → Player** to store a small local peak file per video in the profile's waveforms folder. Skipped sections remain empty until you listen to them. If process audio is unavailable the regular seekbar still works.
+Use the main search field to browse songs and albums directly in Rust Player. Windows uses WebView2. Linux uses WebKitGTK. Enable the waveform under **Settings → Appearance → Player** to store a small local peak file per video in the profile's waveforms folder. Skipped sections remain empty until you listen to them. If process audio is unavailable the regular seekbar still works.
 
 #### Save songs to your YouTube account
 
-Expand **YouTube Music** on the left and choose **Connect YouTube Music** or the three dots. For account access, enable YouTube Data API v3 for a Google Desktop OAuth client and enter the client ID and secret in Rust Player. Sign in with the Google account that owns the playlist. Account credentials are session-only. Public search does not need these credentials.
+Expand **YouTube Music** on the left and choose **Connect YouTube Music** or the three dots. For account access, enable YouTube Data API v3 for a Google Desktop OAuth client and select **Sign in with Google OAuth JSON…** to import the downloaded Desktop client file. Manual entry remains available. Sign in with the Google account that owns the playlist. Account credentials are session-only. Public search does not need these credentials.
 
-The sidebar lists playlists returned for your channel. Click one to load or refresh it. In song search, choose **+ Add → YouTube Music** and a playlist name to write the video to your account immediately. A success message appears after YouTube confirms the write. Local playlists remain local. Previously downloaded playlist views refresh when reopened. A locally modified snapshot is preserved. YouTube Music-only collections and saved playlists owned by other users may not appear in the channel API.
+The sidebar lists playlists returned for your channel. Click one to load or refresh it. In song search, choose **+ Add → YouTube Music** and a playlist name to write the video to your account immediately. A success message appears after YouTube confirms the write. Local playlists remain local. Unmodified local snapshots update after confirmed additions and refresh when reopened. A locally modified snapshot is preserved. YouTube Music-only collections and saved playlists owned by other users may not appear in the channel API.
 
 Last.fm uses the same account settings as local playback and excludes paused time and large jumps. The large lyrics view and the sidebar share the active video's lyrics.
 
@@ -142,3 +142,15 @@ Only commands accepted by the selected session work. Audio and advertising remai
 The browser manages sign-in. Rust Player does not inspect cookies or page contents. If Windows reports a known advertisement label such as Werbung or Spotify Ad, the player displays **Advertisement** and excludes it from Recently played. Ads without a recognizable label may appear as ordinary media. Recently played keeps at most 200 changes in memory for the chosen service. Switching browser services resets that list. Save it before switching if needed.
 
 A web login does not authorize playlist API access. For the sidebar use a playlist export or connect a supported API account. A Spotify Personal application requires a Premium owner even when the browser can play music for free. YouTube Data API provides channel playlists, which may differ from the YouTube Music library.
+
+## Linux video playback
+
+The video opens in a separate GTK window. Leave that window open during playback. Rust Player controls playback, volume, seeking, lyrics and the queue. Closing the video window stops the video. The Windows loopback visualizer requires Windows.
+
+On Debian 12, install the video runtime even when using the AppImage.
+
+```sh
+sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gstreamer1.0-plugins-good gstreamer1.0-libav
+```
+
+Search and local playback work without these optional video dependencies. Playback depends on available codecs, YouTube embedding permissions and network access.

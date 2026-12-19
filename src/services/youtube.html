@@ -6,6 +6,16 @@
 <style>iframe#video{position:fixed;inset:0;width:100vw!important;height:100vh!important;display:block}</style>
 <script>
 const key=location.pathname.slice(1);
+// A provider navigation must never promote a pane to the entire application.
+document.addEventListener("fullscreenchange",()=>{
+ if(!document.fullscreenElement)return;
+ if(document.fullscreenElement!==document.getElementById("video") ||
+    !navigator.userActivation?.hasBeenActive){
+   document.exitFullscreen().catch(()=>{});
+   return;
+ }
+ document.title=key+":fullscreen";
+});
 // WebView2 can drop pointerleave inside a cross-origin child frame.
 window.leaveVideo=()=>document.getElementById("video")?.contentWindow?.postMessage(
  "rp-pointer-left","https://www.youtube.com");

@@ -4,11 +4,11 @@
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
-## Rust Player v0.12.2
+## Rust Player v0.12.3
 
-[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.2.md)
+[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.3.md)
 
-On Windows, search YouTube Music from the main search field. The waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
+Search YouTube Music from the main search field. On Linux, see [video playback setup](docs/MUSIC-SERVICES.md#linux-video-playback). On Windows, the waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
 
 Open **Add… → Media servers… → Jellyfin** to browse and play music from your own server over a local network or Tailscale. See the [Jellyfin setup guide](docs/JELLYFIN.md) for addresses, session storage and direct playback.
 
@@ -138,7 +138,7 @@ The decoder writes to a bounded ring buffer on a worker thread. The output callb
 
 **Internet radio:** **Add… → Stream or radio address** adds a station by its stream address or its `.m3u`/`.pls` playlist address, with an optional name. The song the station is playing shows as title and artist. Streams cannot be seeked; the player reconnects after short dropouts. Nothing is recorded or saved to disk.
 
-The right panel switches between **Queue** and **Track**. Lyrics appear beneath the artwork and song details in **Track**. The playback bar keeps the current song, timeline, and volume in view. On Windows, use **Ctrl+K** for [online music search](docs/MUSIC-SERVICES.md#online-search-on-windows) and **Ctrl+F** to filter the current playlist. On Linux, **Ctrl+K** filters the playlist.
+The right panel switches between **Queue** and **Track**. Lyrics appear beneath the artwork and song details in **Track**. The playback bar keeps the current song, timeline, and volume in view. Use **Ctrl+K** for [online music search](docs/MUSIC-SERVICES.md#online-search) and **Ctrl+F** to filter the current playlist.
 
 The queue shows the remaining tracks in the current playlist pass, including the actual shuffle order. Right-click a song and select **Add to Play Queue** to play it before the upcoming playlist tracks. In the queue, drag songs within their group or right-click to move or remove them. Edits to upcoming tracks apply to the current playback order. Explicit **Add to Play Queue** entries are saved in `queue.json` and restored on the next start; the automatic remaining-playlist pass is session-only and is not restored.
 
@@ -213,7 +213,7 @@ Right-click tracks and choose **Rating** to give them one to five stars, or **No
 
 ## Lyrics search
 
-Use **Search** in the lyrics panel for the current track, or enable **Find missing lyrics online** to search automatically when local lyrics are unavailable. Online searches send title and artist to [LRCLIB](https://lrclib.net/docs), [NetEase Cloud Music](https://music.163.com/) and [KuGou](https://www.kugou.com/) as needed. The player also tries a shorter credit for featured artists. When the artist tag is missing, it can read an **Artist - Title** name. The first synchronized result wins. If none of these services returns text, the player tries [YouTube Music](https://music.youtube.com/) on Windows and then [lyrics.ovh](https://lyrics.ovh/). The status line names the source. Unofficial endpoints and regional availability can change. A matching timed result scrolls during playback.
+Use **Search** in the lyrics panel for the current track, or enable **Find missing lyrics online** to search automatically when local lyrics are unavailable. Online searches send title and artist to [LRCLIB](https://lrclib.net/docs), [NetEase Cloud Music](https://music.163.com/) and [KuGou](https://www.kugou.com/) as needed. The player also tries a shorter credit for featured artists. When the artist tag is missing, it can read an **Artist - Title** name. The first synchronized result wins. If none of these services returns text, the player tries [YouTube Music](https://music.youtube.com/) and then [lyrics.ovh](https://lyrics.ovh/). The status line names the source. Unofficial endpoints and regional availability can change. A matching timed result scrolls during playback.
 
 **Save** writes a same-name `.lrc` (synced) or `.txt` file beside the track and replaces an earlier one. To save every online result automatically, enable **Settings → Integrations → Save lyrics found online next to the track**; it is off by default and never replaces an existing lyrics file. **Tools → Large lyrics view** shows the lyrics across the whole window.
 
@@ -320,7 +320,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.12.2.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.12.3.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 

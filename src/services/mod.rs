@@ -199,6 +199,7 @@ pub(crate) struct Services {
 #[derive(Default)]
 struct Account {
     notice: Option<String>,
+    confirmed_video: Option<(String, std::path::PathBuf)>,
     pending: Option<Vec<native::Snapshot>>,
     signing_in: bool,
     reveal: bool,
@@ -225,7 +226,7 @@ enum Reply {
     Refreshed(Option<auth::Token>),
     Loaded(Page, bool),
     Edited,
-    VideoAdded(Result<String>),
+    VideoAdded(Result<(List, std::path::PathBuf)>),
 }
 impl Services {
     pub(crate) fn browser_panel(&mut self, ctx: &egui::Context) {
@@ -458,7 +459,10 @@ impl Account {
             }
             Ok(Reply::VideoAdded(result)) => {
                 self.message = match result {
-                    Ok(name) => format!("Added to YouTube Music · {name}"),
+                    Ok((list, path)) => {
+                        self.confirmed_video = Some((list.id, path));
+                        format!("Added to YouTube Music · {}", list.name)
+                    }
                     Err(error) => format!("YouTube Music could not save the song. {error}"),
                 };
                 self.notice = Some(self.message.clone());
@@ -485,6 +489,29 @@ impl Account {
         if managed.is_none() {
             if s == Service::SoundCloud {
                 ui.weak("Account sync requires a configured SoundCloud app. Public playlist links work without sign-in.");
+            }
+            if s == Service::YouTube {
+                ui.label(
+                    "Sign in to list your playlists and save songs. Search works without sign-in.",
+                );
+                if ui.button("Sign in with Google OAuth JSON…").clicked()
+                    && let Some(file) = rfd::FileDialog::new()
+                        .add_filter("Google Desktop client", &["json"])
+                        .pick_file()
+                {
+                    use std::io::Read;
+                    let mut data = Vec::new();
+                    match std::fs::File::open(file)
+                        .and_then(|f| f.take(65537).read_to_end(&mut data))
+                        .map_err(|_| "Cannot read the selected JSON file.".to_owned())
+                        .and_then(|_| auth::desktop_client(&data))
+                    {
+                        Ok((id, secret)) => self.login_with(s, ui, id, secret),
+                        Err(error) => self.message = error,
+                    }
+                    return;
+                }
+                ui.weak("Use the downloaded Desktop client JSON or enter the fields below.");
             }
             ui.label("Use your own OAuth app. Credentials stay in memory for this session.");
             ui.hyperlink_to("App setup ↗", setup);

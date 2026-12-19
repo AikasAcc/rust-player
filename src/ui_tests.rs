@@ -665,14 +665,8 @@ fn transport_buttons_and_search_work_on_a_playlist() {
     test.wait_for("playback to stop", |player| player.playing.is_none());
 
     // Ctrl+F jumps to the search box; typing narrows the playlist.
-    test.harness.key_press_modifiers(
-        egui::Modifiers::CTRL,
-        if cfg!(windows) {
-            egui::Key::F
-        } else {
-            egui::Key::K
-        },
-    );
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
     test.settle();
     test.harness.event(egui::Event::Text("gamma".into()));
     test.settle();
@@ -741,14 +735,8 @@ fn query_language_filters_and_sorts_search_and_smart_playlists() {
     });
 
     // A condition with brackets and SORT BY in the normal search box.
-    test.harness.key_press_modifiers(
-        egui::Modifiers::CTRL,
-        if cfg!(windows) {
-            egui::Key::F
-        } else {
-            egui::Key::K
-        },
-    );
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
     test.settle();
     test.harness.event(egui::Event::Text(
         "artist HAS beatles AND (date AFTER 1964 OR title IS twist and shout) \
@@ -903,14 +891,8 @@ fn ratings_from_the_context_menu_reach_queries_and_optionally_the_tags() {
     assert_eq!(library::TrackInfo::read(&files[2]).rating, Some(2));
 
     // Only the four-star track has more than three stars.
-    test.harness.key_press_modifiers(
-        egui::Modifiers::CTRL,
-        if cfg!(windows) {
-            egui::Key::F
-        } else {
-            egui::Key::K
-        },
-    );
+    test.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
     test.settle();
     test.harness
         .event(egui::Event::Text("rating GREATER 3".into()));

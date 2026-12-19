@@ -19,8 +19,29 @@ with subprocess.Popen([sys.executable, "-I", "-u", "src/services/video_linux.py"
                 if line.strip() == expected:
                     return
             raise AssertionError(expected)
-        exchange(json.dumps("<script>document.title=location.pathname</script>"), "/ytabcdefghijk")
-        exchange("document.title='ytabcdefghijk:1234:60000:0'", "ytabcdefghijk:1234:60000:0")
-        exchange("document.title='ytabcdefghijk:1234:60000:1'", "ytabcdefghijk:1234:60000:1")
+        # Load the shipping wrapper with an offline stand-in for the external API.
+        from pathlib import Path
+        html = Path("src/services/youtube.html").read_text().split('<script src=')[0]
+        html += """<script>
+        window.YT = {Player: class {
+            constructor(id, opts) {
+                this.seconds=0;
+                setTimeout(()=>opts.events.onReady({target:this}),0);
+            }
+            setSize(){}
+            setVolume(volume){this.volume=volume;}
+            playVideo(){this.state=1;}
+            pauseVideo(){this.state=2;}
+            seekTo(t){this.seconds=t;}
+            getCurrentTime(){return this.seconds;}
+            getPlayerState(){return this.state;}
+            getDuration(){return 60;}
+        }};
+        onYouTubeIframeAPIReady();
+        </script>"""
+        exchange(json.dumps(html), "ytabcdefghijk:0:60000:0")
+        exchange("window.requestSeek?.(1.234)", "ytabcdefghijk:1234:60000:0")
+        exchange("window.requestPause?.()", "ytabcdefghijk:1234:60000:1")
+        exchange("window.requestPlay?.()", "ytabcdefghijk:1234:60000:0")
     finally:
         host.kill()

@@ -881,6 +881,15 @@ pub(super) fn catalog_cover(source: &str) -> Option<Vec<u8>> {
         let id = source.strip_prefix("video/").filter(|s| valid(s))?;
         format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
     };
+    let sharper = discover::sized_url(&url, 384);
+    if sharper != url
+        && let Some(data) = fetch_art(&sharper)
+    {
+        return Some(data);
+    }
+    fetch_art(&url)
+}
+fn fetch_art(url: &str) -> Option<Vec<u8>> {
     static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let mut response = HTTP
         .get_or_init(|| crate::artwork::https_agent_with_timeout(std::time::Duration::from_secs(4)))
@@ -1103,6 +1112,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn switching_video_clears_stale_fullscreen() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let id = p.library.track_id((0, 0)).unwrap();
+        p.start(id, &ctx);
+        let host = &mut p.dialogs.services.embedded;
+        let old = host.fullscreen.clone();
+        old.set(true);
+        host.play("ytZYXWVUTSRQP".into(), id);
+        old.set(true);
+        assert!(!host.fullscreen.get());
+    }
     #[test]
     fn fullscreen_keeps_video_and_exits_on_escape_or_stop() {
         let mut t = fixture();
