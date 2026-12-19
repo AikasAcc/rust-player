@@ -1,6 +1,6 @@
 # Rust Player
 
-![Rust Player 0.11 showing the album grid with record sleeves for missing artwork](docs/screenshots/album-grid-0.11.png)
+<img width="1120" height="680" alt="rdho4z0c" src="https://github.com/user-attachments/assets/a4c5e6c5-23f9-4809-bd4a-c54181b7818f" />
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
