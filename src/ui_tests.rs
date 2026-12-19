@@ -1042,10 +1042,13 @@ fn a_script_panel_draws_the_playing_track_and_its_clicks_control_playback() {
     });
     assert!(test.has_text("Silence"));
     test.play(vec![song]);
-    test.wait_for("the panel to show the track", |player| {
-        player.playing.is_some()
+    // Playback starts before the background metadata reader has delivered tags.
+    test.wait_for("the script panel's artist and title", |player| {
+        player
+            .playing
+            .as_ref()
+            .is_some_and(|p| p.media.artist == "ABBA" && p.media.title == "Waterloo")
     });
-    test.settle();
     assert!(
         test.has_text("ABBA - Waterloo"),
         "the panel draws the track"
