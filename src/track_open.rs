@@ -40,7 +40,6 @@ pub(crate) struct Candidate {
     id: TrackId,
     path: PathBuf,
     then: Then,
-    #[cfg(windows)]
     youtube_fallback: bool,
     /// Prefix for the status line when this candidate cannot be opened.
     label: &'static str,
@@ -255,7 +254,6 @@ impl Job {
             .iter()
             .map(|candidate| candidate.path.clone())
             .collect();
-        #[cfg(windows)]
         let fallback: std::collections::HashSet<_> = request
             .candidates
             .iter()
@@ -273,14 +271,12 @@ impl Job {
                 let outcome = open_until_cancelled(
                     &paths,
                     |path| {
-                        #[cfg(windows)]
                         if fallback.contains(path) || crate::services::eligible(path) {
                             return true;
                         }
                         relink::exists(path)
                     },
                     |path| {
-                        #[cfg(windows)]
                         if crate::services::eligible(path)
                             || (fallback.contains(path) && !relink::exists(path))
                         {
@@ -358,7 +354,6 @@ impl Player {
     ) {
         match self.library.track_path(id) {
             Some(path) => request.candidates.push(Candidate {
-                #[cfg(windows)]
                 youtube_fallback: !self.library.youtube_audio_only
                     && self.youtube_fallback(id).is_some(),
                 id,
@@ -476,7 +471,6 @@ impl Player {
         ctx: &egui::Context,
     ) {
         // Handle embedded rows in playback order, without sending a pseudo-URL to the decoder.
-        #[cfg(windows)]
         if let Some((index, None)) = &outcome.opened {
             let candidate = &request.candidates[*index];
             if request.restore.is_some() && !request.autoplay
@@ -702,7 +696,6 @@ mod tests {
 
     fn candidate(id: u64, name: &str, then: Then, label: &'static str) -> Candidate {
         Candidate {
-            #[cfg(windows)]
             youtube_fallback: false,
             id: TrackId(id),
 

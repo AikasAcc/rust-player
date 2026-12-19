@@ -1,9 +1,6 @@
 //! Native playlist imports and optional account editing.
-#[cfg(windows)]
 mod embedded;
-#[cfg(windows)]
 mod youtube;
-#[cfg(windows)]
 pub(crate) use youtube::{eligible, music_lyrics};
 
 mod native;
@@ -15,7 +12,6 @@ pub(crate) use sidebar::grouped;
 mod spotify;
 pub(crate) use spotify::track_link;
 pub(crate) fn art_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
-    #[cfg(windows)]
     if let Some(source) =
         crate::stream::url(path).strip_prefix("https://music-service.invalid/catalog/")
     {
@@ -191,9 +187,7 @@ pub(crate) struct Services {
     web_service: Service,
     #[cfg(windows)]
     pub web: web::Web,
-    #[cfg(windows)]
     pub embedded: embedded::Embedded,
-    #[cfg(windows)]
     youtube: youtube::Search,
 
     #[cfg(windows)]
@@ -204,7 +198,6 @@ pub(crate) struct Services {
 }
 #[derive(Default)]
 struct Account {
-    #[cfg(windows)]
     notice: Option<String>,
     pending: Option<Vec<native::Snapshot>>,
     signing_in: bool,
@@ -232,7 +225,6 @@ enum Reply {
     Refreshed(Option<auth::Token>),
     Loaded(Page, bool),
     Edited,
-    #[cfg(windows)]
     VideoAdded(Result<String>),
 }
 impl Services {
@@ -253,9 +245,9 @@ impl Services {
         #[cfg(not(windows))]
         let _ = ctx;
     }
-    #[cfg(windows)]
     pub(crate) fn sync_widgets(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
         self.embedded.sync(frame, ctx, volume);
+        #[cfg(windows)]
         self.importer
             .sync(frame, ctx, &mut self.accounts[Service::SoundCloud as usize]);
     }
@@ -464,7 +456,6 @@ impl Account {
                     *dest = page;
                 }
             }
-            #[cfg(windows)]
             Ok(Reply::VideoAdded(result)) => {
                 self.message = match result {
                     Ok(name) => format!("Added to YouTube Music · {name}"),
@@ -595,8 +586,7 @@ impl Account {
             ui.heading(format!("{name} playlists"));
             if s == Service::Spotify {
                 self.sign_in(ui);
-                #[cfg(windows)]
-ui.weak("When you play an unmatched song, its title and artist are sent to public music catalogs to find a YouTube video. No personal key needed.");
+                ui.weak("When you play an unmatched song, its title and artist are sent to public music catalogs to find a YouTube video. No personal key needed.");
                 ui.separator();
                 ui.label("Import your Spotify Account Data ZIP, Playlist JSON or CSV. No API keys needed.");
 

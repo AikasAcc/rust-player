@@ -596,7 +596,6 @@ impl Player {
                 }
             }
             Page::Integrations => {
-                #[cfg(windows)]
                 {
                     ui.strong("YouTube Music");
                     if ui

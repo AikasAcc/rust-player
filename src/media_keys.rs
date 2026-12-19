@@ -343,7 +343,6 @@ impl Player {
     }
 
     pub(crate) fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
-        #[cfg(windows)]
         if let Some(id) = self.dialogs.services.embedded.row {
             let host = &mut self.dialogs.services.embedded;
             match command {

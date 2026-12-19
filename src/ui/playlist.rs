@@ -203,7 +203,6 @@ impl Player {
         let playlist = &self.library.playlists[list];
 
         ui.add_space(6.);
-        #[cfg(windows)]
         {
             let focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F));
             let (_, changed, _) = Self::search_strip(ui, &mut self.track_search, false, focus);
@@ -232,7 +231,6 @@ impl Player {
         let mut properties = None;
         let mut find_missing = false;
         let mut link_audio = None;
-        #[cfg(windows)]
         let mut video = None;
         let mut folder = None;
         let (album_fill, album_text) = theme.album_colors();
@@ -614,7 +612,6 @@ impl Player {
                             )
                         })
                         .collect();
-                    #[cfg(windows)]
                     let youtube = crate::services::eligible(path)
                         || ((metadata.is_some_and(|t| t.missing)
                             || (active && self.dialogs.services.embedded.video()))
@@ -622,8 +619,6 @@ impl Player {
                                 .service
                                 .as_ref()
                                 .is_some_and(|s| s.youtube_fallbacks.contains_key(path)));
-                    #[cfg(not(windows))]
-                    let youtube = false;
                     let title = if youtube {
                         title
                     } else if crate::services::unavailable(path)
@@ -765,7 +760,6 @@ impl Player {
                             ui.add(egui::Label::new(RichText::new(heading).strong()).truncate());
                         });
                         ui.separator();
-                        #[cfg(windows)]
                         if youtube && ui.button("Link YouTube video…").clicked() {
                             video = self.library.track_id((list, index));
                             ui.close();
@@ -1041,7 +1035,6 @@ impl Player {
         if let Some(path) = properties {
             self.open_track_properties(path, ctx);
         }
-        #[cfg(windows)]
         if let Some(id) = video {
             self.edit_video(id);
         }

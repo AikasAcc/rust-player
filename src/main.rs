@@ -2076,7 +2076,6 @@ impl Player {
             .library
             .track_path(id)
             .map(std::path::Path::to_path_buf);
-        #[cfg(windows)]
         let path = path.or_else(|| self.discovery_favorite_path(id));
         let Some(path) = path else {
             return;
@@ -2090,7 +2089,6 @@ impl Player {
             return;
         }
 
-        #[cfg(windows)]
         if let Some(active) = self.dialogs.services.embedded.row
             && let Some((list, entry)) = self.library.locate(active)
             && list == index
@@ -2884,7 +2882,6 @@ impl Player {
     }
 
     fn show_track(&mut self, id: TrackId, sink: audio::AudioTrack, ctx: &egui::Context) {
-        #[cfg(windows)]
         self.dialogs.services.embedded.close();
         let Some(track) = self.library.locate(id) else {
             return;
@@ -3528,7 +3525,6 @@ impl Player {
         Ok(())
     }
 
-    #[cfg(windows)]
     fn adjacent_embed_track(&self, id: TrackId, delta: isize) -> Option<TrackId> {
         if self.order_id() == Some(id) {
             return self
@@ -3553,7 +3549,6 @@ impl Player {
 
     /// Playback entry point. Locations are derived and may move, the ID is not.
     fn start(&mut self, id: TrackId, ctx: &egui::Context) {
-        #[cfg(windows)]
         {
             self.cancel_video_request();
             if self
@@ -3588,7 +3583,6 @@ impl Player {
             &mut request,
             id,
             {
-                #[cfg(windows)]
                 if self.library.shuffle
                     && self.order_list.is_some()
                     && self.order.contains(&id)
@@ -3598,8 +3592,6 @@ impl Player {
                 } else {
                     track_open::Then::Start
                 }
-                #[cfg(not(windows))]
-                track_open::Then::Start
             },
             "Could not play track",
         );
@@ -3729,7 +3721,6 @@ impl Player {
             let mut request = track_open::Request::new(track_open::Exhausted::Report);
             self.queue_candidates(&mut request);
             if let Some(id) = self.playlist_first(self.library.selected) {
-                #[cfg(windows)]
                 if self.play_queue.is_empty()
                     && self.library.track_path(id).is_some_and(|p| {
                         services::eligible(p) || services::widget_track(p).is_some()
@@ -3753,7 +3744,6 @@ impl Player {
         self.stop_playback(false);
     }
     fn stop_playback(&mut self, keep_order: bool) {
-        #[cfg(windows)]
         {
             self.cancel_video_request();
             self.dialogs.services.embedded.close();
@@ -3782,7 +3772,6 @@ impl Player {
 
     fn toggle_shuffle(&mut self) {
         self.library.shuffle = !self.library.shuffle;
-        #[cfg(windows)]
         if let Some(id) = self.dialogs.services.embedded.row
             && self.dialogs.services.embedded.video()
             && self.library.locate(id).is_none()
@@ -3855,14 +3844,12 @@ impl Player {
     }
 
     fn transport_id(&self) -> Option<TrackId> {
-        #[cfg(windows)]
         if let Some(id) = self.dialogs.services.embedded.row {
             return Some(id);
         }
         self.playing.as_ref().map(|p| p.id)
     }
     fn taskbar_buttons(&self) -> taskbar::Buttons {
-        #[cfg(windows)]
         if let Some(id) = self.dialogs.services.embedded.row {
             return taskbar::Buttons {
                 previous: self.adjacent_embed_track(id, -1).is_some(),
@@ -3949,7 +3936,6 @@ impl Player {
                     duration: playing.duration,
                 })
             });
-        #[cfg(windows)]
         let activity = activity.or_else(|| self.video_activity());
         self.rpc
             .update(enabled.then(|| app_id.to_owned()), activity);
@@ -4042,7 +4028,6 @@ impl eframe::App for Player {
             .as_ref()
             .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
         self.frame(ctx);
-        #[cfg(windows)]
         self.dialogs.services.sync_widgets(
             _frame,
             ctx,
@@ -4217,11 +4202,9 @@ impl Player {
         }
 
         self.update_accent(ctx);
-        #[cfg(windows)]
         if let Some(message) = self.dialogs.services.embedded.poll(ctx) {
             self.show_notice(message);
         }
-        #[cfg(windows)]
         if self.dialogs.services.embedded.ended
             && let Some(id) = self.dialogs.services.embedded.row
         {
@@ -4230,9 +4213,7 @@ impl Player {
                 self.start(next, ctx);
             }
         }
-        #[cfg(windows)]
         self.sync_video_state();
-        #[cfg(windows)]
         if self.fullscreen_video(ctx) {
             self.observe_lastfm();
             self.flush_volume(ctx);
@@ -4256,7 +4237,6 @@ impl Player {
             });
         self.status_overlay(ctx);
 
-        #[cfg(windows)]
         {
             self.video_ui(ctx);
             if self.search_open()
@@ -4271,21 +4251,16 @@ impl Player {
         if self.lyrics_expanded {
             self.expanded_lyrics(ctx);
         } else if self.library.dock.is_some() && self.search_open() {
-            #[cfg(windows)]
             self.discovery_panel(ctx);
         } else if self.library.dock.is_some() {
             self.dock_area(ctx);
         } else {
             let requested_sort = self.sidebar(ctx);
-            #[cfg(windows)]
             let video = self.dialogs.services.embedded.video();
-            #[cfg(not(windows))]
-            let video = false;
             if !video {
                 self.inspector(ctx);
             }
             if self.search_open() {
-                #[cfg(windows)]
                 self.discovery_panel(ctx);
             } else if self.dialogs.services.web_open {
                 self.dialogs.services.browser_panel(ctx);
@@ -5509,12 +5484,4 @@ fn main() -> eframe::Result {
             Ok(Box::new(player))
         }),
     )
-}
-
-#[cfg(not(windows))]
-impl Player {
-    fn search_open(&self) -> bool {
-        false
-    }
-    pub(crate) fn close_discovery(&mut self) {}
 }

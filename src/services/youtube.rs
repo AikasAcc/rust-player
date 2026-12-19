@@ -2,7 +2,9 @@
 use super::{Result, Service};
 mod catalog;
 mod discover;
+#[cfg(windows)]
 mod loopback;
+#[cfg(windows)]
 mod waveform;
 use crate::{Player, TrackId, stream};
 pub(crate) use discover::music_lyrics;
@@ -154,7 +156,9 @@ fn search(title: &str, artist: &str, bearer: &str, api_key: Option<&str>) -> Res
 #[derive(Default)]
 pub(super) struct Search {
     last: Option<(TrackId, u64, std::time::Instant)>,
+    #[cfg(windows)]
     tap: Option<loopback::Tap>,
+    #[cfg(windows)]
     wave: Option<waveform::Live>,
     fullscreen_active: bool,
     show_queue: bool,
@@ -357,6 +361,7 @@ impl Player {
             wake.request_repaint();
         });
     }
+    #[cfg(windows)]
     pub(crate) fn video_is_fullscreen(&self) -> bool {
         self.dialogs.services.youtube.fullscreen_active
     }
@@ -373,6 +378,7 @@ impl Player {
             && host.fullscreen.get()
             && !ctx.input(|i| i.viewport().minimized == Some(true));
         if *applied != show {
+            #[cfg(windows)]
             if show && let Some(chrome) = &self.window_chrome {
                 chrome.save_placement(&crate::paths::data_dir().folder);
             }
@@ -541,7 +547,12 @@ impl Player {
                     let host = &mut self.dialogs.services.embedded;
                     let youtube = &mut self.dialogs.services.youtube;
                     let lyrics = &mut youtube.lyrics;
-                    let size = video_size(ui.available_size());
+                    let size = if cfg!(windows) || cfg!(test) {
+                        video_size(ui.available_size())
+                    } else {
+                        ui.weak("YouTube · separate video window");
+                        egui::Vec2::ZERO
+                    };
                     let (slot, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), size.y),
                         egui::Sense::hover(),
@@ -661,6 +672,7 @@ impl Player {
             duration: Some(host.duration),
         })
     }
+    #[cfg(windows)]
     pub(crate) fn video_samples(&mut self) -> Option<u32> {
         let rate = self
             .dialogs
@@ -676,43 +688,47 @@ impl Player {
         }
         Some(rate)
     }
+    #[cfg(windows)]
     pub(crate) fn video_waveform(&self) -> Option<std::sync::Arc<[u8]>> {
         self.dialogs.services.youtube.wave.as_ref()?.peaks()
     }
     pub(crate) fn sync_video_state(&mut self) {
         let host = &self.dialogs.services.embedded;
 
-        let tap = &mut self.dialogs.services.youtube.tap;
-        if (self.library.spectrum || self.library.waveform_seekbar)
-            && host.video()
-            && host.playing
-            && !crate::credentials::sandboxed()
+        #[cfg(windows)]
         {
-            if tap.is_none()
-                && let Some(pid) = host.browser_pid()
+            let tap = &mut self.dialogs.services.youtube.tap;
+            if (self.library.spectrum || self.library.waveform_seekbar)
+                && host.video()
+                && host.playing
+                && !crate::credentials::sandboxed()
             {
-                *tap = Some(loopback::Tap::new(pid));
+                if tap.is_none()
+                    && let Some(pid) = host.browser_pid()
+                {
+                    *tap = Some(loopback::Tap::new(pid));
+                }
+            } else {
+                *tap = None;
             }
-        } else {
-            *tap = None;
-        }
-        let wave = &mut self.dialogs.services.youtube.wave;
-        if self.library.waveform_seekbar
-            && !host.duration.is_zero()
-            && let Some(id) = host.video_id()
-        {
-            if wave.as_ref().is_none_or(|w| !w.matches(id, host.duration)) {
-                *wave = Some(waveform::Live::new(
-                    id,
-                    host.duration,
-                    self.library_path.with_file_name("waveforms"),
-                ));
+            let wave = &mut self.dialogs.services.youtube.wave;
+            if self.library.waveform_seekbar
+                && !host.duration.is_zero()
+                && let Some(id) = host.video_id()
+            {
+                if wave.as_ref().is_none_or(|w| !w.matches(id, host.duration)) {
+                    *wave = Some(waveform::Live::new(
+                        id,
+                        host.duration,
+                        self.library_path.with_file_name("waveforms"),
+                    ));
+                }
+                if let Some(w) = wave {
+                    w.update(host.elapsed, tap.as_ref(), self.library.volume);
+                }
+            } else {
+                *wave = None;
             }
-            if let Some(w) = wave {
-                w.update(host.elapsed, tap.as_ref(), self.library.volume);
-            }
-        } else {
-            *wave = None;
         }
         let last = &mut self.dialogs.services.youtube.last;
         if let Some(id) = host.row.filter(|_| host.video() && host.playing) {
@@ -1037,6 +1053,7 @@ mod tests {
         t.click("Lyrics");
         assert!(t.has("Search lyrics"));
     }
+    #[cfg(windows)]
     #[test]
     fn tools_menu_cuts_out_video_until_closed() {
         let mut t = fixture();

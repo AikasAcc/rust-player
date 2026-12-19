@@ -30,7 +30,6 @@ impl Player {
                     );
                 }
             });
-            #[cfg(windows)]
             if self.dialogs.services.embedded.video() {
                 if let Some(track) = self
                     .dialogs

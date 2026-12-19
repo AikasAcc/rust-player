@@ -624,7 +624,6 @@ impl Player {
     pub(crate) fn run_hotkey_action(&mut self, action: Action, ctx: &egui::Context) {
         const SEEK: Duration = Duration::from_secs(5);
         const VOLUME_STEP: f32 = 0.05;
-        #[cfg(windows)]
         if self.dialogs.services.embedded.row.is_some() {
             use crate::taskbar::Command;
             match action {

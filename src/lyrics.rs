@@ -15,10 +15,7 @@ use std::{
 const USER_AGENT: &str = concat!("RustPlayer/", env!("CARGO_PKG_VERSION"));
 
 /// Names of the services, in the order they are asked.
-#[cfg(windows)]
 pub const SERVICES: &str = "LRCLIB, NetEase, KuGou, YouTube Music and lyrics.ovh";
-#[cfg(not(windows))]
-pub const SERVICES: &str = "LRCLIB, NetEase, KuGou and lyrics.ovh";
 
 /// Lyrics found online and the service that supplied them.
 pub struct Found {
@@ -91,11 +88,7 @@ pub fn lookup(
     if matches!(found, Ok(Some(_))) {
         return found;
     }
-    let plain: &[(&str, Service)] = &[
-        #[cfg(windows)]
-        ("YouTube Music", youtube_music),
-        ("lyrics.ovh", lyrics_ovh),
-    ];
+    let plain: &[(&str, Service)] = &[("YouTube Music", youtube_music), ("lyrics.ovh", lyrics_ovh)];
     let mut answered = found.is_ok();
     for &(name, fetch) in plain {
         match fetch(&agent, &simplified) {
@@ -191,7 +184,6 @@ fn primary_tags<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
     (title[..cut(title)].trim(), lead[..cut(lead)].trim())
 }
 
-#[cfg(windows)]
 fn youtube_music(_: &ureq::Agent, q: &Query) -> Attempt {
     Ok(crate::services::music_lyrics(q.title, q.artist, q.duration)?.and_then(Hit::new))
 }
@@ -676,7 +668,6 @@ mod tests {
             println!("{name} synced={}", hit.synced);
         };
         check("KuGou", kugou);
-        #[cfg(windows)]
         check("YouTube Music", youtube_music);
     }
     fn hit(text: &str) -> Attempt {

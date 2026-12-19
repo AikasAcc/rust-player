@@ -5,6 +5,12 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(not(windows))]
+#[path = "video_linux.rs"]
+mod linux;
+#[cfg(not(windows))]
+use linux::WebView;
+#[cfg(windows)]
 use wry::{
     WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -13,6 +19,7 @@ const SHELL: &str = "https://rust-player.localhost/";
 
 // WebView2 is a native child HWND. egui cannot paint or receive clicks over it.
 // Cut out floating UI in child-local physical pixels without resizing the iframe.
+#[cfg(windows)]
 pub(super) fn video_cutouts(ctx: &egui::Context, [x, y, w, h]: [i32; 4]) -> Vec<[i32; 4]> {
     let scale = ctx.pixels_per_point();
     ctx.memory(|memory| {
@@ -36,6 +43,7 @@ pub(super) fn video_cutouts(ctx: &egui::Context, [x, y, w, h]: [i32; 4]) -> Vec<
     })
 }
 
+#[cfg(windows)]
 fn clip_video(view: &WebView, [_, _, w, h]: [i32; 4], cuts: &[[i32; 4]]) -> bool {
     use windows::Win32::{Foundation::HWND, Graphics::Gdi::*};
     use wry::WebViewExtWindows;
@@ -77,6 +85,7 @@ fn soundcloud(key: &str) -> bool {
             && s.parse::<u64>().is_ok_and(|n| n > 0)
     })
 }
+#[cfg(windows)]
 fn cursor_in_video(frame: &eframe::Frame, [x, y, w, h]: [i32; 4]) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
@@ -107,13 +116,17 @@ pub(crate) struct Embedded {
     view: Option<WebView>,
     pub(crate) video_rect: Option<egui::Rect>,
     pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
+    #[cfg(windows)]
     bounds: Option<[i32; 4]>,
+    #[cfg(windows)]
     cutouts: Vec<[i32; 4]>,
+    #[cfg(windows)]
     video_hovered: bool,
     target: String,
     event: Rc<RefCell<String>>,
 
     volume: u8,
+    #[cfg(windows)]
     check: Option<Instant>,
     pub(crate) ended: bool,
     pending: bool,
@@ -138,15 +151,21 @@ impl Embedded {
         }
         if self.video() != super::youtube::video(&id) {
             self.view = None;
-            self.bounds = None;
-            self.cutouts.clear();
-            self.video_hovered = false;
+            #[cfg(windows)]
+            {
+                self.bounds = None;
+                self.cutouts.clear();
+                self.video_hovered = false;
+            }
             self.video_rect = None;
             self.fullscreen = Default::default();
         }
         self.target = format!("{SHELL}{id}");
         self.ended = false;
-        self.check = None;
+        #[cfg(windows)]
+        {
+            self.check = None;
+        }
         self.detached_path = None;
         self.row = Some(row);
         self.event.borrow_mut().clear();
@@ -160,6 +179,7 @@ impl Embedded {
         self.seek_pending.set(false);
         self.deadline = Some(Instant::now() + Duration::from_secs(10));
     }
+    #[cfg(windows)]
     pub(crate) fn browser_pid(&self) -> Option<u32> {
         use wry::WebViewExtWindows;
         let mut pid = 0;
@@ -207,11 +227,25 @@ impl Embedded {
             .strip_prefix(SHELL)
             .is_some_and(super::youtube::video)
     }
+    #[cfg(windows)]
     pub(crate) fn is_sc(&self) -> bool {
         self.target.strip_prefix(SHELL).is_some_and(soundcloud)
     }
     pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Option<&'static str> {
         self.row?;
+        #[cfg(not(windows))]
+        if let Some(view) = &mut self.view {
+            match view.poll() {
+                Ok(Some(message)) => {
+                    self.event.replace(message);
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    self.close();
+                    return Some(problem);
+                }
+            }
+        }
         let event = self.event.take();
         let mut parts = event.split(':');
         if self.video()
@@ -278,6 +312,27 @@ impl Embedded {
         }
         None
     }
+    #[cfg(not(windows))]
+    pub(crate) fn sync(&mut self, _frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
+        if !self.video() || crate::credentials::sandboxed() {
+            return;
+        }
+        let level = (volume.clamp(0., 1.) * 100.).round() as u8;
+        if self.pending {
+            self.pending = false;
+            self.view = WebView::new(&self.target, level, ctx).ok();
+            if self.view.is_none() {
+                self.event.replace("rp-error".into());
+                ctx.request_repaint();
+            }
+        } else if self.volume != level
+            && let Some(view) = &self.view
+        {
+            let _ = view.evaluate_script(&format!("window.requestVolume?.({level})"));
+        }
+        self.volume = level;
+    }
+    #[cfg(windows)]
     pub(crate) fn sync(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
         if self.video() && self.video_rect.is_none() {
             ctx.request_repaint();
@@ -347,6 +402,7 @@ impl Embedded {
             }
         }
     }
+    #[cfg(windows)]
     fn sync_inner(
         &mut self,
         frame: &eframe::Frame,
@@ -433,6 +489,7 @@ impl Embedded {
 
     // WebView2 owns keyboard focus after clicks inside the iframe. Keep callbacks
     // local to this view and resize only on the next egui frame.
+    #[cfg(windows)]
     fn watch_fullscreen(&self, view: &WebView, ctx: &egui::Context) -> Result<(), ()> {
         use webview2_com::{
             AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
@@ -523,6 +580,7 @@ mod tests {
         }
         assert_eq!(host.listened, std::time::Duration::from_millis(1500));
     }
+    #[cfg(windows)]
     #[test]
     fn playlist_start_and_skip_use_embedded_tracks() {
         let mut test = crate::ui_tests::TestPlayer::with_library(|l| {

@@ -436,7 +436,6 @@ impl Client {
 
 impl Player {
     pub(super) fn observe_lastfm(&mut self) {
-        #[cfg(windows)]
         {
             let video = &mut self.dialogs.services.embedded;
             if video.video()
@@ -466,7 +465,6 @@ impl Player {
     pub(super) fn lastfm_settings(&mut self, ui: &mut egui::Ui) {
         let was_enabled = self.library.lastfm_enabled;
         if self.lastfm.settings(ui, &mut self.library) {
-            #[cfg(windows)]
             if was_enabled != self.library.lastfm_enabled {
                 let video = &mut self.dialogs.services.embedded;
                 video.lastfm.rebase(video.listened);

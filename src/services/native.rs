@@ -522,7 +522,6 @@ fn replace_synced(list: &mut crate::library::Playlist, tracks: Vec<PathBuf>) {
         .collect();
     list.tracks = tracks;
 }
-#[cfg(windows)]
 pub(super) fn audio_match(
     paths: Vec<PathBuf>,
     indexed: Indexed,
@@ -560,7 +559,6 @@ pub(super) fn audio_paths(library: &Library) -> Vec<PathBuf> {
 }
 impl crate::Player {
     pub(crate) fn poll_music_services(&mut self, ctx: &eframe::egui::Context) {
-        #[cfg(windows)]
         if let Some(message) = self.dialogs.services.accounts[Service::YouTube as usize]
             .notice
             .take()
@@ -830,7 +828,6 @@ mod tests {
             stream::url(&paths[1]),
             "https://music-service.invalid/catalog/video/12345678901"
         );
-        #[cfg(windows)]
         {
             let _audio = crate::ui_tests::audio_lock();
             let dir = tempfile::tempdir().unwrap();
@@ -859,7 +856,6 @@ mod tests {
         }
     }
     #[test]
-    #[cfg(windows)]
     fn audio_only_prefers_local_then_jellyfin_and_rejects_video() {
         let song = MediaTrack {
             title: "Night".into(),

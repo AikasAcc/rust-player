@@ -42,14 +42,11 @@ impl Player {
                     self.run_transport_command(command, root);
                 }
                 if let Some(position) = action.seek {
-                    #[cfg(windows)]
                     if self.dialogs.services.embedded.row.is_some() {
                         self.dialogs.services.embedded.seek(position);
                     } else {
                         self.seek(position, root);
                     }
-                    #[cfg(not(windows))]
-                    self.seek(position, root);
                 }
                 if action.favorite {
                     self.toggle_favorite();
@@ -69,7 +66,6 @@ impl Player {
                 p.duration,
             )
         });
-        #[cfg(windows)]
         let media = media.or_else(|| {
             let host = &self.dialogs.services.embedded;
             let song = crate::stream::media(self.video_path(host.row?)?)?;

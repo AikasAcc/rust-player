@@ -83,70 +83,8 @@ impl Player {
                     update_rect = Some(self.update_button(ui));
                 }
             });
-            #[cfg(windows)]
             let search_box = search_ui
                 .horizontal_centered(|ui| self.online_box(ui, focus_search))
-                .inner;
-            #[cfg(not(windows))]
-            let search_box = search_ui
-                .horizontal_centered(|ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().window_fill)
-                        .stroke(ui.visuals().window_stroke)
-                        .corner_radius(9)
-                        .inner_margin(egui::Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(14.0, 14.0),
-                                    egui::Sense::hover(),
-                                );
-                                let center = rect.center() - egui::vec2(1.0, 1.0);
-                                let stroke =
-                                    egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
-                                ui.painter().circle_stroke(center, 4.0, stroke);
-                                ui.painter().line_segment(
-                                    [center + egui::vec2(3.0, 3.0), center + egui::vec2(6.0, 6.0)],
-                                    stroke,
-                                );
-                                let search = ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut self.track_search)
-                                            .frame(false)
-                                            .desired_width((ui.available_width() - 57.0).max(80.0))
-                                            .hint_text("Search tracks"),
-                                    )
-                                    .on_hover_text(
-                                        "Search fields: artist:beatles album:\"help!\" \
-                                         -album:live OR file:flac.\n\
-                                         Conditions: artist HAS beatles AND (date AFTER 1965 \
-                                         OR playcount GREATER 3) SORT BY title.\n\
-                                         Ctrl+K to focus.",
-                                    );
-                                if search.changed() {
-                                    self.lyrics_expanded = false;
-                                    let wait = Duration::from_millis(80);
-                                    self.search_deadline = Some(Instant::now() + wait);
-                                    ctx.request_repaint_after(wait);
-                                }
-                                if focus_search {
-                                    self.lyrics_expanded = false;
-                                    search.request_focus();
-                                }
-                                if self.track_search.is_empty() {
-                                    ui.label(RichText::new("Ctrl K").small().weak());
-                                } else if ui
-                                    .small_button("×")
-                                    .on_hover_text("Clear search")
-                                    .clicked()
-                                {
-                                    self.track_search.clear();
-                                }
-                            });
-                        })
-                        .response
-                        .rect
-                })
                 .inner;
             let action_box = actions
                 .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -309,7 +247,6 @@ impl Player {
         let buttons = self.taskbar_buttons();
         let active = self.transport_id().is_some();
         let favorite = self.current_is_favorite();
-        #[cfg(windows)]
         let remote = self
             .dialogs
             .services
@@ -317,8 +254,6 @@ impl Player {
             .row
             .and_then(|id| self.video_path(id))
             .and_then(crate::stream::media);
-        #[cfg(not(windows))]
-        let remote: Option<crate::stream::MediaTrack> = None;
         // Reserve room for the speaker, volume rail and both view toggles at minimum width.
         // Preserve the full volume rail and reserve space for the optional
         // analyser before expanding the timeline on medium-sized windows.
@@ -359,10 +294,7 @@ impl Player {
         }
         let waveform = self.current_waveform(ctx);
         track_ui.horizontal_centered(|ui| {
-            #[cfg(windows)]
             let remote_cover = self.video_thumb(ctx);
-            #[cfg(not(windows))]
-            let remote_cover: Option<egui::TextureId> = None;
             if let Some(tex) = remote_cover {
                 let side = if ui.available_width() > 200. {
                     46.
@@ -469,10 +401,7 @@ impl Player {
                 // Equal gutters keep the central play/pause control above the timeline.
                 ui.add_space(((ui.available_width() - 156.) * 0.5 - 2.).max(0.));
                 ui.spacing_mut().item_spacing.x = 3.0;
-                #[cfg(windows)]
                 let can_stop = active || self.video_pending();
-                #[cfg(not(windows))]
-                let can_stop = active;
                 if icon(ui, Icon::Stop, "Stop (S)", can_stop, false) {
                     self.stop();
                 }
@@ -522,7 +451,6 @@ impl Player {
                     self.stream_quality_menu(ui, ctx, true);
                 }
             });
-            #[cfg(windows)]
             if let host = &self.dialogs.services.embedded
                 && let Some(id) = host.row
             {
@@ -582,10 +510,7 @@ impl Player {
             if icon(ui, Icon::Lyrics, "Show lyrics", true, self.lyrics_expanded) {
                 self.lyrics_expanded = !self.lyrics_expanded;
             }
-            #[cfg(windows)]
             let sc = self.dialogs.services.embedded.row.is_some();
-            #[cfg(not(windows))]
-            let sc = false;
             let volume = ui
                 .add_enabled_ui(
                     sc || (remote.is_none() && self.software_volume_available()),
@@ -771,7 +696,6 @@ impl Player {
             return value;
         }
         let favorite = self.library.is_favorite_id(id);
-        #[cfg(windows)]
         let favorite = favorite
             || (self.library.track_path(id).is_none()
                 && self
@@ -875,7 +799,6 @@ impl Player {
     }
 }
 
-#[cfg(windows)]
 impl Player {
     pub(crate) fn search_strip(
         ui: &mut egui::Ui,
