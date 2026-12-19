@@ -1038,6 +1038,27 @@ mod tests {
         assert!(t.has("Search lyrics"));
     }
     #[test]
+    fn tools_menu_cuts_out_video_until_closed() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let id = p.library.track_id((0, 0)).unwrap();
+        p.start(id, &ctx);
+        t.settle();
+        let rect = t.player().dialogs.services.embedded.video_rect.unwrap();
+        let bounds = [rect.left(), rect.top(), rect.width(), rect.height()]
+            .map(|v| (v * ctx.pixels_per_point()).round() as i32);
+        let cuts = || crate::services::embedded::video_cutouts(&ctx, bounds);
+        assert!(cuts().is_empty());
+        t.click("Tools");
+        assert!(t.has("Rip audio CD…"));
+        assert!(!cuts().is_empty());
+        t.click("Tools");
+        t.settle();
+        assert!(cuts().is_empty());
+        assert_eq!(t.player().dialogs.services.embedded.row, Some(id));
+    }
+    #[test]
     fn minimizing_keeps_the_video_session_and_restores_its_panel() {
         let mut t = fixture();
         let ctx = t.harness.ctx.clone();

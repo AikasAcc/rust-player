@@ -11,6 +11,65 @@ use wry::{
 };
 const SHELL: &str = "https://rust-player.localhost/";
 
+// WebView2 is a native child HWND. egui cannot paint or receive clicks over it.
+// Cut out floating UI in child-local physical pixels without resizing the iframe.
+pub(super) fn video_cutouts(ctx: &egui::Context, [x, y, w, h]: [i32; 4]) -> Vec<[i32; 4]> {
+    let scale = ctx.pixels_per_point();
+    ctx.memory(|memory| {
+        memory
+            .layer_ids()
+            .filter(|layer| {
+                matches!(
+                    layer.order,
+                    egui::Order::Middle | egui::Order::Foreground | egui::Order::Tooltip
+                ) && memory.areas().is_visible(layer)
+            })
+            .filter_map(|layer| {
+                let rect = memory.area_rect(layer.id)?;
+                let left = ((rect.left() * scale).floor() as i32 - x).max(0);
+                let top = ((rect.top() * scale).floor() as i32 - y).max(0);
+                let right = ((rect.right() * scale).ceil() as i32 - x).min(w);
+                let bottom = ((rect.bottom() * scale).ceil() as i32 - y).min(h);
+                (left < right && top < bottom).then_some([left, top, right, bottom])
+            })
+            .collect()
+    })
+}
+
+fn clip_video(view: &WebView, [_, _, w, h]: [i32; 4], cuts: &[[i32; 4]]) -> bool {
+    use windows::Win32::{Foundation::HWND, Graphics::Gdi::*};
+    use wry::WebViewExtWindows;
+    let hwnd = HWND(view.hwnd().0 as isize);
+    // SetWindowRgn takes ownership only on success. Temporary regions are ours.
+    unsafe {
+        if cuts.is_empty() {
+            return SetWindowRgn(hwnd, HRGN::default(), true) != 0;
+        }
+        let region = CreateRectRgn(0, 0, w, h);
+        if region.0 == 0 {
+            return false;
+        }
+        for &[l, t, r, b] in cuts {
+            let hole = CreateRectRgn(l, t, r, b);
+            if hole.0 == 0 {
+                let _ = DeleteObject(region);
+                return false;
+            }
+            let ok = CombineRgn(region, region, hole, RGN_DIFF).0 != 0;
+            let _ = DeleteObject(hole);
+            if !ok {
+                let _ = DeleteObject(region);
+                return false;
+            }
+        }
+        if SetWindowRgn(hwnd, region, true) == 0 {
+            let _ = DeleteObject(region);
+            return false;
+        }
+        true
+    }
+}
+
 fn soundcloud(key: &str) -> bool {
     key.strip_prefix("sc").is_some_and(|s| {
         s.len() <= 20
@@ -49,6 +108,7 @@ pub(crate) struct Embedded {
     pub(crate) video_rect: Option<egui::Rect>,
     pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
     bounds: Option<[i32; 4]>,
+    cutouts: Vec<[i32; 4]>,
     video_hovered: bool,
     target: String,
     event: Rc<RefCell<String>>,
@@ -79,6 +139,7 @@ impl Embedded {
         if self.video() != super::youtube::video(&id) {
             self.view = None;
             self.bounds = None;
+            self.cutouts.clear();
             self.video_hovered = false;
             self.video_rect = None;
             self.fullscreen = Default::default();
@@ -265,6 +326,7 @@ impl Embedded {
             }
             self.video_hovered = hovered;
         }
+        let moved = self.bounds != Some(bounds);
         if self.row.is_some()
             && (self.pending || self.bounds != Some(bounds))
             && !crate::credentials::sandboxed()
@@ -273,6 +335,16 @@ impl Embedded {
             self.pending = false;
             self.event.replace("rp-error".into());
             ctx.request_repaint();
+        }
+        if self.video()
+            && let Some(view) = &self.view
+        {
+            let cuts = video_cutouts(ctx, bounds);
+            if (cuts != self.cutouts || (moved && !cuts.is_empty()))
+                && clip_video(view, bounds, &cuts)
+            {
+                self.cutouts = cuts;
+            }
         }
     }
     fn sync_inner(

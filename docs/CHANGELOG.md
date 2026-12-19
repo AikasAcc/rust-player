@@ -1,5 +1,10 @@
 # Rust Player – Change Log
 
+## v0.12.2
+
+- On Windows, the embedded YouTube video no longer covers the Tools menu, other popups or dialogs. You can click the controls over the video without resizing or restarting playback.
+- Closing the menu restores the full video area.
+
 ## v0.12.1
 
 - Minimizing Rust Player on Windows now minimizes the embedded YouTube video with it. No separate video window opens.
