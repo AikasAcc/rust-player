@@ -294,7 +294,11 @@ impl Player {
 
     /// Points each track at its new file. A track that was edited or moved
     /// while the scan ran (its path no longer matches `old`) is left alone.
-    fn apply_relinks(&mut self, changes: Vec<Change>, ctx: &eframe::egui::Context) -> usize {
+    pub(crate) fn apply_relinks(
+        &mut self,
+        changes: Vec<Change>,
+        ctx: &eframe::egui::Context,
+    ) -> usize {
         let mut lists = HashSet::new();
         let mut count = 0;
         for (id, old, new) in changes {

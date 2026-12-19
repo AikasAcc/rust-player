@@ -24,6 +24,13 @@ impl TestPlayer {
     }
 
     fn at_scale(scale: f32, prepare: impl FnOnce(&mut Library)) -> Self {
+        Self::with_timing(scale, prepare, 0.25)
+    }
+    pub(crate) fn with_timing(
+        scale: f32,
+        prepare: impl FnOnce(&mut Library),
+        step_dt: f32,
+    ) -> Self {
         credentials::sandbox();
         let folder = tempfile::tempdir().expect("temporary folder");
         let mut library = Library::default();
@@ -36,6 +43,7 @@ impl TestPlayer {
         )
         .expect("write library");
         let mut harness = Harness::builder()
+            .with_step_dt(step_dt)
             .with_pixels_per_point(scale)
             .with_size(egui::vec2(1120.0, 680.0))
             .build_state(
@@ -208,7 +216,7 @@ static AUDIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Also forgets what the previous test played, so a test only sees its own
 /// recording.
-fn audio_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn audio_lock() -> std::sync::MutexGuard<'static, ()> {
     let guard = AUDIO
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -325,8 +333,9 @@ fn media_servers_window_finds_browses_and_plays_a_server() {
     );
     *upnp::TEST_LOCATIONS.lock().unwrap() = vec![location];
     let mut test = TestPlayer::new();
-    test.click("Tools");
+    test.click("Add…");
     test.click("Media servers…");
+    test.click("Local network");
     // A single server opens at its top folder by itself.
     test.wait_for("the server's top folder", |player| {
         player
@@ -492,7 +501,7 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
     test_servers::answer_web(
         "https://api.discogs.com/database/search",
         r#"{"results": [{"id": 77, "title": "Pretend Band - Shelf Life", "year": "2004",
-            "country": "DE", "format": ["CD"], "label": ["Test Label"], "catno": "TL 1"}]}"#,
+            "country": "DE", "format": ["CD"], "label": ["Test Label"], "catno": "TL 1"}, {"id": 78, "title": "Pretend Band - Other edition"}]}"#,
     );
     test_servers::answer_web(
         "https://api.discogs.com/releases/77",
@@ -523,9 +532,18 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
     let mut test = TestPlayer::new();
     let ctx = test.harness.ctx.clone();
     test.player().import(files.clone(), &ctx);
-    test.wait_for("the import", |player| {
+    // Import queues a second job that can insert album headers and move
+    // both click targets. Wait for the final rows before selecting a range.
+    test.wait_for("both indexed Discogs fixture tracks", |player| {
         player.tag_keys.poll();
-        player.imports.is_empty() && player.tag_keys.loaded()
+        let list = player.library.selected;
+        player.imports.is_empty()
+            && player.tag_keys.loaded()
+            && !player.indexing.contains_key(&list)
+            && player
+                .views
+                .get(&list)
+                .is_some_and(|view| view.tracks.len() == 2)
     });
     test.player().tag_keys.discogs = "test-token".into();
     test.harness.get_by_label_contains("01 one").click();
@@ -534,6 +552,7 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
         .get_by_label_contains("02 two")
         .click_modifiers(egui::Modifiers::SHIFT);
     test.settle();
+    assert_eq!(test.player().track_selection.len(), 2);
     test.harness
         .get_by_label_contains("02 two")
         .click_secondary();
@@ -547,8 +566,16 @@ fn looks_up_tags_on_discogs_and_writes_them_into_the_files() {
         player
             .musicbrainz
             .as_ref()
-            .is_some_and(|dialog| dialog.test_hits() == Some(1))
+            .is_some_and(|dialog| dialog.test_hits() == Some(2))
     });
+    assert!(
+        !test
+            .player()
+            .musicbrainz
+            .as_ref()
+            .unwrap()
+            .test_release_loaded()
+    );
     test.harness.get_by_label_contains("Shelf Life").click();
     test.settle();
     test.wait_for("the Discogs release", |player| {
@@ -637,9 +664,15 @@ fn transport_buttons_and_search_work_on_a_playlist() {
     test.click("Stop (S)");
     test.wait_for("playback to stop", |player| player.playing.is_none());
 
-    // Ctrl+K jumps to the search box; typing narrows the playlist.
-    test.harness
-        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    // Ctrl+F jumps to the search box; typing narrows the playlist.
+    test.harness.key_press_modifiers(
+        egui::Modifiers::CTRL,
+        if cfg!(windows) {
+            egui::Key::F
+        } else {
+            egui::Key::K
+        },
+    );
     test.settle();
     test.harness.event(egui::Event::Text("gamma".into()));
     test.settle();
@@ -708,8 +741,14 @@ fn query_language_filters_and_sorts_search_and_smart_playlists() {
     });
 
     // A condition with brackets and SORT BY in the normal search box.
-    test.harness
-        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    test.harness.key_press_modifiers(
+        egui::Modifiers::CTRL,
+        if cfg!(windows) {
+            egui::Key::F
+        } else {
+            egui::Key::K
+        },
+    );
     test.settle();
     test.harness.event(egui::Event::Text(
         "artist HAS beatles AND (date AFTER 1964 OR title IS twist and shout) \
@@ -864,8 +903,14 @@ fn ratings_from_the_context_menu_reach_queries_and_optionally_the_tags() {
     assert_eq!(library::TrackInfo::read(&files[2]).rating, Some(2));
 
     // Only the four-star track has more than three stars.
-    test.harness
-        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    test.harness.key_press_modifiers(
+        egui::Modifiers::CTRL,
+        if cfg!(windows) {
+            egui::Key::F
+        } else {
+            egui::Key::K
+        },
+    );
     test.settle();
     test.harness
         .event(egui::Event::Text("rating GREATER 3".into()));
@@ -1727,4 +1772,339 @@ fn spectrum_visibility_tracks_layout_and_minimization() {
     let narrow = test.player().spectrum_pass;
     test.settle();
     assert_eq!(test.player().spectrum_pass, narrow);
+}
+
+#[test]
+fn appearance_sections_keep_preview_until_cancel() {
+    let mut test = TestPlayer::new();
+    let before = test.player().library.theme;
+    test.click("Settings");
+    test.click("Appearance");
+    test.click("Midnight");
+    test.click("Wallpaper");
+    assert!(test.has_text("Use a playlist background"));
+    test.click("Colors & type");
+    assert!(test.has_text("Typography"));
+    assert!(test.player().theme_draft.as_ref().unwrap().theme != before);
+    test.click("Cancel");
+    assert!(test.player().library.theme == before);
+    test.click("Layout");
+    #[cfg(windows)]
+    assert!(test.has_text("Window corners"));
+    assert!(test.has_text("Free layout"));
+    test.click("Player");
+    assert!(test.has_text("Reduce motion"));
+}
+
+#[test]
+fn filter_rows_are_virtualized_and_toggle_the_search() {
+    let mut test = TestPlayer::new();
+    let player = test.player();
+    player.facets = Some(FacetCache {
+        list: player.library.selected,
+        values: (0..2000)
+            .map(|i| search::Facet {
+                kind: search::FacetKind::Artist,
+                value: format!("Singer {i}"),
+                count: 1,
+            })
+            .collect(),
+        preview: vec![],
+    });
+    test.settle();
+    test.click("All filters");
+    assert!(!test.has("Artist: Singer 1999"));
+    test.click("Artist: Singer 0");
+    assert!(search::query_has_clause(
+        &test.player().track_search,
+        "artist",
+        "Singer 0"
+    ));
+    test.click("Artist: Singer 0");
+    assert!(test.player().track_search.is_empty());
+    test.click("Hide all filters");
+    assert!(!test.has("Artist: Singer 0"));
+}
+
+fn side_button(test: &mut TestPlayer, button: egui::PointerButton) {
+    for pressed in [true, false] {
+        test.harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(350., 10.),
+            button,
+            pressed,
+            modifiers: Default::default(),
+        });
+        test.harness.step();
+    }
+    test.settle();
+}
+
+#[test]
+fn mouse_buttons_retrace_library_and_clear_forward_branch() {
+    use egui::PointerButton::{Extra1, Extra2};
+    let mut test = TestPlayer::new();
+    test.click("Tracks");
+    test.click("Album list");
+    assert!(test.player().album_list.open);
+    side_button(&mut test, Extra1);
+    assert!(!test.player().album_list.open);
+    side_button(&mut test, Extra2);
+    assert!(test.player().album_list.open);
+    side_button(&mut test, Extra1);
+    test.click("Favorites");
+    let favorites = test.player().library.selected;
+    side_button(&mut test, Extra2);
+    assert_eq!(test.player().library.selected, favorites);
+    assert!(!test.player().album_list.open);
+    side_button(&mut test, Extra1);
+    assert_eq!(test.player().library.selected, 0);
+    side_button(&mut test, Extra2);
+    assert_eq!(test.player().library.selected, favorites);
+    assert!(test.player().playing.is_none());
+}
+
+#[test]
+fn mouse_buttons_restore_the_album_and_artist() {
+    use egui::PointerButton::{Extra1, Extra2};
+    let mut test = TestPlayer::with_library(|l| {
+        l.playlists[0].tracks = vec![PathBuf::from("example.wav")];
+        l.playlists[0].sort = Sort::Album;
+    });
+    test.wait_for("album index", |p| p.views.contains_key(&0));
+    let p = test.player();
+    p.views.insert(
+        0,
+        PlaylistView::for_list(
+            vec![TrackInfo {
+                album: "Night drive".into(),
+                album_artist: "North Arcade".into(),
+                ..Default::default()
+            }],
+            &p.library,
+            &p.listening,
+            0,
+        ),
+    );
+    p.album_grid.enabled = true;
+    p.invalidate_search();
+    test.settle();
+    test.click("Night drive");
+    assert!(test.has("Play album"));
+    test.click("North Arcade");
+    assert!(test.has("Play discography"));
+    side_button(&mut test, Extra1);
+    assert!(test.has("Play album"));
+    side_button(&mut test, Extra1);
+    assert!(!test.has("Play album") && !test.has("Play discography"));
+    side_button(&mut test, Extra2);
+    assert!(test.has("Play album"));
+    side_button(&mut test, Extra2);
+    assert!(test.has("Play discography"));
+}
+
+#[test]
+fn settings_resize_only_responds_to_primary_not_navigation_buttons() {
+    use egui::{Event, PointerButton};
+    let mut test = TestPlayer::new();
+    test.click("Album list");
+    test.click("Settings");
+    let bounds = |test: &TestPlayer| {
+        test.harness
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::new("Settings")).unwrap())
+    };
+    let original = bounds(&test);
+    let start = original.center_top() + egui::vec2(0., 1.);
+    let end = start + egui::vec2(0., 55.);
+    for button in [
+        PointerButton::Extra1,
+        PointerButton::Extra2,
+        PointerButton::Primary,
+    ] {
+        test.harness.event(Event::PointerMoved(start));
+        test.harness.step();
+        for (pressed, pos) in [(true, start), (false, end)] {
+            test.harness.event(Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            });
+            test.harness.step();
+            if pressed {
+                test.harness.event(Event::PointerMoved(end));
+                test.harness.step();
+            }
+        }
+        test.settle();
+        if button == PointerButton::Primary {
+            assert!(bounds(&test).height() < original.height() - 10.);
+        } else {
+            assert_eq!(bounds(&test), original);
+            assert!(test.player().album_list.open);
+        }
+    }
+}
+
+#[test]
+fn single_click_plays_each_queue_section_and_preserves_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = ["First", "Second", "Third", "Fourth"]
+        .iter()
+        .map(|name| {
+            let path = dir.path().join(format!("{name}.wav"));
+            std::fs::write(&path, test_servers::wav(12.0)).unwrap();
+            path
+        })
+        .collect();
+    let mut test = TestPlayer::with_library(|lib| {
+        lib.shuffle = false;
+        lib.volume = 0.0;
+    });
+    test.play(files);
+    test.wait_for("queue indexing", |p| {
+        p.indexing.is_empty() && p.order.len() == 4
+    });
+    let player = test.player();
+    player.inspector_tab = InspectorTab::Queue;
+    let order = player.order.clone();
+    let list = player.order_list.unwrap();
+    let title = |id| {
+        player
+            .library
+            .track_path(id)
+            .unwrap()
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    };
+    let third = title(order[2]);
+    let first = title(order[0]);
+    let first_index = player.library.locate(order[0]).unwrap().1;
+    test.settle();
+    test.click(&format!("Play from queue: {third}"));
+    test.wait_for("clicked playlist song", |p| {
+        p.playing.as_ref().is_some_and(|t| t.id == order[2])
+    });
+    assert_eq!(test.player().cursor, 2);
+    assert_eq!(test.player().order, order);
+    let player = test.player();
+    player.library.queue_artwork = true;
+    player.enqueue_tracks(list, &[first_index, first_index]);
+    let before = player.play_queue.next();
+    test.settle();
+    let labels = format!("Play from queue: {first}");
+    test.harness
+        .query_all_by_label(&labels)
+        .nth(1)
+        .unwrap()
+        .click();
+    test.wait_for("clicked explicit entry", |p| {
+        p.playing.as_ref().is_some_and(|t| t.id == order[0])
+    });
+    assert_eq!(test.player().play_queue.len(), 1);
+    assert_eq!(test.player().play_queue.next(), before);
+    assert_eq!(test.player().cursor, 2);
+    assert_eq!(test.player().order, order);
+}
+
+#[test]
+fn queue_covers_are_independent_and_saved() {
+    let mut test = TestPlayer::new();
+    test.click("Settings");
+    test.click("Appearance");
+    test.click("Player");
+    test.click("Show album covers in the queue");
+    let lib = &test.player().library;
+    let loaded: Library = serde_json::from_slice(&serde_json::to_vec(lib).unwrap()).unwrap();
+    assert!(loaded.queue_artwork && !loaded.track_artwork);
+    assert!(!serde_json::from_str::<Library>("{}").unwrap().queue_artwork);
+}
+
+#[test]
+fn rapid_selection_finishes_on_last_requested_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = ["First", "Second", "Third", "Fourth"]
+        .iter()
+        .map(|name| {
+            let path = dir.path().join(format!("{name}.wav"));
+            std::fs::write(&path, test_servers::wav(12.0)).unwrap();
+            path
+        })
+        .collect();
+    let mut test = TestPlayer::with_library(|lib| {
+        lib.shuffle = false;
+        lib.volume = 0.0;
+    });
+    test.play(files);
+    test.wait_for("queue indexing", |p| {
+        p.indexing.is_empty() && p.order.len() == 4
+    });
+
+    let ctx = test.harness.ctx.clone();
+    let player = test.player();
+    let order = player.order.clone();
+    for i in 0..24 {
+        let pos = i % order.len();
+        let mut req = track_open::Request::new(track_open::Exhausted::Report);
+        player.add_candidate(&mut req, order[pos], track_open::Then::Cursor(pos), "Test");
+        player.request_open(req, &ctx);
+    }
+    test.wait_for("final selection", |p| {
+        p.playing.as_ref().is_some_and(|t| t.id == order[3])
+    });
+    test.settle();
+    assert_eq!(test.player().playing.as_ref().unwrap().id, order[3]);
+}
+#[test]
+fn appearance_player_tab_across_presets() {
+    let mut test = TestPlayer::new();
+    test.click("Settings");
+    test.click("Appearance");
+    test.click("Player");
+    for &(name, theme) in theme::Theme::PRESETS.iter() {
+        test.player().library.theme = theme;
+        apply_ui_chrome(&test.harness.ctx, theme);
+        test.settle();
+        assert!(test.has("Show album covers in the queue"), "{name}");
+    }
+}
+
+#[test]
+fn transport_favorite_tracks_local_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("heart.wav");
+    std::fs::write(&file, test_servers::wav(12.)).unwrap();
+    let mut t = TestPlayer::with_library(|l| {
+        l.volume = 0.;
+        l.playlists.push(l.playlists[0].clone());
+        l.selected = 1;
+    });
+    t.play(vec![file.clone()]);
+    let p = t.player();
+    let id = p.transport_id().unwrap();
+    p.library.playlists[0].tracks.push(file);
+    p.library.rebuild_locations();
+    p.toggle_favorite();
+    assert!(p.current_is_favorite());
+    assert!(p.library.is_favorite_id(id));
+    assert!(p.library.is_favorite_id(p.library.playlists[0].ids[0]));
+    t.settle();
+    assert!(!t.has_text("Added to Favorites"));
+    t.player().toggle_favorite();
+    assert!(!t.player().current_is_favorite());
+    t.settle();
+    assert!(!t.has_text("Removed from Favorites"));
+}
+
+#[test]
+fn status_overlay_keeps_transport_in_place() {
+    let mut t = TestPlayer::new();
+    t.settle();
+    let before = t.harness.get_by_label("Play (Space)").rect();
+    t.player().show_notice("Playlist saved");
+    t.settle();
+    assert!(t.has("Playlist saved"));
+    assert_eq!(before, t.harness.get_by_label("Play (Space)").rect());
 }

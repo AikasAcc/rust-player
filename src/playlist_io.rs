@@ -102,6 +102,7 @@ pub fn import(path: &Path) -> io::Result<(Playlist, usize)> {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         },
         skipped,
@@ -328,6 +329,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         };
         export(&source, &path, PathMode::Absolute).unwrap();
@@ -356,6 +358,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         };
         export(&source, &path, PathMode::Relative).unwrap();
@@ -385,6 +388,7 @@ http://a.example/live
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         };
         export(&source, &path, PathMode::Relative).unwrap();

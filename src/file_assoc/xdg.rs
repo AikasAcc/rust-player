@@ -202,7 +202,10 @@ fn refresh_menus(applications: &Path) {
 }
 
 pub fn register() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = match crate::paths::appimage() {
+        Some(path) => path.to_owned(),
+        None => std::env::current_exe().map_err(|error| error.to_string())?,
+    };
     let icon = crate::paths::data_dir().folder.join("rust-player.png");
     write_atomic(&icon, ICON)?;
     let applications = applications_dir()?;

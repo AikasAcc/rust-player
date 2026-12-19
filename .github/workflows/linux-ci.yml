@@ -22,7 +22,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential libasound2-dev pkg-config cmake clang libclang-dev libgl1 libegl1 fonts-dejavu-core \
-            xvfb xauth imagemagick libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6
+            squashfs-tools xvfb xauth imagemagick libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6
       - uses: actions/checkout@v4
       - name: Install pinned toolchain from rust-toolchain.toml
         run: |
@@ -88,11 +88,19 @@ jobs:
           test "$colors" -gt 1
           kill -0 "$pid"
           SMOKE
+      - name: Build AppImage preview and compare extracted program
+        run: |
+          image="dist/$(basename "$PLAYER_DIR").AppImage"
+          sh scripts/package-appimage.sh "$PLAYER_DIR" "$image"
+          "$image" --appimage-extract >/dev/null
+          cmp squashfs-root/AppRun "$PLAYER_DIR/rust-player"
+          (cd dist && sha256sum -c *.AppImage.sha256)
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: linux-x86_64-package
           path: |
+            dist/*.AppImage
             dist/*.tar.gz
             dist/*.sha256
             dist/updater/*

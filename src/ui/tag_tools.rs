@@ -230,7 +230,7 @@ impl Player {
             && let Ok(result) = rx.try_recv()
         {
             dialog.hits_rx = None;
-            let single = matches!(&result, Ok(hits) if !hits.is_empty());
+            let single = matches!(&result, Ok(hits) if hits.len()==1);
             dialog.hits = Some(result);
             if single {
                 dialog.choose(0, ctx);

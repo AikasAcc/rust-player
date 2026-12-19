@@ -11,6 +11,50 @@ pub struct NamedTheme {
     pub background: crate::background::Settings,
 }
 
+#[derive(Serialize, Deserialize)]
+struct PaletteFile {
+    format: String,
+    version: u8,
+    name: String,
+    theme: Theme,
+}
+impl PaletteFile {
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let file: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if file.format != "rust-player-theme"
+            || file.version != 1
+            || file.name.trim().is_empty()
+            || file.name.chars().count() > 48
+            || file.name.chars().any(char::is_control)
+        {
+            return Err("Choose a Rust Player theme in version 1 format.".into());
+        }
+        let t = file.theme;
+        if t.corner_radius > 20
+            || !(85..=135).contains(&t.font_scale_percent)
+            || !(45..=90).contains(&t.surface_strength_percent)
+            || !(15..=75).contains(&t.accent_strength_percent)
+        {
+            return Err("Theme values are outside the editor's range.".into());
+        }
+        Ok(file)
+    }
+}
+const GALLERY: [&[u8]; 3] = [
+    include_bytes!("../theme-gallery/themes/ocean.rust-player-theme.json"),
+    include_bytes!("../theme-gallery/themes/windows-xp.rust-player-theme.json"),
+    include_bytes!("../theme-gallery/themes/studio.rust-player-theme.json"),
+];
+
+#[test]
+fn gallery_palettes_are_portable() {
+    for bytes in GALLERY {
+        let mut p = PaletteFile::parse(bytes).unwrap();
+        p.version = 2;
+        assert!(PaletteFile::parse(&serde_json::to_vec(&p).unwrap()).is_err());
+    }
+}
+
 impl crate::ThemeDraft {
     /// Hand saved-theme edits to the library once. This keeps them alive even
     /// when Settings is closed without pressing Apply.
@@ -149,6 +193,93 @@ impl crate::ThemeDraft {
                     self.name.clear();
                     self.saved_themes_changed = true;
                 }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Community gallery", |ui| {
+                ui.set_min_width(210.);
+                ui.weak("Featured palettes");
+                for bytes in GALLERY {
+                    if let Ok(p) = PaletteFile::parse(bytes) {
+                        let [r, g, b] = p.theme.accent;
+                        ui.horizontal(|ui| {
+                            let (area, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(18.), egui::Sense::hover());
+                            ui.painter().circle_filled(
+                                area.center(),
+                                6.,
+                                Color32::from_rgb(r, g, b),
+                            );
+                            if ui
+                                .selectable_label(self.theme == p.theme, &p.name)
+                                .clicked()
+                            {
+                                self.theme = p.theme;
+                                self.name = p.name;
+                                self.selected = None;
+                                self.theme_error.clear();
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+                ui.separator();
+                ui.hyperlink_to(
+                    "Browse & submit online",
+                    "https://aikasacc.github.io/rust-player/",
+                );
+            });
+            if ui.button("Import palette…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Rust Player theme", &["json"])
+                    .pick_file()
+            {
+                let read = || -> Result<PaletteFile, String> {
+                    use std::io::Read;
+                    let mut data = Vec::new();
+                    std::fs::File::open(path)
+                        .and_then(|f| f.take(65537).read_to_end(&mut data))
+                        .map_err(|e| e.to_string())?;
+                    if data.len() > 65536 {
+                        return Err("Theme exceeds 64 KiB.".into());
+                    }
+                    PaletteFile::parse(&data)
+                };
+                match read() {
+                    Ok(file) => {
+                        self.theme = file.theme;
+                        self.selected = None;
+                        self.name = file.name;
+                        self.theme_error.clear();
+                    }
+                    Err(e) => self.theme_error = e,
+                }
+            }
+            if ui
+                .button("Export palette…")
+                .on_hover_text(
+                    "Exports colors and layout only. Fonts, images and file paths stay private.",
+                )
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("palette.rust-player-theme.json")
+                    .save_file()
+            {
+                let palette = PaletteFile {
+                    format: "rust-player-theme".into(),
+                    version: 1,
+                    name: if self.name.trim().is_empty() {
+                        "My palette".into()
+                    } else {
+                        self.name.trim().to_owned()
+                    },
+                    theme: self.theme,
+                };
+                self.theme_error = serde_json::to_vec_pretty(&palette)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
+                    .err()
+                    .unwrap_or_default();
             }
         });
         if !self.theme_error.is_empty() {

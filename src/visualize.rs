@@ -543,4 +543,6 @@ pub enum Mode {
     Bars,
     Line,
     Oscilloscope,
+    Mirror,
+    Dots,
 }

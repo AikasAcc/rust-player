@@ -30,6 +30,18 @@ fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
         );
     };
     match label {
+        "Spotify" => {
+            circle(0., 0., 8.);
+            for (i, w) in [5., 4., 3.].into_iter().enumerate() {
+                let y = i as f32 * 2.7 - 2.6;
+                p.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                    [at(-w, y), at(0., y - 1.6), at(w, y + 1.)],
+                    false,
+                    Color32::TRANSPARENT,
+                    pen,
+                ));
+            }
+        }
         "Tracks" => {
             line(-3., 4., -3., -5.);
             line(-3., -5., 6., -7.);
@@ -47,6 +59,34 @@ fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
             for y in [-5., 0., 5.] {
                 dot(-6., y);
                 line(-2., y, 7., y);
+            }
+        }
+        "Jellyfin" => {
+            let ctx = p.ctx();
+            let edge = (18. * ctx.pixels_per_point()).round().clamp(16., 128.) as u32;
+            let key = egui::Id::new(("jellyfin-icon", edge));
+            let texture = ctx
+                .data(|d| d.get_temp::<egui::TextureHandle>(key))
+                .or_else(|| {
+                    let mut image = crate::thumbnails::decode_thumbnail(
+                        include_bytes!("../../assets/jellyfin.png"),
+                        edge,
+                    )?;
+                    // Cache only the silhouette. Tint at paint time, including live theme changes.
+                    for pixel in &mut image.pixels {
+                        *pixel = Color32::from_white_alpha(pixel.a());
+                    }
+                    let texture = ctx.load_texture("Jellyfin", image, egui::TextureOptions::LINEAR);
+                    ctx.data_mut(|d| d.insert_temp(key, texture.clone()));
+                    Some(texture)
+                });
+            if let Some(texture) = texture {
+                p.image(
+                    texture.id(),
+                    Rect::from_center_size(c, vec2(18., 18.)),
+                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    ctx.style().visuals.selection.stroke.color,
+                );
             }
         }
         "Favorites" => {
@@ -129,7 +169,21 @@ fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
 }
 
 pub(crate) fn item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let size = vec2(ui.available_width(), ui.spacing().interact_size.y.max(31.));
+    item_with_icon(ui, selected, label, true)
+}
+pub(crate) fn item_with_icon(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    icon: bool,
+) -> egui::Response {
+    let height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(31.)
+        .max(ui.text_style_height(&egui::TextStyle::Button) + 8.);
+    let size = vec2(ui.available_width(), height);
     let (r, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -146,6 +200,9 @@ pub(crate) fn item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Resp
     let radius = v.widgets.inactive.corner_radius;
     if selected {
         p.rect_filled(r, radius, v.selection.bg_fill);
+        let marker =
+            Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(2., r.height() * 0.5));
+        p.rect_filled(marker, 1., v.text_color());
     } else if t > 0. {
         p.rect_filled(
             r,
@@ -166,14 +223,19 @@ pub(crate) fn item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Resp
     } else {
         v.weak_text_color().lerp_to_gamma(v.text_color(), t)
     };
-    symbol(&p, r.left_center() + vec2(17., 0.), label, ink);
+    if icon {
+        symbol(&p, r.left_center() + vec2(17., 0.), label, ink);
+    }
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let text = p.layout(label.into(), font, v.text_color(), f32::INFINITY);
+
     let bounds = Rect::from_min_max(r.min + vec2(34., 0.), r.max - vec2(4., 0.));
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, v.text_color());
+    job.wrap = egui::text::TextWrapping::truncate_at_width(bounds.width().max(1.));
+    let text = p.layout_job(job);
     let pos = Align2::LEFT_CENTER
         .align_size_within_rect(text.size(), bounds)
         .min;
-    let clipped = text.size().x > bounds.width();
+    let clipped = text.elided;
     p.galley(pos, text, v.text_color());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if clipped {

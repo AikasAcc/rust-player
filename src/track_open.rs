@@ -21,6 +21,7 @@ const NOTICE_AFTER: Duration = Duration::from_millis(300);
 /// What a successful open means for the playback state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
+    Quality(crate::quality::Quality),
     /// Start a new playback order at this track.
     Start,
     /// Restore the saved track paused at the saved position.
@@ -39,6 +40,8 @@ pub(crate) struct Candidate {
     id: TrackId,
     path: PathBuf,
     then: Then,
+    #[cfg(windows)]
+    youtube_fallback: bool,
     /// Prefix for the status line when this candidate cannot be opened.
     label: &'static str,
 }
@@ -141,13 +144,25 @@ impl<S> Outcome<S> {
 }
 
 /// Tries `paths` in order and stops at the first one that opens.
+#[cfg(test)]
 pub(crate) fn first_openable<S>(
     paths: &[PathBuf],
     exists: impl Fn(&Path) -> bool,
+    open: impl FnMut(&Path) -> Result<S, String>,
+) -> Outcome<S> {
+    open_until_cancelled(paths, exists, open, || false)
+}
+fn open_until_cancelled<S>(
+    paths: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
     mut open: impl FnMut(&Path) -> Result<S, String>,
+    cancelled: impl Fn() -> bool,
 ) -> Outcome<S> {
     let mut outcome = Outcome::nothing();
     for (index, path) in paths.iter().enumerate() {
+        if cancelled() {
+            break;
+        }
         if !exists(path) {
             outcome.failures.push((index, Failure::Missing));
             continue;
@@ -214,28 +229,68 @@ pub(crate) fn resolve(
 /// A running open. Dropping it discards the result, so a newer request or
 /// Stop simply replaces or clears it.
 pub(crate) struct Job {
+    _lifetime: std::sync::Arc<()>,
     request: Request,
-    receiver: mpsc::Receiver<Outcome<audio::PreparedSource>>,
+    receiver: mpsc::Receiver<Outcome<Option<audio::PreparedSource>>>,
+
     started: Instant,
     /// The "Opening …" notice currently shown, if any.
     notice: Option<String>,
 }
 
 impl Job {
-    fn spawn(request: Request, options: audio::OutputOptions, ctx: &egui::Context) -> Self {
+    fn spawn(
+        request: Request,
+        options: audio::OutputOptions,
+        default_quality: crate::quality::Quality,
+        ctx: &egui::Context,
+    ) -> Self {
+        let quality = match request.candidates.first().map(|c| c.then) {
+            Some(Then::Quality(q)) => q,
+            _ => default_quality,
+        };
+        let position = request.restore.unwrap_or_default();
         let paths: Vec<PathBuf> = request
             .candidates
             .iter()
             .map(|candidate| candidate.path.clone())
             .collect();
+        #[cfg(windows)]
+        let fallback: std::collections::HashSet<_> = request
+            .candidates
+            .iter()
+            .filter(|c| c.youtube_fallback)
+            .map(|c| c.path.clone())
+            .collect();
         let (send, receiver) = mpsc::channel();
+
         let paint = ctx.clone();
+        let lifetime = std::sync::Arc::new(());
+        let owner = std::sync::Arc::downgrade(&lifetime);
         let spawned = std::thread::Builder::new()
             .name("track-open".into())
             .spawn(move || {
-                let outcome = first_openable(&paths, relink::exists, |path| {
-                    audio::PreparedSource::open(path, options)
-                });
+                let outcome = open_until_cancelled(
+                    &paths,
+                    |path| {
+                        #[cfg(windows)]
+                        if fallback.contains(path) || crate::services::eligible(path) {
+                            return true;
+                        }
+                        relink::exists(path)
+                    },
+                    |path| {
+                        #[cfg(windows)]
+                        if crate::services::eligible(path)
+                            || (fallback.contains(path) && !relink::exists(path))
+                        {
+                            return Ok(None);
+                        }
+                        audio::PreparedSource::open_stream_quality(path, options, quality, position)
+                            .map(Some)
+                    },
+                    || owner.strong_count() == 0,
+                );
                 let _ = send.send(outcome);
                 paint.request_repaint();
             });
@@ -256,6 +311,7 @@ impl Job {
         };
         ctx.request_repaint_after(NOTICE_AFTER);
         Self {
+            _lifetime: lifetime,
             request,
             receiver,
             started: Instant::now(),
@@ -263,7 +319,7 @@ impl Job {
         }
     }
 
-    fn poll(&self) -> Option<Outcome<audio::PreparedSource>> {
+    fn poll(&self) -> Option<Outcome<Option<audio::PreparedSource>>> {
         match self.receiver.try_recv() {
             Ok(outcome) => Some(outcome),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -273,6 +329,26 @@ impl Job {
 }
 
 impl Player {
+    pub(crate) fn switch_quality(&mut self, quality: crate::quality::Quality, ctx: &egui::Context) {
+        let Some(p) = &self.playing else { return };
+        let reconnect = p.sink.failed && p.quality == quality;
+        if self.opening() || (p.quality == quality && !reconnect) {
+            return;
+        }
+        let mut req = Request::new(Exhausted::Report).restoring(p.sink.get_pos());
+        req.autoplay = reconnect;
+        self.add_candidate(
+            &mut req,
+            p.id,
+            Then::Quality(quality),
+            if reconnect {
+                "Could not reconnect. Press Play to retry"
+            } else {
+                "Could not change streaming quality"
+            },
+        );
+        self.request_open(req, ctx);
+    }
     pub(super) fn add_candidate(
         &self,
         request: &mut Request,
@@ -282,7 +358,10 @@ impl Player {
     ) {
         match self.library.track_path(id) {
             Some(path) => request.candidates.push(Candidate {
+                #[cfg(windows)]
+                youtube_fallback: self.youtube_fallback(id).is_some(),
                 id,
+
                 path: path.to_path_buf(),
                 then,
                 label,
@@ -314,7 +393,12 @@ impl Player {
         }
         self.clear_open_notice();
         let options = self.output_request().options;
-        self.open_job = Some(Job::spawn(request, options, ctx));
+        self.open_job = Some(Job::spawn(
+            request,
+            options,
+            self.library.jellyfin_quality,
+            ctx,
+        ));
     }
 
     /// Next/Previous while a step in the same direction is still opening
@@ -386,11 +470,38 @@ impl Player {
     fn finish_open(
         &mut self,
         request: Request,
-        outcome: Outcome<audio::PreparedSource>,
+        outcome: Outcome<Option<audio::PreparedSource>>,
+
         ctx: &egui::Context,
     ) {
+        // Handle embedded rows in playback order, without sending a pseudo-URL to the decoder.
+        #[cfg(windows)]
+        if let Some((index, None)) = &outcome.opened {
+            let candidate = &request.candidates[*index];
+            if request.restore.is_some() && !request.autoplay
+                || self.library.track_path(candidate.id) != Some(candidate.path.as_path())
+            {
+                return;
+            }
+            let resolved = resolve(&request, outcome.failures, Some(*index));
+            for id in resolved.missing {
+                self.mark_missing(id);
+            }
+            if candidate.youtube_fallback {
+                self.mark_missing(candidate.id);
+            }
+            if !resolved.consumed.is_empty() {
+                for entry in resolved.consumed {
+                    self.play_queue.take(entry);
+                }
+                self.save_queue();
+            }
+            self.cancel_video_request();
+            self.request_video(candidate.id, ctx);
+            return;
+        }
         let (opened, source) = match outcome.opened {
-            Some((index, source)) => (Some(index), Some(source)),
+            Some((index, source)) => (Some(index), source),
             None => (None, None),
         };
         let Resolution {
@@ -411,6 +522,50 @@ impl Player {
                     candidate.label
                 ));
                 return None;
+            }
+            if let Then::Quality(q) = candidate.then {
+                let p = self.playing.as_ref().filter(|p| p.id == candidate.id)?;
+                let paused = p.sink.is_paused() && !request.autoplay;
+                let pos = request.restore.unwrap_or_default();
+                match audio::AudioTrack::start(
+                    source,
+                    self.output_request(),
+                    pos,
+                    self.effective_volume(),
+                    true,
+                    ctx,
+                ) {
+                    Ok(sink) => {
+                        self.audio_release = Some(sink.release_gate());
+                        let p = self.playing.as_mut()?;
+                        p.sink.pause();
+                        p.duration = sink.duration.or(p.duration);
+                        if q == crate::quality::Quality::Original {
+                            p.original_info = Some(crate::quality::original(
+                                &candidate.path,
+                                Some(sink.source.codec),
+                                sink.media_bytes,
+                                p.duration,
+                            ));
+                        }
+                        p.sink = sink;
+                        p.quality = q;
+                        if !paused {
+                            p.sink.play();
+                        }
+                        if crate::jellyfin::is_entry(&candidate.path)
+                            && self.library.jellyfin_quality != q
+                        {
+                            self.library.jellyfin_quality = q;
+                            self.save_view();
+                        }
+                        return Some((candidate.id, candidate.then));
+                    }
+                    Err(error) => {
+                        warning = Some(error);
+                        return None;
+                    }
+                }
             }
             let play = request.restore.is_none() || request.autoplay;
             match self.start_prepared(candidate.id, source, request.restore, play, ctx) {
@@ -440,6 +595,11 @@ impl Player {
             return;
         };
         match then {
+            Then::Quality(_) => {
+                self.status.clear();
+                self.sync_presence();
+                return;
+            }
             Then::Restore => {
                 if let Some((list, _)) = self.library.locate(id) {
                     self.library.selected = list;
@@ -519,13 +679,32 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    #[test]
+    fn superseded_open_stops_before_the_next_file() {
+        let count = std::cell::Cell::new(0);
+        let result = open_until_cancelled(
+            &paths(&["a", "b", "c"]),
+            |_| true,
+            |_| {
+                count.set(count.get() + 1);
+                Err::<(), _>("bad".into())
+            },
+            || count.get() > 0,
+        );
+        assert_eq!(result.failures.len(), 1);
+        assert_eq!(count.get(), 1);
+    }
+
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
     }
 
     fn candidate(id: u64, name: &str, then: Then, label: &'static str) -> Candidate {
         Candidate {
+            #[cfg(windows)]
+            youtube_fallback: false,
             id: TrackId(id),
+
             path: PathBuf::from(name),
             then,
             label,

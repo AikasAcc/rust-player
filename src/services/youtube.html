@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body,#video{width:100%;height:100%;margin:0;border:0;background:#111;overflow:hidden}</style>
+<div id="video"></div>
+<script>
+const key=location.pathname.slice(1);
+// WebView2 can drop pointerleave inside a cross-origin child frame.
+window.leaveVideo=()=>document.getElementById("video")?.contentWindow?.postMessage(
+ "rp-pointer-left","https://www.youtube.com");
+document.addEventListener("pointerleave",window.leaveVideo);
+document.addEventListener("pointerout",e=>{
+ if(e.target.id==="video")window.leaveVideo();
+},true);
+let player,ended=false,volume=Number(new URLSearchParams(location.search).get("volume"))||0;
+window.requestVolume=v=>{volume=v;if(player?.setVolume)player.setVolume(v)};
+window.requestPause=()=>player?.pauseVideo?.();
+window.requestPlay=()=>player?.playVideo?.();
+window.requestSeek=s=>player?.seekTo?.(s,true);
+window.checkPosition=()=>{
+ if(!player?.getDuration||ended)return;
+ const duration=Math.round(player.getDuration()*1000);
+ if(duration>0)document.title=[key,Math.floor(player.getCurrentTime()*2),duration,+(player.getPlayerState()!==1)].join(":");
+};
+window.onYouTubeIframeAPIReady=()=>{
+ player=new YT.Player("video",{
+ videoId:key.slice(2),width:"100%",height:"100%",
+ playerVars:{origin:location.origin,playsinline:1,controls:1,fs:1},
+ events:{
+ onReady:e=>{e.target.setVolume(volume);e.target.playVideo()},
+ onStateChange:e=>{
+ if(e.data===0){ended=true;document.title=key+":end";return}
+ if(e.data===1||e.data===2){ended=false;window.checkPosition()}
+ },
+ onAutoplayBlocked:()=>{document.title=key+":blocked"},
+ onError:e=>{ended=true;document.title=key+":error:"+e.data}
+ }});
+};
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="document.title='rp-error'"></script>

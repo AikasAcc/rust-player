@@ -83,6 +83,11 @@ impl Player {
                     update_rect = Some(self.update_button(ui));
                 }
             });
+            #[cfg(windows)]
+            let search_box = search_ui
+                .horizontal_centered(|ui| self.online_box(ui, focus_search))
+                .inner;
+            #[cfg(not(windows))]
             let search_box = search_ui
                 .horizontal_centered(|ui| {
                     egui::Frame::new()
@@ -153,28 +158,32 @@ impl Player {
                     ui.min_rect()
                 })
                 .inner;
-            // Dialogs (artwork, properties, …) drawn over the header last frame.
-            let dialogs: Vec<egui::Rect> = ctx.memory(|memory| {
-                memory
+            if !cfg!(windows) {
+                return;
+            }
+            // Reuse the native exclusion list instead of splitting rectangles every frame.
+            let scale = ctx.pixels_per_point();
+            let fallback = ctx.memory(|memory| {
+                let dialogs = memory
                     .areas()
                     .visible_layer_ids()
                     .into_iter()
                     .filter(|layer| {
                         matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
                     })
-                    .filter_map(|layer| memory.area_rect(layer.id))
-                    .collect()
-            });
-            let zones = window_chrome::drag_zones(
-                header,
-                [search_box, action_box]
+                    .filter_map(|layer| memory.area_rect(layer.id));
+                let controls = [search_box, action_box]
                     .into_iter()
                     .chain(update_rect)
-                    .chain(dialogs),
-            );
-            if let Some(chrome) = &self.window_chrome {
-                chrome.set_captions(zones, ctx.pixels_per_point());
-            } else if cfg!(windows) {
+                    .chain(dialogs);
+                if let Some(chrome) = &self.window_chrome {
+                    chrome.set_caption(header, controls, scale);
+                    None
+                } else {
+                    Some(window_chrome::drag_zones(header, controls))
+                }
+            });
+            if let Some(zones) = fallback {
                 for (i, rect) in zones.into_iter().enumerate() {
                     ui.push_id(i, |ui| window_chrome::title_drag(ui, rect));
                 }
@@ -186,6 +195,9 @@ impl Player {
         let version = self.update_controls.version.as_deref().unwrap_or_default();
         let pending = self.update_controls.restart_requested;
         let hint = match self.updater {
+            _ if crate::paths::appimage().is_some() => {
+                "Open GitHub to download an updated AppImage."
+            }
             State::Downloading(_) if pending => "Verifying the download. Rust Player will restart.",
             State::Downloading(_) => "Downloading in the background. Click to restart when ready.",
             State::Ready(_) => "Install the verified update and restart now.",
@@ -203,7 +215,13 @@ impl Player {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
                 ui.spacing_mut().button_padding = egui::vec2(6., 3.);
-                let label = if pending { "Updating…" } else { "Update" };
+                let label = if crate::paths::appimage().is_some() {
+                    "Releases"
+                } else if pending {
+                    "Updating…"
+                } else {
+                    "Update"
+                };
                 clicked = ui
                     .add_enabled(
                         !pending,
@@ -244,9 +262,63 @@ impl Player {
                 ],
             );
         }
+        #[cfg(windows)]
+        {
+            let current =
+                if self.dialogs.services.embedded.row.is_none() && self.dialogs.services.web_open {
+                    self.dialogs.services.web.track()
+                } else {
+                    None
+                };
+            if let Some((title, artist, playing)) = current {
+                let [mut left, mut center, mut right] = desk_sections(ui, 62., 190.);
+                left.vertical_centered(|ui| {
+                    ui.add_space(8.);
+                    ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(artist).weak()).truncate());
+                });
+                let mut action = None;
+                center.horizontal_centered(|ui| {
+                    ui.add_space(33.);
+                    if icon(ui, Icon::Previous, "Previous in browser", true, false) {
+                        action = Some(-1)
+                    }
+                    if icon(
+                        ui,
+                        if playing { Icon::Pause } else { Icon::Play },
+                        "Play / pause in browser",
+                        true,
+                        false,
+                    ) {
+                        action = Some(0)
+                    }
+                    if icon(ui, Icon::Next, "Next in browser", true, false) {
+                        action = Some(1)
+                    }
+                });
+                right.horizontal_centered(|ui| {
+                    ui.weak("Web Player");
+                });
+                if let Some(a) = action {
+                    self.dialogs.services.web.transport(a);
+                }
+                return;
+            }
+        }
         let mut artist_filter = None;
         let buttons = self.taskbar_buttons();
-        let active = self.playing.is_some();
+        let active = self.transport_id().is_some();
+        let favorite = self.current_is_favorite();
+        #[cfg(windows)]
+        let remote = self
+            .dialogs
+            .services
+            .embedded
+            .row
+            .and_then(|id| self.video_path(id))
+            .and_then(crate::stream::media);
+        #[cfg(not(windows))]
+        let remote: Option<crate::stream::MediaTrack> = None;
         // Reserve room for the speaker, volume rail and both view toggles at minimum width.
         // Preserve the full volume rail and reserve space for the optional
         // analyser before expanding the timeline on medium-sized windows.
@@ -256,11 +328,49 @@ impl Player {
         } else {
             200.
         };
+        let server_track = self
+            .playing
+            .as_ref()
+            .and_then(|p| self.library.track_path(p.id))
+            .is_some_and(|path| crate::stream::is_stream(path) && crate::stream::is_media(path));
+        let side = side + if server_track { 150. } else { 0. };
         let center_width = (ui.available_width() - 2. * side).clamp(245.0, 440.0);
         let [mut track_ui, mut transport_ui, mut volume_ui] = desk_sections(ui, 62.0, center_width);
+        let compact = volume_ui.available_width()
+            < if self.library.dock.is_some() {
+                360.
+            } else {
+                330.
+            };
+        if server_track && !compact {
+            let mut rect = volume_ui.max_rect();
+            rect.min.x += 10.;
+            rect.set_width(120.);
+            let mut sub = volume_ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("quality")
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            self.stream_quality_menu(&mut sub, ctx, false);
+            let mut rest = volume_ui.max_rect();
+            rest.min.x = rect.right() + 3.;
+            volume_ui = volume_ui.new_child(egui::UiBuilder::new().max_rect(rest));
+        }
         let waveform = self.current_waveform(ctx);
         track_ui.horizontal_centered(|ui| {
-            if let Some(cover) = self.playing.as_ref().and_then(Playing::cover) {
+            #[cfg(windows)]
+            let remote_cover = self.video_thumb(ctx);
+            #[cfg(not(windows))]
+            let remote_cover: Option<egui::TextureId> = None;
+            if let Some(tex) = remote_cover {
+                let side = if ui.available_width() > 200. {
+                    46.
+                } else {
+                    34.
+                };
+                ui.add(egui::Image::new((tex, egui::Vec2::splat(side))).corner_radius(6.));
+            } else if let Some(cover) = self.playing.as_ref().and_then(Playing::cover) {
                 let size = cover.texture.size_vec2();
                 let side = if ui.available_width() > 200. {
                     46.
@@ -295,13 +405,15 @@ impl Player {
                 |ui| {
                     ui.set_max_width(label_width);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if let Some(playing) = &self.playing {
-                        ui.add(
-                            egui::Label::new(RichText::new(&playing.media.title).strong())
-                                .truncate(),
-                        )
-                        .on_hover_text(&playing.media.title);
-                        let artist = &playing.media.artist;
+                    if let Some((title, artist)) =
+                        remote.as_ref().map(|m| (&m.title, &m.artist)).or_else(|| {
+                            self.playing
+                                .as_ref()
+                                .map(|p| (&p.media.title, &p.media.artist))
+                        })
+                    {
+                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
+                            .on_hover_text(title);
                         if artist.is_empty() {
                             ui.weak("Unknown artist");
                         } else {
@@ -334,15 +446,7 @@ impl Player {
             );
             if active
                 && ui
-                    .add_enabled(
-                        active,
-                        egui::Button::new(if self.current_is_favorite() {
-                            "♥"
-                        } else {
-                            "♡"
-                        })
-                        .frame(false),
-                    )
+                    .add(crate::playlist_art::favorite_button(favorite, 16.))
                     .on_hover_text("Toggle favorite (F)")
                     .clicked()
             {
@@ -365,7 +469,11 @@ impl Player {
                 // Equal gutters keep the central play/pause control above the timeline.
                 ui.add_space(((ui.available_width() - 156.) * 0.5 - 2.).max(0.));
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if icon(ui, Icon::Stop, "Stop (S)", active, false) {
+                #[cfg(windows)]
+                let can_stop = active || self.video_pending();
+                #[cfg(not(windows))]
+                let can_stop = active;
+                if icon(ui, Icon::Stop, "Stop (S)", can_stop, false) {
                     self.stop();
                 }
                 if icon(
@@ -375,7 +483,7 @@ impl Player {
                     buttons.previous,
                     false,
                 ) {
-                    self.previous(ctx);
+                    self.run_transport_command(crate::taskbar::Command::Previous, ctx);
                 }
                 let show_pause = buttons.playing;
                 let accent = ui.visuals().selection.stroke.color;
@@ -393,17 +501,13 @@ impl Player {
                     buttons.can_play,
                     false,
                 ) {
-                    if show_pause {
-                        self.pause();
-                    } else {
-                        self.resume(ctx);
-                    }
+                    self.run_transport_command(crate::taskbar::Command::PlayPause, ctx);
                 }
                 if xp {
                     ui.visuals_mut().selection.stroke.color = accent;
                 }
                 if icon(ui, Icon::Next, "Next track (N)", buttons.next, false) {
-                    self.step(1, ctx);
+                    self.run_transport_command(crate::taskbar::Command::Next, ctx);
                 }
                 if icon(
                     ui,
@@ -414,7 +518,29 @@ impl Player {
                 ) {
                     self.toggle_shuffle();
                 }
+                if server_track && compact {
+                    self.stream_quality_menu(ui, ctx, true);
+                }
             });
+            #[cfg(windows)]
+            if let host = &self.dialogs.services.embedded
+                && let Some(id) = host.row
+            {
+                if host.duration.is_zero() {
+                    ui.weak(if host.video() {
+                        "YouTube · press Play if needed"
+                    } else {
+                        "Starting SoundCloud…"
+                    });
+                } else if let Some(target) = ui
+                    .push_id(("seek", id), |ui| {
+                        seek_bar(ui, host.elapsed, host.duration, waveform.as_deref())
+                    })
+                    .inner
+                {
+                    host.seek(target);
+                }
+            }
             if let Some(playing) = &self.playing {
                 let elapsed = playing.sink.get_pos();
                 if let Some(duration) = playing.duration.filter(|d| !d.is_zero()) {
@@ -456,10 +582,15 @@ impl Player {
             if icon(ui, Icon::Lyrics, "Show lyrics", true, self.lyrics_expanded) {
                 self.lyrics_expanded = !self.lyrics_expanded;
             }
+            #[cfg(windows)]
+            let sc = self.dialogs.services.embedded.row.is_some();
+            #[cfg(not(windows))]
+            let sc = false;
             let volume = ui
-                .add_enabled_ui(self.software_volume_available(), |ui| {
-                    desk_volume(ui, &mut self.library.volume, self.library.muted)
-                })
+                .add_enabled_ui(
+                    sc || (remote.is_none() && self.software_volume_available()),
+                    |ui| desk_volume(ui, &mut self.library.volume, self.library.muted),
+                )
                 .inner;
             if volume.speaker_clicked {
                 self.toggle_mute();
@@ -484,6 +615,11 @@ impl Player {
         if !self.library.waveform_seekbar {
             self.waveforms.forget();
             return None;
+        }
+        #[cfg(windows)]
+        if self.dialogs.services.embedded.video() {
+            self.waveforms.forget();
+            return self.video_waveform();
         }
         let Some(path) = self
             .playing
@@ -518,7 +654,7 @@ impl Player {
         let slot = rect.width() / visualize::BANDS as f32;
         let painter = ui.painter_at(rect);
         use visualize::Mode;
-        if self.library.spectrum_mode != Mode::Bars {
+        if matches!(self.library.spectrum_mode, Mode::Line | Mode::Oscilloscope) {
             let wave = self.library.spectrum_mode == Mode::Oscilloscope;
             let source: &[f32] = if wave {
                 &self.spectrum.window
@@ -548,7 +684,26 @@ impl Player {
                 egui::pos2(left, rect.bottom() - height),
                 egui::pos2(left + (slot - 1.0).max(1.0), rect.bottom()),
             );
-            painter.rect_filled(bar, 0.0, color.gamma_multiply(0.35 + 0.65 * level));
+            let ink = color.gamma_multiply(0.35 + 0.65 * level);
+            match self.library.spectrum_mode {
+                Mode::Mirror => painter.rect_filled(
+                    egui::Rect::from_center_size(
+                        egui::pos2(bar.center().x, rect.center().y),
+                        bar.size(),
+                    ),
+                    bar.width() * 0.5,
+                    ink,
+                ),
+                Mode::Dots => painter.circle_filled(
+                    egui::pos2(
+                        bar.center().x,
+                        bar.top().clamp(rect.top() + 1., rect.bottom() - 1.),
+                    ),
+                    (slot * 0.34).clamp(0.8, 2.),
+                    ink,
+                ),
+                _ => painter.rect_filled(bar, 0., ink),
+            };
         }
     }
 
@@ -556,7 +711,13 @@ impl Player {
     fn analyse_spectrum(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         let playing = self.playing.as_ref().filter(|p| !p.sink.is_paused());
-        if playing.is_none() && self.spectrum.is_silent() {
+        #[cfg(windows)]
+        let video =
+            self.dialogs.services.embedded.video() && self.dialogs.services.embedded.playing;
+        #[cfg(not(windows))]
+        let video = false;
+        let active = playing.is_some() || video;
+        if !active && self.spectrum.is_silent() {
             if self.spectrum_at.take().is_some() {
                 self.spectrum.clear();
             }
@@ -575,7 +736,10 @@ impl Player {
             .spectrum_at
             .replace(now)
             .map_or(0.0, |at| (now - at).as_secs_f32().min(0.25));
-        match playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window)) {
+        let rate = playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window));
+        #[cfg(windows)]
+        let rate = rate.or_else(|| self.video_samples());
+        match rate {
             Some(_) if self.library.spectrum_mode == visualize::Mode::Oscilloscope => {
                 self.spectrum.levels.fill(0.)
             }
@@ -592,22 +756,28 @@ impl Player {
                 self.spectrum.fall(seconds)
             }
         }
-        if playing.is_some() || !self.spectrum.is_silent() {
+        if active || !self.spectrum.is_silent() {
             ctx.request_repaint_after(interval);
         }
     }
 
     pub(crate) fn current_is_favorite(&mut self) -> bool {
-        let Some(playing) = &self.playing else {
+        let Some(id) = self.transport_id() else {
             return false;
         };
-        if let Some((id, value)) = self.cached_favorite
-            && id == playing.id
+        if let Some((cached, value)) = self.cached_favorite
+            && cached == id
         {
             return value;
         }
-        let favorite = self.library.is_favorite_id(playing.id);
-        self.cached_favorite = Some((playing.id, favorite));
+        let favorite = self.library.is_favorite_id(id);
+        #[cfg(windows)]
+        let favorite = favorite
+            || (self.library.track_path(id).is_none()
+                && self
+                    .video_path(id)
+                    .is_some_and(|p| self.library.is_favorite(p)));
+        self.cached_favorite = Some((id, favorite));
         favorite
     }
 
@@ -617,6 +787,8 @@ impl Player {
             ("Audio files", Files),
             ("Folder", Folder),
             ("Stream or radio address", Stream),
+            ("Media servers…", MediaServers),
+            ("Music services…", MusicServices),
         ];
         const TOOLS: &[(&str, HeaderAction)] = &[
             ("Undo playlist edit", Undo),
@@ -625,7 +797,6 @@ impl Player {
             ("Find duplicates…", Duplicates),
             ("Sleep timer…", Sleep),
             ("Large lyrics view", Lyrics),
-            ("Media servers…", MediaServers),
             ("Rip audio CD…", RipCd),
             ("Theme editor", Theme),
             ("Plugins", Plugins),
@@ -678,6 +849,7 @@ impl Player {
                     self.import(vec![folder], ui.ctx());
                 }
             }
+
             Some(Stream) => {
                 self.dialogs
                     .stream_entry
@@ -696,8 +868,157 @@ impl Player {
             Some(UndoRename) => self.undo_last_rename(ui.ctx()),
             Some(Lyrics) => self.lyrics_expanded = true,
             Some(RipCd) => self.open_rip_dialog(ui.ctx()),
+            Some(MusicServices) => self.dialogs.services.open = true,
             Some(MediaServers) => self.open_media_servers(ui.ctx()),
             None => {}
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Player {
+    pub(crate) fn search_strip(
+        ui: &mut egui::Ui,
+        query: &mut String,
+        online: bool,
+        focus: bool,
+    ) -> (egui::Rect, bool, bool) {
+        let width = ui.available_width().min(if online { 356. } else { 342. });
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, if online { 36. } else { 32. }),
+            egui::Sense::hover(),
+        );
+        let id = ui.make_persistent_id(("music-field", online));
+        let active = focus || ui.memory(|m| m.has_focus(id));
+        let visuals = ui.visuals();
+        let ink = visuals.weak_text_color();
+        let stroke = if active {
+            egui::Stroke::new(1_f32, visuals.selection.stroke.color)
+        } else {
+            visuals.window_stroke
+        };
+        ui.painter().rect(
+            rect.shrink(0.5),
+            9,
+            visuals.window_fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let center = rect.left_center() + egui::vec2(16., -1.);
+        let icon = egui::Stroke::new(1.35_f32, ink);
+        ui.painter().circle_stroke(center, 4.6, icon);
+        ui.painter().line_segment(
+            [center + egui::vec2(3.2, 3.2), center + egui::vec2(6.7, 6.7)],
+            icon,
+        );
+        let action = egui::Rect::from_center_size(
+            rect.right_center() - egui::vec2(16., 0.),
+            egui::vec2(26., 26.),
+        );
+        let mut area = rect.shrink2(egui::vec2(30., 4.));
+        let hint = width > 248. && query.is_empty() && !active;
+        if hint {
+            area.max.x -= 28.;
+        }
+        let field = ui
+            .place(
+                area,
+                egui::TextEdit::singleline(query)
+                    .id(id)
+                    .frame(false)
+                    .vertical_align(egui::Align::Center)
+                    .margin(egui::Margin::ZERO)
+                    .char_limit(if online { 120 } else { usize::MAX })
+                    .desired_width(area.width())
+                    .hint_text(if online {
+                        "Songs or artists"
+                    } else {
+                        "Search this playlist"
+                    }),
+            )
+            .on_hover_text(if online {
+                "Search online · Ctrl+K · Enter to search"
+            } else {
+                "Filter this playlist · Ctrl+F · Try artist:beatles or rating GREATER 3"
+            });
+        if focus {
+            field.request_focus();
+        }
+        let mut changed = field.changed();
+        let mut submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if !query.is_empty() {
+            if ui
+                .place(action, egui::Button::new("×").frame(false))
+                .on_hover_text("Clear search")
+                .clicked()
+            {
+                query.clear();
+                changed = true;
+                field.request_focus();
+            }
+        } else if hint {
+            ui.painter().text(
+                rect.right_center() - egui::vec2(11., 0.),
+                egui::Align2::RIGHT_CENTER,
+                if online { "Ctrl+K" } else { "Ctrl+F" },
+                egui::FontId::proportional(11.),
+                ink,
+            );
+        }
+        let magnifier = ui
+            .interact(
+                egui::Rect::from_center_size(center, egui::vec2(26., 26.)),
+                id.with("submit"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if magnifier.clicked() {
+            if online && !query.trim().is_empty() {
+                submit = true;
+            } else {
+                field.request_focus();
+            }
+        }
+        (rect, changed, submit)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn search_text_and_placeholder_are_vertically_centered() {
+    let ctx = egui::Context::default();
+    for online in [false, true] {
+        for mut query in [String::new(), "Test Suche".into()] {
+            let label = if !query.is_empty() {
+                "Test Suche"
+            } else if online {
+                "Songs or artists"
+            } else {
+                "Search this playlist"
+            };
+            let mut center = 0.;
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    center = Player::search_strip(ui, &mut query, online, false)
+                        .0
+                        .center()
+                        .y;
+                });
+            });
+            let y = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos.y + t.galley.size().y * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("search label");
+            assert!(
+                (y - center).abs() <= 1.,
+                "{label}: text {y}, center {center}"
+            );
         }
     }
 }

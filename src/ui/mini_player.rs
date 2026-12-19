@@ -14,6 +14,15 @@ fn control_panel(art: egui::Rect, seekable: bool) -> egui::Rect {
     )
 }
 
+#[derive(Clone, Copy, Default)]
+struct MiniAction {
+    track: Option<TrackId>,
+    command: Option<taskbar::Command>,
+    seek: Option<Duration>,
+    favorite: bool,
+    close: bool,
+}
+
 impl Player {
     pub(crate) fn mini_player(&mut self, root: &egui::Context) {
         let viewport = egui::ViewportId::from_hash_of("rust-player-mini");
@@ -22,15 +31,75 @@ impl Player {
             .with_inner_size([318.0, 380.0])
             .with_min_inner_size([248.0, 226.0])
             .with_always_on_top();
+        let action_id = egui::Id::new("mini-action");
+        if let Some(action) = root.data_mut(|d| d.remove_temp::<MiniAction>(action_id)) {
+            if action.close {
+                self.mini_player_open = false;
+                return;
+            }
+            if action.track == self.transport_id() {
+                if let Some(command) = action.command {
+                    self.run_transport_command(command, root);
+                }
+                if let Some(position) = action.seek {
+                    #[cfg(windows)]
+                    if self.dialogs.services.embedded.row.is_some() {
+                        self.dialogs.services.embedded.seek(position);
+                    } else {
+                        self.seek(position, root);
+                    }
+                    #[cfg(not(windows))]
+                    self.seek(position, root);
+                }
+                if action.favorite {
+                    self.toggle_favorite();
+                }
+            }
+        }
+        let track = self.transport_id();
         let buttons = self.taskbar_buttons();
         let favorite = self.current_is_favorite();
-        let mut command = None;
-        let mut seek = None;
-        let mut toggle_favorite = false;
-        let mut open = true;
-        root.show_viewport_immediate(viewport, builder, |ctx, class| {
+        let media = self.playing.as_ref().map(|p| {
+            let art = p.cover().map(|a| (a.texture.id(), a.texture.size_vec2()));
+            (
+                p.media.title.clone(),
+                p.media.artist.clone(),
+                art,
+                p.sink.get_pos(),
+                p.duration,
+            )
+        });
+        #[cfg(windows)]
+        let media = media.or_else(|| {
+            let host = &self.dialogs.services.embedded;
+            let song = crate::stream::media(self.video_path(host.row?)?)?;
+            let elapsed = host.elapsed;
+            let duration = host.duration;
+            let art = self
+                .video_thumb(root)
+                .map(|tex| (tex, egui::Vec2::splat(224.)));
+            Some((song.title, song.artist, art, elapsed, Some(duration)))
+        });
+        let (title, artist, art, position, duration) = media.unwrap_or_else(|| {
+            (
+                "Nothing playing".into(),
+                String::new(),
+                None,
+                Duration::ZERO,
+                None,
+            )
+        });
+        let duration = duration.filter(|d| !d.is_zero());
+        // Draw after the parent has submitted its texture updates. Only immutable
+        // display data crosses viewports. Apply commands on the main UI thread.
+        let always_show = self.library.mini_always_show;
+        let reduce_motion = self.library.reduce_motion;
+        root.show_viewport_deferred(viewport, builder, move |ctx, class| {
+            let mut command = None;
+            let mut seek = None;
+            let mut toggle_favorite = false;
+            let mut open = true;
             let mut content = |ui: &mut egui::Ui| {
-                let playing = self.playing.as_ref();
                 let footer = 24.
                     + ui.text_style_height(&egui::TextStyle::Body)
                     + 3. * ui.spacing().item_spacing.y;
@@ -43,11 +112,10 @@ impl Player {
                 let accent = v.selection.stroke.color;
                 ui.painter()
                     .rect_filled(rect, 12., v.window_fill.lerp_to_gamma(accent, 0.12));
-                if let Some(art) = playing.and_then(Playing::cover) {
-                    let size = art.texture.size_vec2();
+                if let Some((tex, size)) = art {
                     let factor = ((rect.width() - 12.).max(1.) / size.x)
                         .min((rect.height() - 12.).max(1.) / size.y);
-                    egui::Image::new(&art.texture).corner_radius(9.).paint_at(
+                    egui::Image::new((tex, size)).corner_radius(9.).paint_at(
                         ui,
                         egui::Rect::from_center_size(rect.center(), size * factor),
                     );
@@ -69,36 +137,24 @@ impl Player {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 42.0).max(1.0));
-                        let title = playing.map_or("Nothing playing", |p| p.media.title.as_str());
+                        let title = title.as_str();
                         ui.add(
                             egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
                         )
                         .on_hover_text(title);
-                        if let Some(p) = playing {
-                            ui.add(
-                                egui::Label::new(RichText::new(&p.media.artist).weak()).truncate(),
-                            )
-                            .on_hover_text(&p.media.artist);
+                        if !artist.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(&artist).weak()).truncate())
+                                .on_hover_text(&artist);
                         }
                     });
                     toggle_favorite = ui
                         .add_enabled(
-                            playing.is_some(),
-                            egui::Button::new(
-                                RichText::new(if favorite { "♥" } else { "♡" })
-                                    .size(19.)
-                                    .color(if favorite {
-                                        ui.visuals().selection.stroke.color
-                                    } else {
-                                        ui.visuals().text_color()
-                                    }),
-                            )
-                            .frame(false),
+                            track.is_some(),
+                            crate::playlist_art::favorite_button(favorite, 19.),
                         )
                         .on_hover_text("Toggle favorite")
                         .clicked();
                 });
-                let duration = playing.and_then(|p| p.duration).filter(|d| !d.is_zero());
                 let panel = control_panel(rect, duration.is_some());
                 let now = ui.input(|i| i.time);
                 let key = ui.id().with("last mini interaction");
@@ -118,13 +174,13 @@ impl Player {
                     }
                     now - *last
                 });
-                let show = self.library.mini_always_show || elapsed < HIDE_AFTER;
+                let show = always_show || elapsed < HIDE_AFTER;
                 // Even a paused viewport needs a wake-up after its last input.
-                if show && !self.library.mini_always_show && !over_controls {
+                if show && !always_show && !over_controls {
                     ui.ctx()
                         .request_repaint_after(Duration::from_secs_f64(HIDE_AFTER - elapsed));
                 }
-                let alpha = if self.library.reduce_motion {
+                let alpha = if reduce_motion {
                     if show { 1. } else { 0. }
                 } else {
                     ui.ctx()
@@ -180,11 +236,9 @@ impl Player {
                             command = Some(Command::Shuffle);
                         }
                     });
-                    if let Some(p) = playing
-                        && let Some(duration) = duration
-                    {
+                    if let Some(duration) = duration {
                         seek = ui
-                            .push_id(p.id, |ui| seek_bar(ui, p.sink.get_pos(), duration, None))
+                            .push_id(track, |ui| seek_bar(ui, position, duration, None))
                             .inner;
                     }
                 }
@@ -201,17 +255,23 @@ impl Player {
             } else {
                 egui::CentralPanel::default().show(ctx, &mut content);
             }
+            if !open || command.is_some() || seek.is_some() || toggle_favorite {
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        action_id,
+                        MiniAction {
+                            track,
+                            command,
+                            seek,
+                            favorite: toggle_favorite,
+                            close: !open,
+                        },
+                    )
+                });
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
         });
-        self.mini_player_open = open;
-        if let Some(command) = command {
-            self.run_transport_command(command, root);
-        }
-        if let Some(position) = seek {
-            self.seek(position, root);
-        }
-        if toggle_favorite {
-            self.toggle_favorite();
-        }
+        root.request_repaint_of(viewport);
     }
 }
 

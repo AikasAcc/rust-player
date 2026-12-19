@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod placement;
 use eframe::egui::{
     self, Color32, Context, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
     pos2, vec2,
@@ -10,7 +12,13 @@ use std::cell::{Cell, RefCell};
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::{
+        Dwm::{
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+            DwmSetWindowAttribute,
+        },
+        Gdi::ScreenToClient,
+    },
     UI::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -21,12 +29,33 @@ use windows::Win32::{
     },
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Corners {
+    Square,
+    Small,
+    #[default]
+    Round,
+}
+
+#[cfg(any(windows, test))]
+struct Caption {
+    header: Rect,
+    points_per_pixel: f32,
+    excluded: Vec<Rect>,
+}
+#[cfg(any(windows, test))]
+impl Caption {
+    fn contains(&self, point: egui::Pos2) -> bool {
+        let point = (point.to_vec2() * self.points_per_pixel).to_pos2();
+        self.header.contains(point) && !self.excluded.iter().any(|r| r.contains(point))
+    }
+}
 #[cfg(windows)]
 const SUBCLASS: usize = 2;
 
 #[cfg(windows)]
 struct HitRegions {
-    captions: RefCell<Vec<Rect>>,
+    caption: RefCell<Caption>,
     alive: Cell<bool>,
 }
 
@@ -34,6 +63,8 @@ struct HitRegions {
 pub(super) struct NativeChrome {
     hwnd: HWND,
     regions: Box<HitRegions>,
+    corners: Option<Corners>,
+    pub corners_unavailable: bool,
 }
 
 #[cfg(windows)]
@@ -44,7 +75,11 @@ impl NativeChrome {
         };
         let hwnd = HWND(handle.hwnd.get());
         let regions = Box::new(HitRegions {
-            captions: RefCell::new(Vec::new()),
+            caption: RefCell::new(Caption {
+                header: Rect::NOTHING,
+                points_per_pixel: 1.,
+                excluded: Vec::with_capacity(6),
+            }),
             alive: Cell::new(true),
         });
         // Windows invokes the subclass on the UI thread. Its data stays boxed until removal.
@@ -60,19 +95,45 @@ impl NativeChrome {
         {
             return None;
         }
-        Some(Self { hwnd, regions })
+        Some(Self {
+            hwnd,
+            regions,
+            corners: None,
+            corners_unavailable: false,
+        })
     }
 
-    pub fn set_captions(&self, rects: impl IntoIterator<Item = Rect>, pixels_per_point: f32) {
-        let mut captions = self.regions.captions.borrow_mut();
-        captions.clear();
-        captions.extend(rects.into_iter().filter_map(|rect| {
-            let scaled = Rect::from_min_max(
-                (rect.min.to_vec2() * pixels_per_point).to_pos2(),
-                (rect.max.to_vec2() * pixels_per_point).to_pos2(),
-            );
-            (scaled.width() > 0.0 && scaled.height() > 0.0).then_some(scaled)
-        }));
+    pub fn apply_corners(&mut self, corners: Corners) {
+        if self.corners == Some(corners) || !self.regions.alive.get() {
+            return;
+        }
+        self.corners = Some(corners);
+        let preference = match corners {
+            Corners::Square => DWMWCP_DONOTROUND,
+            Corners::Small => DWMWCP_ROUNDSMALL,
+            Corners::Round => DWMWCP_ROUND,
+        };
+        // DWM handles DPI, maximization and snapping. No per-frame region or
+        // transparency changes, which would disable native corner smoothing.
+        self.corners_unavailable = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                std::ptr::from_ref(&preference).cast(),
+                std::mem::size_of_val(&preference) as u32,
+            )
+        }
+        .is_err();
+    }
+
+    pub fn set_caption(&self, header: Rect, controls: impl IntoIterator<Item = Rect>, scale: f32) {
+        let mut caption = self.regions.caption.borrow_mut();
+        caption.header = header;
+        caption.points_per_pixel = scale.recip();
+        caption.excluded.clear();
+        caption
+            .excluded
+            .extend(controls.into_iter().filter(|r| r.intersects(header)));
     }
 }
 
@@ -149,10 +210,9 @@ unsafe extern "system" fn hit_test(
     }
     let regions = unsafe { &*(data as *const HitRegions) };
     if regions
-        .captions
+        .caption
         .borrow()
-        .iter()
-        .any(|rect| rect.contains(pos2(point.x as f32, point.y as f32)))
+        .contains(pos2(point.x as f32, point.y as f32))
     {
         LRESULT(HTCAPTION as isize)
     } else {
@@ -173,7 +233,12 @@ impl NativeChrome {
         None
     }
 
-    pub fn set_captions(&self, _rects: impl IntoIterator<Item = Rect>, _pixels_per_point: f32) {
+    pub fn set_caption(
+        &self,
+        _header: Rect,
+        _rects: impl IntoIterator<Item = Rect>,
+        _pixels_per_point: f32,
+    ) {
         match self.never {}
     }
 }
@@ -289,7 +354,7 @@ pub(super) fn buttons(ui: &mut Ui, xp: bool) {
         }
     });
 }
-/// Parts of the header that drag the window. `controls` are cut out: header
+/// Fallback for windows where native subclassing failed. `controls` are cut out: header
 /// widgets, and floating dialogs that overlap the header. Windows treats the
 /// zones as its own title bar and takes every click there before egui sees
 /// it, so a dialog's close button inside a zone could never be clicked.
@@ -321,6 +386,50 @@ pub fn drag_zones(header: Rect, controls: impl IntoIterator<Item = Rect>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_caption_matches_fallback_around_overlapping_controls() {
+        let header = Rect::from_min_max(pos2(0., 0.), pos2(800., 48.));
+        let controls = [
+            Rect::from_min_max(pos2(200., 6.), pos2(400., 40.)),
+            Rect::from_min_max(pos2(310., 21.), pos2(700., 120.)),
+        ];
+        let caption = Caption {
+            header,
+            points_per_pixel: 1.,
+            excluded: controls.to_vec(),
+        };
+        let zones = drag_zones(header, controls);
+        let hidpi = Caption {
+            header,
+            points_per_pixel: 0.5,
+            excluded: controls.to_vec(),
+        };
+        assert!(hidpi.contains(pos2(300., 40.)));
+        assert!(!hidpi.contains(pos2(500., 40.)));
+        for x in 0..800 {
+            for y in 0..50 {
+                let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(caption.contains(p), zones.iter().any(|r| r.contains(p)));
+            }
+        }
+    }
+
+    #[test]
+    fn window_corners_preserve_old_profiles_and_round_trip() {
+        let mut library: crate::Library = serde_json::from_str("{}").unwrap();
+        assert_eq!(library.window_corners, Corners::Round);
+        for choice in [Corners::Small, Corners::Square, Corners::Round] {
+            library.window_corners = choice;
+            let json = serde_json::to_string(&library).unwrap();
+            assert_eq!(
+                serde_json::from_str::<crate::Library>(&json)
+                    .unwrap()
+                    .window_corners,
+                choice
+            );
+        }
+    }
+
     #[test]
     fn drag_includes_gap_and_excludes_controls() {
         let rect = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));

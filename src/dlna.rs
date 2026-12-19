@@ -2045,6 +2045,7 @@ impl crate::Player {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         });
         self.library.rebuild_locations();
@@ -2555,7 +2556,7 @@ pub(crate) mod tests {
             );
             let tracks = crate::upnp::browse(&found[0], "pl-0").unwrap();
             assert_eq!(tracks.len(), 3);
-            let crate::upnp::Entry::Track { url, track } = &tracks[1] else {
+            let crate::upnp::Entry::Track { url, track, .. } = &tracks[1] else {
                 panic!("{tracks:?}");
             };
             assert_eq!(track.title, "Song 1");

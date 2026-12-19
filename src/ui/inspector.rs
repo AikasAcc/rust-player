@@ -22,20 +22,42 @@ impl Player {
                         } else {
                             label.to_owned()
                         };
-                        if ui
+                        let selected = self.inspector_tab == tab;
+                        let ink = if selected {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let height = ui
+                            .spacing()
+                            .interact_size
+                            .y
+                            .max(ui.text_style_height(&egui::TextStyle::Button) + 10.);
+                        let response = ui
                             .add_sized(
-                                [width, ui.spacing().interact_size.y],
-                                egui::Button::selectable(self.inspector_tab == tab, &caption)
-                                    .truncate(),
+                                [width, height],
+                                egui::Button::selectable(
+                                    selected,
+                                    RichText::new(&caption).color(ink),
+                                )
+                                .frame(false)
+                                .truncate(),
                             )
-                            .on_hover_text(&caption)
-                            .clicked()
-                        {
+                            .on_hover_text(&caption);
+                        if selected || response.hovered() {
+                            let rect = response.rect;
+                            ui.painter().hline(
+                                rect.left() + 4.0..=rect.right() - 4.0,
+                                rect.bottom() - 1.,
+                                egui::Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, ink),
+                            );
+                        }
+                        if response.clicked() {
                             self.inspector_tab = tab;
                         }
                     }
                 });
-                ui.separator();
+                ui.add_space(5.);
                 if self.inspector_tab == InspectorTab::Queue {
                     self.queue_panel(ui);
                     return;

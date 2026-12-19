@@ -164,24 +164,34 @@ impl Settings {
                         ui.selectable_value(&mut self.fit, fit, fit.label());
                     }
                 });
-            ui.add(egui::Slider::new(&mut self.dim, 0.0..=1.0).text("Darken"));
-            ui.add(egui::Slider::new(&mut self.opacity, 0.0..=1.0).text("Opacity"));
-            ui.add(
-                egui::Slider::new(&mut self.blur, 0..=MAX_BLUR)
-                    .text("Blur")
-                    .suffix(" px"),
+            crate::settings::adjustment(
+                ui,
+                "Darken",
+                egui::Slider::new(&mut self.dim, 0.0..=1.0).fixed_decimals(2),
+            );
+            crate::settings::adjustment(
+                ui,
+                "Opacity",
+                egui::Slider::new(&mut self.opacity, 0.0..=1.0).fixed_decimals(2),
+            );
+            crate::settings::adjustment(
+                ui,
+                "Blur",
+                egui::Slider::new(&mut self.blur, 0..=MAX_BLUR).suffix(" px"),
             );
             ui.checkbox(&mut self.animate_blur, "Animate blur");
             ui.checkbox(&mut self.liquid, "Liquid glass")
                 .on_hover_text("Adds a slow refractive sheen, like light moving over glass.");
             if self.liquid {
-                ui.add(
-                    egui::Slider::new(&mut self.liquid_strength, 0.0..=1.0).text("Glass strength"),
+                crate::settings::adjustment(
+                    ui,
+                    "Glass strength",
+                    egui::Slider::new(&mut self.liquid_strength, 0.0..=1.0).fixed_decimals(2),
                 );
-                ui.add(
-                    egui::Slider::new(&mut self.liquid_speed, 0.1..=3.0)
-                        .text("Flow speed")
-                        .suffix("×"),
+                crate::settings::adjustment(
+                    ui,
+                    "Flow speed",
+                    egui::Slider::new(&mut self.liquid_speed, 0.1..=3.0).suffix("×"),
                 );
             }
             ui.checkbox(

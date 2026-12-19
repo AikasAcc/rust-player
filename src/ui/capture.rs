@@ -19,7 +19,7 @@ pub(crate) fn record(ctx: &egui::Context, player: &mut crate::Player) {
     let presets = crate::theme::Theme::PRESETS;
     let docs = std::env::var_os("RUST_PLAYER_CAPTURE_DOCS").is_some();
     let total = if docs {
-        3
+        7
     } else if compare {
         presets.len() + 2
     } else {
@@ -31,7 +31,16 @@ pub(crate) fn record(ctx: &egui::Context, player: &mut crate::Player) {
     if count == 0 {
         let size = if docs {
             player.album_grid.enabled = step == 1;
-            player.dialogs.settings_page = (step == 2).then_some(crate::settings::Page::Appearance);
+            player.facets_expanded = step == 5;
+            player.album_list.open = step == 6;
+            player.dialogs.appearance_tab = match step {
+                3 => crate::settings::AppearanceTab::Style,
+                4 => crate::settings::AppearanceTab::Wallpaper,
+                _ => crate::settings::AppearanceTab::Themes,
+            };
+            player.dialogs.settings_page = (2..=4)
+                .contains(&step)
+                .then_some(crate::settings::Page::Appearance);
             sizes[1]
         } else if compare {
             if let Some((_, theme)) = presets.get(step) {
@@ -67,7 +76,18 @@ pub(crate) fn record(ctx: &egui::Context, player: &mut crate::Player) {
     });
     if let Some(img) = img {
         let path = crate::paths::data_dir().folder.join(if docs {
-            format!("{}.png", ["library", "albums", "appearance"][step])
+            format!(
+                "{}.png",
+                [
+                    "library",
+                    "albums",
+                    "appearance",
+                    "style",
+                    "wallpaper",
+                    "filters",
+                    "album-list"
+                ][step]
+            )
         } else if compare {
             format!("view-{step}.png")
         } else {

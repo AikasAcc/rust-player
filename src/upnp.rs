@@ -33,6 +33,7 @@ pub enum Entry {
     Track {
         url: String,
         track: MediaTrack,
+        variants: Vec<(String, String)>,
     },
 }
 
@@ -274,6 +275,38 @@ fn read_browse(answer: &str) -> Result<(Vec<Entry>, usize), String> {
                     .map(|artist| artist.text().trim().to_owned())
                     .unwrap_or_default();
                 entries.push(Entry::Track {
+                    variants: resources
+                        .iter()
+                        .filter_map(|r| {
+                            let alt = r.text().trim().to_owned();
+                            if alt == url
+                                || !(alt.starts_with("https://") || alt.starts_with("http://"))
+                                || alt.contains('#')
+                            {
+                                return None;
+                            }
+                            let mime = r
+                                .attr("protocolInfo")?
+                                .split("audio/")
+                                .nth(1)?
+                                .split(':')
+                                .next()?;
+                            let format = if mime == "mpeg" {
+                                "MP3".into()
+                            } else {
+                                mime.to_ascii_uppercase()
+                            };
+                            let label = r
+                                .attr("bitrate")
+                                .and_then(|n| n.parse::<u64>().ok())
+                                .map_or_else(
+                                    || format.clone(),
+                                    |bytes| format!("{format} {} kbps", bytes / 125),
+                                );
+                            Some((label, alt))
+                        })
+                        .take(12)
+                        .collect(),
                     url,
                     track: MediaTrack {
                         title,
@@ -605,7 +638,7 @@ mod tests {
             <item id="64$1$0" parentID="64$1"><dc:title>Song &lt;1&gt;</dc:title><upnp:artist>Band</upnp:artist>
               <upnp:album>Album</upnp:album><upnp:originalTrackNumber>4</upnp:originalTrackNumber>
               <upnp:class>object.item.audioItem.musicTrack</upnp:class>
-              <res protocolInfo="http-get:*:audio/x-flac:*" duration="0:03:25.500">http://192.168.1.5:8200/MediaItems/22.flac</res></item>
+              <res protocolInfo="http-get:*:audio/x-flac:*" duration="0:03:25.500">http://192.168.1.5:8200/MediaItems/22.flac</res><res protocolInfo="http-get:*:audio/mpeg:*" bitrate="16000">http://192.168.1.5:8200/22.mp3?rate=128&amp;x=y</res></item>
             <item id="v"><dc:title>Clip</dc:title><upnp:class>object.item.videoItem</upnp:class>
               <res protocolInfo="http-get:*:video/mp4:*">http://192.168.1.5:8200/MediaItems/9.mp4</res></item>
             </DIDL-Lite>"#;
@@ -620,6 +653,25 @@ mod tests {
              </u:BrowseResponse></s:Body></s:Envelope>"
         );
         let (entries, total) = read_browse(&answer).unwrap();
+        let Entry::Track {
+            url,
+            track,
+            variants,
+        } = &entries[1]
+        else {
+            panic!()
+        };
+        assert_eq!(variants[0].0, "MP3 128 kbps");
+        let saved = crate::quality::entry(url, track, variants);
+        let alternate = crate::quality::alternate(&saved, 0).unwrap();
+        assert_eq!(
+            crate::stream::url(&alternate),
+            "http://192.168.1.5:8200/22.mp3?rate=128&x=y"
+        );
+        assert_eq!(
+            crate::stream::media(&saved),
+            crate::stream::media(&alternate)
+        );
         assert_eq!(total, 3);
         assert_eq!(entries.len(), 2);
         assert_eq!(
@@ -630,7 +682,7 @@ mod tests {
                 children: Some(12)
             }
         );
-        let Entry::Track { url, track } = &entries[1] else {
+        let Entry::Track { url, track, .. } = &entries[1] else {
             panic!("a track")
         };
         assert_eq!(url, "http://192.168.1.5:8200/MediaItems/22.flac");
@@ -733,7 +785,7 @@ mod tests {
         let mut server = describe(&text, &format!("{base}/desc.xml")).unwrap();
         server.control = format!("{base}/ctl/ContentDir");
         let entries = browse(&server, "0").unwrap();
-        let Some(Entry::Track { url, track }) = entries.first() else {
+        let Some(Entry::Track { url, track, .. }) = entries.first() else {
             panic!("one track")
         };
         let entry = crate::stream::media_entry(url, track);

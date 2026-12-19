@@ -57,6 +57,12 @@ impl Controls {
 
 impl crate::Player {
     pub(crate) fn update_now(&mut self, ctx: &egui::Context) {
+        if crate::paths::appimage().is_some() {
+            ctx.open_url(egui::OpenUrl::new_tab(
+                "https://github.com/AikasAcc/rust-player/releases/latest",
+            ));
+            return;
+        }
         match self.updater {
             State::Available(_) | State::Downloading(_) => {
                 self.update_controls.restart_requested = true;
@@ -99,7 +105,7 @@ impl crate::Player {
 
 impl crate::Library {
     pub fn auto_install_enabled(&self) -> bool {
-        self.check_for_updates && self.automatic_updates
+        self.check_for_updates && self.automatic_updates && crate::paths::appimage().is_none()
     }
 }
 

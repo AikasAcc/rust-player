@@ -1,11 +1,22 @@
 use crate::*;
 
-fn editor_actions(ui: &mut egui::Ui) -> (bool, bool) {
-    ui.horizontal(|ui| {
-        ui.strong("Theme editor");
-        (ui.button("Apply").clicked(), ui.button("Cancel").clicked())
-    })
-    .inner
+use crate::settings::AppearanceTab;
+
+fn section(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let fill = ui
+        .visuals()
+        .window_fill
+        .lerp_to_gamma(ui.visuals().text_color(), 0.045);
+    egui::Frame::new()
+        .inner_margin(14)
+        .corner_radius(10)
+        .fill(fill)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(title).size(15.).strong());
+            ui.add_space(2.);
+            content(ui);
+        });
 }
 
 fn presets(ui: &mut egui::Ui, theme: &mut theme::Theme) {
@@ -70,117 +81,134 @@ fn presets(ui: &mut egui::Ui, theme: &mut theme::Theme) {
 }
 
 impl Player {
-    pub(crate) fn theme_editor(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn theme_editor(&mut self, ui: &mut egui::Ui, tab: AppearanceTab) {
         let ctx = ui.ctx().clone();
         let Some(mut draft) = self.theme_draft.take() else {
             return;
         };
         let previous = draft.theme;
-        let (apply, cancel) = editor_actions(ui);
-        ui.separator();
-        presets(ui, &mut draft.theme);
-        ui.separator();
-        draft.saved_theme_settings(ui);
+        let (apply, cancel) = ui
+            .horizontal_wrapped(|ui| {
+                let accent = ui.visuals().selection.stroke.color;
+                let apply = ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Apply").color(
+                            if accent.intensity() > 0.55 {
+                                egui::Color32::BLACK
+                            } else {
+                                egui::Color32::WHITE
+                            },
+                        ))
+                        .fill(accent)
+                        .stroke(egui::Stroke::NONE),
+                    )
+                    .clicked();
+                let cancel = ui.button("Cancel").clicked();
+
+                (apply, cancel)
+            })
+            .inner;
+        if tab == AppearanceTab::Themes {
+            section(ui, "Theme presets", |ui| presets(ui, &mut draft.theme));
+            section(ui, "Your themes", |ui| draft.saved_theme_settings(ui));
+        }
         if let Some((themes, selected)) = draft.take_saved_theme_changes() {
             self.library.named_themes = themes;
             self.library.selected_theme = selected;
             self.save();
         }
-        ui.separator();
-        ui.group(|ui| {
-            ui.strong("Colors");
-            ui.weak("Tune the overall palette. Changes preview immediately.");
-            egui::Grid::new("theme colors")
-                .spacing([20.0, 8.0])
-                .show(ui, |ui| {
-                    for (label, color) in [
-                        ("Background", &mut draft.theme.background),
-                        ("Panels and buttons", &mut draft.theme.surface),
-                        ("Text", &mut draft.theme.text),
-                        ("Accent", &mut draft.theme.accent),
-                    ] {
-                        ui.label(label);
-                        ui.color_edit_button_srgb(color);
-                        ui.end_row();
+        if tab == AppearanceTab::Style {
+            section(ui, "Palette", |ui| {
+                egui::Grid::new("theme colors")
+                    .spacing([20.0, 8.0])
+                    .show(ui, |ui| {
+                        for (label, color) in [
+                            ("Background", &mut draft.theme.background),
+                            ("Panels and buttons", &mut draft.theme.surface),
+                            ("Text", &mut draft.theme.text),
+                            ("Accent", &mut draft.theme.accent),
+                        ] {
+                            ui.label(label);
+                            ui.color_edit_button_srgb(color);
+                            ui.end_row();
+                        }
+                    });
+            });
+            section(ui, "Spacing & contrast", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Density");
+                    for density in theme::Density::ALL {
+                        ui.selectable_value(&mut draft.theme.density, density, density.label());
                     }
                 });
-        });
-        ui.separator();
-        ui.group(|ui| {
-            ui.strong("Layout");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Density");
-                for density in theme::Density::ALL {
-                    ui.selectable_value(&mut draft.theme.density, density, density.label());
-                }
+                crate::settings::adjustment(
+                    ui,
+                    "Control corners",
+                    egui::Slider::new(&mut draft.theme.corner_radius, 0..=20),
+                );
+                crate::settings::adjustment(
+                    ui,
+                    "Panel contrast",
+                    egui::Slider::new(&mut draft.theme.surface_strength_percent, 45..=90)
+                        .suffix("%"),
+                );
+                crate::settings::adjustment(
+                    ui,
+                    "Highlight strength",
+                    egui::Slider::new(&mut draft.theme.accent_strength_percent, 15..=75)
+                        .suffix("%"),
+                );
+                ui.checkbox(&mut draft.theme.high_contrast, "Increase border contrast")
+                    .on_hover_text("Makes panel and button boundaries more visible.");
             });
-            ui.add(
-                egui::Slider::new(&mut draft.theme.corner_radius, 0..=20).text("Corner roundness"),
-            );
-            ui.add(
-                egui::Slider::new(&mut draft.theme.surface_strength_percent, 45..=90)
-                    .text("Panel contrast")
-                    .suffix("%"),
-            );
-            ui.add(
-                egui::Slider::new(&mut draft.theme.accent_strength_percent, 15..=75)
-                    .text("Highlight strength")
-                    .suffix("%"),
-            );
-            ui.checkbox(&mut draft.theme.high_contrast, "Increase border contrast")
-                .on_hover_text("Makes panel and button boundaries more visible.");
-        });
-        ui.separator();
-        ui.group(|ui| {
-            ui.strong("Typography");
-            ui.add(
-                egui::Slider::new(&mut draft.theme.font_scale_percent, 85..=135)
-                    .text("Text size")
-                    .suffix("%"),
-            );
-            let font = draft
-                .font
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_else(|| "Default font".into());
-            ui.label(format!("Font: {font}"));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose font…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Fonts", &["ttf", "otf"])
-                        .pick_file()
-                {
-                    match fonts::load(Some(&path)) {
-                        Ok(fonts) => {
-                            ctx.set_fonts(fonts);
-                            draft.font = Some(path);
-                            draft.font_error.clear();
+            section(ui, "Typography", |ui| {
+                crate::settings::adjustment(
+                    ui,
+                    "Text size",
+                    egui::Slider::new(&mut draft.theme.font_scale_percent, 85..=135).suffix("%"),
+                );
+                let font = draft
+                    .font
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_else(|| "Default font".into());
+                ui.label(format!("Font: {font}"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Choose font…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Fonts", &["ttf", "otf"])
+                            .pick_file()
+                    {
+                        match fonts::load(Some(&path)) {
+                            Ok(fonts) => {
+                                ctx.set_fonts(fonts);
+                                draft.font = Some(path);
+                                draft.font_error.clear();
+                            }
+                            Err(error) => {
+                                draft.font_error = format!("Could not load font: {error}")
+                            }
                         }
-                        Err(error) => draft.font_error = format!("Could not load font: {error}"),
                     }
-                }
-                if ui.button("Use default font").clicked() {
-                    ctx.set_fonts(fonts::defaults());
-                    draft.font = None;
-                    draft.font_error.clear();
+                    if ui.button("Use default font").clicked() {
+                        ctx.set_fonts(fonts::defaults());
+                        draft.font = None;
+                        draft.font_error.clear();
+                    }
+                });
+                if !draft.font_error.is_empty() {
+                    ui.label(&draft.font_error);
                 }
             });
-            if !draft.font_error.is_empty() {
-                ui.label(&draft.font_error);
-            }
-        });
-        ui.separator();
-        ui.group(|ui| {
-            ui.strong("Background");
-            ui.weak("Use a wallpaper or let the current album artwork set the mood.");
-            draft
-                .background
-                .settings(ui, &mut draft.copy_background, self.background.status());
-        });
-        let (apply_bottom, cancel_bottom) = ui.push_id("footer", editor_actions).inner;
-        let apply = apply || apply_bottom;
-        let cancel = cancel || cancel_bottom;
+        } else if tab == AppearanceTab::Wallpaper {
+            section(ui, "Playlist background", |ui| {
+                ui.weak("Use a wallpaper or let the current album artwork set the mood.");
+                draft
+                    .background
+                    .settings(ui, &mut draft.copy_background, self.background.status());
+            });
+        }
         if apply {
             if draft.copy_background
                 && draft.background.uses_file()

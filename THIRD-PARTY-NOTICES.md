@@ -40,3 +40,7 @@ they exist, and lists the declared license plus the crates.io URL where a crate
 does not ship a license file in its package source. No license text is invented
 here. The complete upstream terms, including current versions, remain available
 from the crate source or its crates.io record.
+
+## Jellyfin integration icon
+
+[Original transparent icon](https://github.com/jellyfin/jellyfin-ux/blob/master/branding/web/icon-transparent.png) by the Jellyfin project, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The original PNG is bundled unchanged and scaled for display. It identifies the Jellyfin service only. Rust Player is an independent client.

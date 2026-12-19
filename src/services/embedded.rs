@@ -1,0 +1,453 @@
+//! The native transport controls provider widgets via their public APIs.
+use eframe::egui;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use wry::{
+    WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    dpi::{PhysicalPosition, PhysicalSize},
+};
+const SHELL: &str = "https://rust-player.localhost/";
+
+fn soundcloud(key: &str) -> bool {
+    key.strip_prefix("sc").is_some_and(|s| {
+        s.len() <= 20
+            && s.bytes().all(|c| c.is_ascii_digit())
+            && s.parse::<u64>().is_ok_and(|n| n > 0)
+    })
+}
+fn cursor_in_video(frame: &eframe::Frame, [x, y, w, h]: [i32; 4]) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return false;
+    };
+    let mut point = POINT::default();
+    // SAFETY: The frame owns the live HWND and point is writable for both calls.
+    unsafe {
+        if GetCursorPos(&mut point).is_err()
+            || !ScreenToClient(HWND(win.hwnd.get()), &mut point).as_bool()
+        {
+            return false;
+        }
+    }
+    (x..x + w).contains(&point.x) && (y..y + h).contains(&point.y)
+}
+
+#[derive(Default)]
+pub(crate) struct Embedded {
+    view: Option<WebView>,
+    pub(crate) video_rect: Option<egui::Rect>,
+    pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
+    bounds: Option<[i32; 4]>,
+    video_hovered: bool,
+    target: String,
+    event: Rc<RefCell<String>>,
+
+    volume: u8,
+    check: Option<Instant>,
+    pub(crate) ended: bool,
+    pending: bool,
+    pub(crate) row: Option<crate::TrackId>,
+    pub(crate) detached_path: Option<std::path::PathBuf>,
+    pub(crate) playing: bool,
+    pub(crate) elapsed: Duration,
+    pub(crate) duration: Duration,
+    deadline: Option<Instant>,
+}
+impl Embedded {
+    pub(crate) fn close(&mut self) {
+        *self = Self::default();
+    }
+    pub(crate) fn play(&mut self, id: String, row: crate::TrackId) {
+        if !soundcloud(&id) && !super::youtube::video(&id) {
+            return;
+        }
+        if self.video() != super::youtube::video(&id) {
+            self.view = None;
+            self.bounds = None;
+            self.video_hovered = false;
+            self.video_rect = None;
+            self.fullscreen = Default::default();
+        }
+        self.target = format!("{SHELL}{id}");
+        self.ended = false;
+        self.check = None;
+        self.detached_path = None;
+        self.row = Some(row);
+        self.event.borrow_mut().clear();
+        self.pending = true;
+        self.playing = false;
+        self.duration = Duration::ZERO;
+        self.elapsed = Duration::ZERO;
+        self.deadline = Some(Instant::now() + Duration::from_secs(10));
+    }
+    pub(crate) fn browser_pid(&self) -> Option<u32> {
+        use wry::WebViewExtWindows;
+        let mut pid = 0;
+        // SAFETY: The view lives on this UI thread and the output points to a u32.
+        unsafe {
+            self.view
+                .as_ref()?
+                .webview()
+                .BrowserProcessId(&mut pid)
+                .ok()?;
+        }
+        (pid != 0).then_some(pid)
+    }
+    pub(crate) fn video_id(&self) -> Option<&str> {
+        self.target.strip_prefix(SHELL)?.strip_prefix("yt")
+    }
+    pub(crate) fn seek(&self, pos: Duration) {
+        if let Some(view) = &self.view {
+            let _ = view.evaluate_script(&format!(
+                "window.requestSeek?.({})",
+                pos.min(self.duration).as_secs_f64()
+            ));
+        }
+    }
+    pub(crate) fn toggle(&mut self) {
+        if let Some(view) = &self.view
+            && view
+                .url()
+                .is_ok_and(|u| u.split('?').next() == Some(self.target.as_str()))
+        {
+            let _ = view.evaluate_script(if self.playing {
+                "window.requestPause?.()"
+            } else {
+                "window.requestPlay?.()"
+            });
+            if !self.playing {
+                self.deadline = Some(Instant::now() + Duration::from_secs(3));
+            }
+        }
+    }
+
+    pub(crate) fn video(&self) -> bool {
+        self.target
+            .strip_prefix(SHELL)
+            .is_some_and(super::youtube::video)
+    }
+    pub(crate) fn is_sc(&self) -> bool {
+        self.target.strip_prefix(SHELL).is_some_and(soundcloud)
+    }
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Option<&'static str> {
+        self.row?;
+        let event = self.event.take();
+        let mut parts = event.split(':');
+        if self.video()
+            && let Some(suffix) = event.strip_prefix(self.target.strip_prefix(SHELL)?)
+        {
+            if suffix == ":blocked" {
+                self.deadline = None;
+                return Some("Press Play in the YouTube video to start.");
+            }
+            if suffix.starts_with(":error:") {
+                self.close();
+                return Some(match suffix {
+                    ":error:153" => "YouTube rejected the player identity (153).",
+                    ":error:101" | ":error:150" => {
+                        "This video cannot be embedded. Link another YouTube video."
+                    }
+                    _ => "YouTube video unavailable. Link another video.",
+                });
+            }
+        }
+        if event.strip_suffix(":end") == self.target.strip_prefix(SHELL) {
+            self.ended = true;
+            self.deadline = None;
+            self.playing = false;
+            return None;
+        }
+        if event == "rp-error" {
+            self.close();
+            return Some("Playback unavailable from this provider.");
+        }
+        if parts.next() == self.target.strip_prefix(SHELL)
+            && let (Some(Ok(ticks)), Some(Ok(ms)), Some(state)) = (
+                parts.next().map(str::parse::<u64>),
+                parts.next().map(str::parse::<u64>),
+                parts.next(),
+            )
+            && ms > 0
+            && ticks <= ms / 500
+        {
+            self.elapsed = Duration::from_millis(ticks * 500);
+            self.duration = Duration::from_millis(ms);
+            self.playing = state == "0";
+            if (self.playing && ticks > 0) || (self.video() && !self.playing) {
+                self.deadline = None;
+            }
+        }
+        if let Some(end) = self.deadline {
+            if Instant::now() >= end {
+                self.close();
+                return Some("Playback could not start. Try a local or Jellyfin copy.");
+            }
+            ctx.request_repaint_after(end.saturating_duration_since(Instant::now()));
+        }
+        None
+    }
+    pub(crate) fn sync(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
+        if self.video() && self.video_rect.is_none() {
+            ctx.request_repaint();
+            return;
+        }
+        if self.is_sc() || self.video() {
+            let level = (volume.clamp(0., 1.) * 100.).round() as u8;
+            if let Some(view) = &self.view
+                && !self.pending
+            {
+                if self.volume != level {
+                    let _ = view.evaluate_script(&format!("window.requestVolume?.({level})"));
+                }
+                if self.playing || self.deadline.is_some() {
+                    if self.check.is_none_or(|t| Instant::now() >= t) {
+                        let _ = view.evaluate_script("window.checkPosition?.()");
+                        self.check = Some(Instant::now() + Duration::from_millis(500));
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            }
+            self.volume = level;
+        }
+
+        let bounds = if self.video() {
+            let r = self.video_rect.unwrap();
+            let k = ctx.pixels_per_point();
+            [r.left(), r.top(), r.width(), r.height()].map(|v| (v * k).round() as i32)
+        } else {
+            [-500, 0, 400, 152]
+        };
+        // A child WebView can retain :hover after the cursor moves back to egui.
+        // Check physical client coordinates only while a video is present.
+        if self.video()
+            && let Some(view) = &self.view
+        {
+            let hovered = cursor_in_video(frame, bounds);
+            if hovered {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else if self.video_hovered {
+                let _ = view.evaluate_script("window.leaveVideo?.()");
+            }
+            self.video_hovered = hovered;
+        }
+        if self.row.is_some()
+            && (self.pending || self.bounds != Some(bounds))
+            && !crate::credentials::sandboxed()
+            && self.sync_inner(frame, ctx, bounds).is_err()
+        {
+            self.pending = false;
+            self.event.replace("rp-error".into());
+            ctx.request_repaint();
+        }
+    }
+    fn sync_inner(
+        &mut self,
+        frame: &eframe::Frame,
+        ctx: &egui::Context,
+        bounds: [i32; 4],
+    ) -> Result<(), ()> {
+        let target = if self.is_sc() || self.video() {
+            format!("{}?volume={}", self.target, self.volume)
+        } else {
+            self.target.clone()
+        };
+
+        let [x, y, w, h] = bounds;
+        let area = wry::Rect {
+            position: PhysicalPosition::new(x, y).into(),
+            size: PhysicalSize::new(w as u32, h as u32).into(),
+        };
+        if let Some(view) = &self.view {
+            if self.pending {
+                view.load_url(&target).map_err(|_| ())?;
+            }
+            view.set_bounds(area).map_err(|_| ())?;
+        } else {
+            let profile = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?)
+                .join("Rust Player/MediaWidgets");
+            std::fs::create_dir_all(&profile).map_err(|_| ())?;
+            let mut context = WebContext::new(Some(profile));
+
+            let evt = self.event.clone();
+            let wake = ctx.clone();
+            let builder = WebViewBuilder::new_with_web_context(&mut context);
+            let builder = if self.video() {
+                builder.with_initialization_script_for_main_only(
+                    include_str!("youtube-hover.js"),
+                    false,
+                )
+            } else {
+                builder
+            };
+            let view = builder
+                .with_bounds(area)
+                .with_visible(true)
+                .with_focused(false)
+                .with_devtools(false)
+                .with_https_scheme(true)
+                .with_custom_protocol("rust-player".into(), |_, req| {
+                    let html = if super::youtube::video(req.uri().path().trim_start_matches('/')) {
+                        include_str!("youtube.html")
+                    } else {
+                        super::soundcloud::HTML
+                    };
+                    wry::http::Response::builder()
+                        .header("Content-Type", "text/html; charset=utf-8")
+                        .body(std::borrow::Cow::Borrowed(html.as_bytes()))
+                        .unwrap()
+                })
+                .with_navigation_handler(|s| {
+                    s == "about:blank"
+                        || s.strip_prefix(SHELL).is_some_and(|key| {
+                            let id = key.split('?').next().unwrap_or_default();
+                            soundcloud(id) || super::youtube::video(id)
+                        })
+                })
+                .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+                .with_download_started_handler(|_, _| false)
+                .with_document_title_changed_handler(move |title| {
+                    if title == "rp-error" || title.contains(':') {
+                        evt.replace(title);
+                        wake.request_repaint();
+                    }
+                })
+                .with_url(&target)
+                .build_as_child(frame)
+                .map_err(|_| ())?;
+            if self.video() {
+                self.watch_fullscreen(&view, ctx)?;
+            }
+            self.view = Some(view);
+        }
+        self.bounds = Some(bounds);
+        self.pending = false;
+        Ok(())
+    }
+
+    // WebView2 owns keyboard focus after clicks inside the iframe. Keep callbacks
+    // local to this view and resize only on the next egui frame.
+    fn watch_fullscreen(&self, view: &WebView, ctx: &egui::Context) -> Result<(), ()> {
+        use webview2_com::{
+            AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+            Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        };
+        use wry::WebViewExtWindows;
+        let active = self.fullscreen.clone();
+        let wake = ctx.clone();
+        let mut token = 0;
+        // SAFETY: Both handlers belong to this UI-thread WebView. They capture no
+        // controller references. All COM out-pointers refer to live local values.
+        unsafe {
+            view.webview()
+                .add_ContainsFullScreenElementChanged(
+                    &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                        move |source, _| {
+                            if let Some(source) = source {
+                                let mut full = Default::default();
+                                source.ContainsFullScreenElement(&mut full)?;
+                                active.set(full.as_bool());
+                                wake.request_repaint();
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )
+                .map_err(|_| ())?;
+            let active = self.fullscreen.clone();
+            let wake = ctx.clone();
+            view.controller()
+                .add_AcceleratorKeyPressed(
+                    &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                        if active.get()
+                            && let Some(args) = args
+                        {
+                            let mut key = 0;
+                            let mut kind = Default::default();
+                            args.VirtualKey(&mut key)?;
+                            args.KeyEventKind(&mut kind)?;
+                            if key == 27 && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                                active.set(false);
+                                wake.request_repaint();
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )
+                .map_err(|_| ())?;
+        }
+        Ok(())
+    }
+    pub(super) fn exit_fullscreen(&self) {
+        self.fullscreen.set(false);
+        if let Some(view) = &self.view {
+            let _ = view.evaluate_script(
+                "if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});",
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn playlist_start_and_skip_use_embedded_tracks() {
+        let mut test = crate::ui_tests::TestPlayer::with_library(|l| {
+            let list = &mut l.playlists[0];
+            list.sort = crate::library::Sort::Added;
+            for (id, title) in [("123", "First"), ("456", "Next")] {
+                list.tracks.push(crate::stream::media_entry(
+                    &format!("https://music-service.invalid/soundcloud/track/{id}"),
+                    &crate::stream::MediaTrack {
+                        title: title.into(),
+                        ..Default::default()
+                    },
+                ));
+            }
+            l.rebuild_locations();
+        });
+        let ctx = test.harness.ctx.clone();
+        let p = test.player();
+        p.start_playlist(0, &ctx);
+        let id = p.dialogs.services.embedded.row.unwrap();
+        assert_eq!(p.library.locate(id), Some((0, 0)));
+        assert!(p.adjacent_embed_track(id, -1).is_none());
+        let next = p.adjacent_embed_track(id, 1).unwrap();
+        p.start(next, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(next));
+        assert_eq!(p.adjacent_embed_track(next, -1), Some(id));
+
+        let host = &mut p.dialogs.services.embedded;
+        host.event.replace("sc123:6:180000:0".into());
+        host.poll(&ctx);
+        assert!(!host.playing);
+        host.event.replace("sc456:6:180000:0".into());
+        host.poll(&ctx);
+        assert_eq!(host.elapsed, std::time::Duration::from_secs(3));
+        assert!(p.taskbar_buttons().playing);
+        test.settle();
+        assert!(!test.has("Show Spotify"));
+        assert!(!test.has("Play / pause in browser"));
+        let p = test.player();
+        p.run_transport_command(crate::taskbar::Command::Previous, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(id));
+        p.stop();
+        assert!(p.dialogs.services.embedded.row.is_none());
+        p.start(next, &ctx);
+        let host = &mut p.dialogs.services.embedded;
+        host.deadline = Some(std::time::Instant::now());
+        assert!(host.poll(&ctx).is_some());
+        assert!(host.row.is_none());
+    }
+}

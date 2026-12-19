@@ -69,6 +69,15 @@ impl Hasher {
     }
 }
 
+pub(crate) fn sha256(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut h = Hasher::new()?;
+    h.update(bytes)?;
+    let digest = h.finish()?;
+    (0..digest.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digest[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
+}
 /// Copy a bounded reader into a writer while computing SHA-256, and only
 /// report success when the digest matches. Both the download worker and the
 /// installer helper use this, so their verification cannot drift apart.

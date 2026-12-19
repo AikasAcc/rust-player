@@ -15,7 +15,10 @@ use std::{
 const USER_AGENT: &str = concat!("RustPlayer/", env!("CARGO_PKG_VERSION"));
 
 /// Names of the services, in the order they are asked.
-pub const SERVICES: &str = "LRCLIB, NetEase and lyrics.ovh";
+#[cfg(windows)]
+pub const SERVICES: &str = "LRCLIB, NetEase, KuGou, YouTube Music and lyrics.ovh";
+#[cfg(not(windows))]
+pub const SERVICES: &str = "LRCLIB, NetEase, KuGou and lyrics.ovh";
 
 /// Lyrics found online and the service that supplied them.
 pub struct Found {
@@ -55,6 +58,7 @@ pub fn lookup(
     album: &str,
     duration: Option<Duration>,
 ) -> Result<Option<Found>, String> {
+    let (title, artist) = track_tags(title, artist);
     if title.trim().is_empty() || artist.trim().is_empty() {
         return Err("Online search needs a title and artist tag.".into());
     }
@@ -64,19 +68,48 @@ pub fn lookup(
         album,
         duration,
     };
-    let services: [(&'static str, Service); 3] = [
-        ("LRCLIB", lrclib),
-        ("NetEase", netease),
+    let agent = crate::artwork::https_agent();
+    let (short, lead) = primary_tags(title, artist);
+    let simplified = Query {
+        title: short,
+        artist: lead,
+        ..query
+    };
+    let retry = (title, artist) != (short, lead);
+    let synced = [
+        Some(("LRCLIB", lrclib as Service, &query)),
+        retry.then_some(("LRCLIB", lrclib as Service, &simplified)),
+        Some(("NetEase", netease as Service, &query)),
+        Some(("KuGou", kugou as Service, &simplified)),
+    ];
+    let found = choose(
+        synced
+            .into_iter()
+            .flatten()
+            .map(|(name, fetch, q)| (name, fetch(&agent, q))),
+    );
+    if matches!(found, Ok(Some(_))) {
+        return found;
+    }
+    let plain: &[(&str, Service)] = &[
+        #[cfg(windows)]
+        ("YouTube Music", youtube_music),
         ("lyrics.ovh", lyrics_ovh),
     ];
-    let agent = crate::artwork::https_agent();
-    // `map` is lazy: a later service is only asked when no earlier one had
-    // synced lyrics.
-    choose(
-        services
-            .iter()
-            .map(|(name, fetch)| (*name, fetch(&agent, &query))),
-    )
+    let mut answered = found.is_ok();
+    for &(name, fetch) in plain {
+        match fetch(&agent, &simplified) {
+            Ok(Some(hit)) => {
+                return Ok(Some(Found {
+                    text: hit.text,
+                    source: name,
+                }));
+            }
+            Ok(None) => answered = true,
+            Err(_) => {}
+        }
+    }
+    if answered { Ok(None) } else { found }
 }
 
 /// First synced result wins, otherwise the first plain one. An error is only
@@ -115,6 +148,116 @@ fn choose(
     }
 }
 
+fn track_tags<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
+    let title = title.trim();
+    let artist = artist.trim();
+    if artist.is_empty() || artist.eq_ignore_ascii_case("unknown artist") {
+        if let Some((a, t)) = title.split_once(" - ")
+            && !a.trim().is_empty()
+            && !t.trim().is_empty()
+            && !title.contains(['/', '\\'])
+            && a.parse::<u32>().is_err()
+        {
+            return (t.trim(), a.trim());
+        }
+        return (title, "");
+    }
+    (title, artist)
+}
+fn primary_tags<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
+    let cut = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        [
+            " (feat.",
+            " [feat.",
+            " (ft.",
+            " [ft.",
+            " feat. ",
+            " ft. ",
+            " (official video)",
+            " (official audio)",
+        ]
+        .iter()
+        .filter_map(|m| lower.find(m))
+        .filter(|&i| i > 0)
+        .min()
+        .unwrap_or(s.len())
+    };
+    let lead = artist
+        .split(';')
+        .next()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(artist);
+    (title[..cut(title)].trim(), lead[..cut(lead)].trim())
+}
+
+#[cfg(windows)]
+fn youtube_music(_: &ureq::Agent, q: &Query) -> Attempt {
+    Ok(crate::services::music_lyrics(q.title, q.artist, q.duration)?.and_then(Hit::new))
+}
+fn kugou(agent: &ureq::Agent, q: &Query) -> Attempt {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let read = |mut res: ureq::http::Response<ureq::Body>| {
+        res.body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_json::<serde_json::Value>()
+            .map_err(|_| "Invalid KuGou response.".to_owned())
+    };
+    let error = |e| search_error("KuGou", "lyrics.kugou.com", &e);
+    let data = read(
+        agent
+            .get("https://lyrics.kugou.com/search")
+            .query("ver", "1")
+            .query("man", "yes")
+            .query("client", "pc")
+            .query("keyword", format!("{} - {}", q.artist, q.title))
+            .call()
+            .map_err(error)?,
+    )?;
+    let Some(rows) = data["candidates"].as_array() else {
+        return Ok(None);
+    };
+    let candidate = rows
+        .iter()
+        .filter_map(|row| {
+            if !row["song"].as_str()?.trim().eq_ignore_ascii_case(q.title)
+                || !row["singer"]
+                    .as_str()?
+                    .trim()
+                    .eq_ignore_ascii_case(q.artist)
+            {
+                return None;
+            }
+            let delta = q.duration.map_or(0, |t| {
+                t.as_millis()
+                    .abs_diff(row["duration"].as_u64().unwrap_or_default() as u128)
+            });
+            (delta <= 4000).then_some((delta, row["id"].as_str()?, row["accesskey"].as_str()?))
+        })
+        .min_by_key(|r| r.0);
+    let Some((_, id, key)) = candidate else {
+        return Ok(None);
+    };
+    let body = read(
+        agent
+            .get("https://lyrics.kugou.com/download")
+            .query("ver", "1")
+            .query("client", "pc")
+            .query("id", id)
+            .query("accesskey", key)
+            .query("fmt", "lrc")
+            .query("charset", "utf8")
+            .call()
+            .map_err(error)?,
+    )?;
+    Ok(body["content"]
+        .as_str()
+        .and_then(|s| STANDARD.decode(s).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(Hit::new)
+        .filter(|h| h.synced))
+}
 // ---------------------------------------------------------------- LRCLIB
 
 #[derive(Deserialize)]
@@ -506,6 +649,37 @@ mod tests {
         search_error("LRCLIB", "lrclib.net", error)
     }
 
+    #[test]
+    fn fallback_tags_preserve_versions() {
+        assert_eq!(track_tags("Artist - Song", ""), ("Song", "Artist"));
+        assert_eq!(track_tags("01 - Intro", ""), ("01 - Intro", ""));
+        assert_eq!(
+            primary_tags("Song (Live) [feat. Guest]", "Artist; Guest"),
+            ("Song (Live)", "Artist")
+        );
+    }
+    #[test]
+    #[ignore = "Live lyrics providers"]
+    fn live_extra_lyrics() {
+        let agent = crate::artwork::https_agent();
+        let q = Query {
+            title: "Yellow",
+            artist: "Coldplay",
+            album: "",
+            duration: Some(Duration::from_secs(267)),
+        };
+        for (name, fetch) in [
+            ("KuGou", kugou as Service),
+            #[cfg(windows)]
+            ("YouTube Music", youtube_music),
+        ] {
+            let hit = fetch(&agent, &q)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name} no match"));
+            assert!(hit.text.to_lowercase().contains("yellow"), "{name}");
+            println!("{name} synced={}", hit.synced);
+        }
+    }
     fn hit(text: &str) -> Attempt {
         Ok(Hit::new(text.to_string()))
     }

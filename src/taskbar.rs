@@ -99,7 +99,7 @@ impl Taskbar {
             return None;
         };
         let hwnd = HWND(handle.hwnd.get());
-        let icons = load_icons(hwnd)?;
+
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         let signals = Box::new(Signals {
             taskbar_created,
@@ -127,7 +127,7 @@ impl Taskbar {
         Some(Self {
             hwnd,
             signals,
-            icons,
+            icons: Vec::new(),
             window_icons: set_window_icons(hwnd),
             list: None,
             state: None,
@@ -166,6 +166,15 @@ impl Taskbar {
         }
         if self.state == Some(state) || Instant::now() < self.retry {
             return;
+        }
+        // Register the subclass before Explorer sends TaskbarButtonCreated,
+        // but only rasterize thumbnail glyphs after the first paint.
+        if self.icons.is_empty() {
+            let Some(icons) = load_icons(self.hwnd) else {
+                self.retry = Instant::now() + Duration::from_secs(2);
+                return;
+            };
+            self.icons = icons;
         }
         let buttons = [
             make_button(0, self.icons[0].0, "Previous track", state.previous),

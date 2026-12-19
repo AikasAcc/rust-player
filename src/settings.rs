@@ -32,6 +32,77 @@ pub enum Page {
     About,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AppearanceTab {
+    #[default]
+    Themes,
+    Style,
+    Wallpaper,
+    Layout,
+    Display,
+}
+
+impl AppearanceTab {
+    fn bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            for (tab, name) in [
+                (Self::Themes, "Themes"),
+                (Self::Style, "Colors & type"),
+                (Self::Wallpaper, "Wallpaper"),
+                (Self::Layout, "Layout"),
+                (Self::Display, "Player"),
+            ] {
+                let selected = *self == tab;
+                let response = ui.add(egui::Button::selectable(selected, name).frame(false));
+                let t = ui
+                    .ctx()
+                    .animate_bool(response.id.with("underline"), selected);
+                if t > 0.0 {
+                    let rect = response.rect.shrink2(egui::vec2(4., 0.));
+                    let radius = rect.width() * 0.5 * t;
+                    ui.painter().hline(
+                        rect.center().x - radius..=rect.center().x + radius,
+                        rect.bottom(),
+                        egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color),
+                    );
+                }
+                if response.clicked() {
+                    *self = tab;
+                }
+            }
+        });
+    }
+}
+/// Keep labels, rails and editable values on the same baseline.
+pub(crate) fn adjustment(ui: &mut egui::Ui, name: &str, slider: egui::Slider<'_>) {
+    let width = ui.available_width();
+    let column = ui.text_style_height(&egui::TextStyle::Body) * 8.4;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(column, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(column);
+                    ui.label(name)
+                },
+            )
+            .inner;
+        let space = if width < column + 165. {
+            width
+        } else {
+            width - column - ui.spacing().item_spacing.x
+        };
+        ui.spacing_mut().slider_width = (space - 85.).clamp(70., 350.);
+        ui.spacing_mut().interact_size.y = 18.;
+        let accent = ui.visuals().selection.stroke.color;
+        ui.visuals_mut().selection.bg_fill = accent;
+        ui.visuals_mut().widgets.inactive.fg_stroke = egui::Stroke::new(2.0_f32, accent);
+        ui.add(slider).labelled_by(label.id);
+    });
+}
+
 impl Player {
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut page) = self.dialogs.settings_page else {
@@ -42,10 +113,18 @@ impl Player {
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
-            .default_width(754.0)
+            .default_width(798.0)
             .default_height(530.)
             .show(ctx, |ui| {
-                let height = (ctx.content_rect().height() - 112.0).clamp(180.0, 590.0);
+                let height = (ctx.content_rect().height() - 112.0).clamp(180.0, 610.0);
+                ui.spacing_mut().slider_rail_height = 4.;
+                ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
+                ui.visuals_mut().slider_trailing_fill = true;
+                let track = ui
+                    .visuals()
+                    .panel_fill
+                    .lerp_to_gamma(ui.visuals().text_color(), 0.20);
+                ui.visuals_mut().widgets.inactive.bg_fill = track;
                 let wide = ui.available_width() >= 610.0
                     && height >= 9.0 * (ui.spacing().interact_size.y + 3.0) + 60.0;
                 let pages = [
@@ -81,8 +160,6 @@ impl Player {
                                 for (section, label) in pages {
                                     if matches!(section, Page::Appearance | Page::Converter) {
                                         ui.add_space(6.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
                                     }
                                     if crate::navigation_item(ui, page == section, label).clicked()
                                     {
@@ -95,19 +172,35 @@ impl Player {
                     }
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
+                        ui.spacing_mut().slider_width =
+                            (ui.available_width() * 0.49).clamp(80., 290.);
+                        let start = ui.cursor().top();
                         if wide {
                             let name = pages
                                 .iter()
                                 .find(|(section, _)| *section == page)
                                 .map_or("", |(_, name)| *name);
                             ui.label(egui::RichText::new(name).size(22.).strong());
-                            ui.add_space(3.);
-                            ui.separator();
+                            ui.add_space(5.);
+                        }
+                        if page == Page::Appearance {
+                            self.dialogs.appearance_tab.bar(ui);
+                            ui.add_space(5.);
                         }
                         egui::ScrollArea::vertical()
-                            .id_salt(("settings page", page as u8))
+                            .id_salt((
+                                "settings page",
+                                page as u8,
+                                (page == Page::Appearance)
+                                    .then_some(self.dialogs.appearance_tab as u8),
+                            ))
                             .auto_shrink([false, false])
-                            .max_height((height - if wide { 50. } else { 44. }).max(120.))
+                            .max_height(
+                                (height
+                                    - (ui.cursor().top() - start)
+                                    - if wide { 0. } else { 40. })
+                                .max(90.),
+                            )
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 9.;
                                 changed |= self.settings_page(ui, page);
@@ -181,16 +274,20 @@ impl Player {
                         "Check for updates when Rust Player starts",
                     )
                     .changed();
-                changed |= ui
-                    .add_enabled(
-                        self.library.check_for_updates,
-                        egui::Checkbox::new(
-                            &mut self.library.automatic_updates,
-                            "Automatically download and install updates on exit",
-                        ),
-                    )
-                    .changed();
-                ui.weak("Automatic updates require startup checks. Verified updates install when you close the player.");
+                if crate::paths::appimage().is_some() {
+                    ui.weak("Replace the AppImage manually after downloading a new version. Your library stays in the data folder.");
+                } else {
+                    changed |= ui
+                        .add_enabled(
+                            self.library.check_for_updates,
+                            egui::Checkbox::new(
+                                &mut self.library.automatic_updates,
+                                "Automatically download and install updates on exit",
+                            ),
+                        )
+                        .changed();
+                    ui.weak("Automatic updates require startup checks. Verified updates install when you close the player.");
+                }
                 changed |= ui
                     .checkbox(
                         &mut self.library.show_update_button,
@@ -236,7 +333,9 @@ impl Player {
                             if ui.button("Release notes").clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(&release.page_url));
                             }
-                            if ui.button("Update and restart").clicked() {
+                            if crate::paths::appimage().is_none()
+                                && ui.button("Update and restart").clicked()
+                            {
                                 self.update_now(ctx);
                             }
                         });
@@ -288,117 +387,185 @@ impl Player {
                     )
                     .changed();
             }
-            Page::Appearance => {
-                changed |= self.layout_settings(ui);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Accent source");
-                    let mut source = if self.library.playlist_art.accent {
-                        2
-                    } else {
-                        usize::from(self.library.artwork_accent)
-                    };
-                    for (i, label) in ["Theme", "Album artwork", "Playlist cover"]
-                        .into_iter()
-                        .enumerate()
+            Page::Appearance => match self.dialogs.appearance_tab {
+                AppearanceTab::Layout => {
+                    #[cfg(windows)]
                     {
-                        if ui.selectable_value(&mut source, i, label).changed() {
-                            self.library.artwork_accent = i == 1;
-                            self.library.playlist_art.accent = i == 2;
+                        use crate::window_chrome::Corners;
+                        let choices = [Corners::Square, Corners::Small, Corners::Round];
+                        let mut level = choices
+                            .iter()
+                            .position(|v| *v == self.library.window_corners)
+                            .unwrap_or(2);
+                        adjustment(
+                            ui,
+                            "Window corners",
+                            egui::Slider::new(&mut level, 0..=2)
+                                .custom_formatter(|value, _| {
+                                    match value as usize {
+                                        0 => "Square",
+                                        1 => "Small",
+                                        _ => "Round",
+                                    }
+                                    .into()
+                                })
+                                .update_while_editing(false),
+                        );
+                        if self.library.window_corners != choices[level] {
+                            self.library.window_corners = choices[level];
                             changed = true;
                         }
-                    }
-                });
-                changed |= ui
-                    .checkbox(
-                        &mut self.library.playlist_art.header,
-                        "Show playlist cover and duration in header",
-                    )
-                    .changed();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Playlist covers");
-                    for (size, label) in [(0, "Off"), (24, "Small"), (30, "Medium"), (42, "Large")]
-                    {
-                        changed |= ui
-                            .selectable_value(&mut self.library.playlist_art.size, size, label)
-                            .changed();
-                    }
-                });
-                changed |= ui
-                    .checkbox(
-                        &mut self.library.mini_always_show,
-                        "Mini player · Always show controls",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut self.library.reduce_motion, "Reduce motion")
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.library.track_artwork,
-                        "Show album covers beside track titles",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.library.spectrum,
-                        "Show a spectrum beside the volume",
-                    )
-                    .on_hover_text("Redraws about 30 times a second while music plays")
-                    .changed();
-                if self.library.spectrum {
-                    use crate::visualize::Mode;
-                    ui.horizontal_wrapped(|ui| {
-                        changed |= ui
-                            .add(
-                                egui::Slider::new(&mut self.library.spectrum_width, 60..=220)
-                                    .text("Width"),
-                            )
-                            .changed();
-                        let mut rgb = self.library.spectrum_color.unwrap_or_else(|| {
-                            ui.visuals().selection.stroke.color.to_array()[..3]
-                                .try_into()
-                                .unwrap()
-                        });
-                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                            self.library.spectrum_color = Some(rgb);
-                            changed = true;
-                        }
-                        if ui
-                            .selectable_label(self.library.spectrum_color.is_none(), "Use accent")
-                            .clicked()
+                        if self
+                            .window_chrome
+                            .as_ref()
+                            .is_none_or(|chrome| chrome.corners_unavailable)
                         {
-                            self.library.spectrum_color = None;
-                            changed = true;
+                            ui.weak("Native window rounding requires Windows 11 with desktop composition.");
+                        } else {
+                            ui.weak("Applies to the outer window. Maximized windows stay square.");
                         }
-                    });
-
-                    ui.horizontal_wrapped(|ui| {
-                        for (mode, label) in [
-                            (Mode::Bars, "Bars"),
-                            (Mode::Line, "Line"),
-                            (Mode::Oscilloscope, "Oscilloscope"),
-                        ] {
-                            changed |= ui
-                                .selectable_value(&mut self.library.spectrum_mode, mode, label)
-                                .changed();
-                        }
-                        changed |= ui
-                            .checkbox(&mut self.library.spectrum_fast, "60 FPS")
-                            .changed();
-                        if self.library.spectrum_mode != Mode::Oscilloscope {
-                            changed |= ui
-                                .checkbox(&mut self.library.spectrum_smooth, "Smooth decay")
-                                .changed();
-                        }
-                    });
+                        ui.separator();
+                    }
+                    changed |= self.layout_settings(ui);
                 }
-                changed |= ui
+                AppearanceTab::Display => {
+                    ui.strong("Album covers");
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.track_artwork,
+                            "Show album covers beside track titles",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.queue_artwork,
+                            "Show album covers in the queue",
+                        )
+                        .changed();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Accent source");
+                        let mut source = if self.library.playlist_art.accent {
+                            2
+                        } else {
+                            usize::from(self.library.artwork_accent)
+                        };
+                        for (i, label) in ["Theme", "Album artwork", "Playlist cover"]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if ui.selectable_value(&mut source, i, label).changed() {
+                                self.library.artwork_accent = i == 1;
+                                self.library.playlist_art.accent = i == 2;
+                                changed = true;
+                            }
+                        }
+                    });
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.playlist_art.header,
+                            "Show playlist cover and duration in header",
+                        )
+                        .changed();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Playlist covers");
+                        for (size, label) in
+                            [(0, "Off"), (24, "Small"), (30, "Medium"), (42, "Large")]
+                        {
+                            changed |= ui
+                                .selectable_value(&mut self.library.playlist_art.size, size, label)
+                                .changed();
+                        }
+                    });
+                    ui.separator();
+                    ui.strong("Online artwork");
+                    let apple_changed=ui.checkbox(&mut self.library.online_artwork,"Find missing covers on Apple Music").on_hover_text("Sends track metadata to Apple Music during playback. Also supplies Discord artwork.").changed();
+                    let deezer_changed=ui.checkbox(&mut self.library.deezer_artwork,"Look up album covers via Deezer").on_hover_text("Send artist and album to Deezer before trying Apple Music. Also supplies Discord artwork.").changed();
+                    if apple_changed || deezer_changed {
+                        self.refresh_artwork(ui.ctx());
+                        self.sync_presence();
+                        changed = true;
+                    }
+
+                    ui.separator();
+                    ui.strong("Playback controls");
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.mini_always_show,
+                            "Mini player · Always show controls",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.library.reduce_motion, "Reduce motion")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.spectrum,
+                            "Show a spectrum beside the volume",
+                        )
+                        .on_hover_text("Redraws about 30 times a second while music plays")
+                        .changed();
+                    if self.library.spectrum {
+                        use crate::visualize::Mode;
+                        ui.horizontal_wrapped(|ui| {
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut self.library.spectrum_width, 60..=220)
+                                        .text("Width"),
+                                )
+                                .changed();
+                            let mut rgb = self.library.spectrum_color.unwrap_or_else(|| {
+                                ui.visuals().selection.stroke.color.to_array()[..3]
+                                    .try_into()
+                                    .unwrap()
+                            });
+                            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                self.library.spectrum_color = Some(rgb);
+                                changed = true;
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.library.spectrum_color.is_none(),
+                                    "Use accent",
+                                )
+                                .clicked()
+                            {
+                                self.library.spectrum_color = None;
+                                changed = true;
+                            }
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            for (mode, label) in [
+                                (Mode::Bars, "Bars"),
+                                (Mode::Line, "Line"),
+                                (Mode::Oscilloscope, "Oscilloscope"),
+                                (Mode::Mirror, "Mirror"),
+                                (Mode::Dots, "Dots"),
+                            ] {
+                                changed |= ui
+                                    .selectable_value(&mut self.library.spectrum_mode, mode, label)
+                                    .changed();
+                            }
+                            changed |= ui
+                                .checkbox(&mut self.library.spectrum_fast, "60 FPS")
+                                .changed();
+                            if self.library.spectrum_mode != Mode::Oscilloscope {
+                                changed |= ui
+                                    .checkbox(&mut self.library.spectrum_smooth, "Smooth decay")
+                                    .changed();
+                            }
+                        });
+                    }
+                    changed |= ui
                             .checkbox(&mut self.library.waveform_seekbar, "Show the waveform in the seekbar")
-                            .on_hover_text("Each track is read once in the background; the result is kept for next time")
+                            .on_hover_text("Local tracks are scanned in the background. YouTube waveforms build as you listen and are kept for next time.")
                             .changed();
-                self.begin_theme_edit();
-                self.theme_editor(ui);
-            }
+                }
+                tab => {
+                    self.begin_theme_edit();
+                    self.theme_editor(ui, tab);
+                }
+            },
             Page::Columns => {
                 changed |= self.column_settings(ui);
             }
@@ -418,6 +585,24 @@ impl Player {
                 }
             }
             Page::Integrations => {
+                #[cfg(windows)]
+                {
+                    ui.strong("YouTube Music");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Prefer");
+                        for (value, label) in [(false, "Songs"), (true, "Official music videos")] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.library.prefer_music_videos,
+                                    value,
+                                    label,
+                                )
+                                .changed();
+                        }
+                    });
+                    ui.weak("Applies to the next track. Local matches and manually selected videos take priority. Videos may differ from the album version.");
+                    ui.separator();
+                }
                 self.online_lyrics_setting(ui);
                 changed |= ui
                     .checkbox(
@@ -762,6 +947,7 @@ impl Player {
     }
 
     pub(super) fn open_theme_editor(&mut self) {
+        self.dialogs.appearance_tab = AppearanceTab::Themes;
         self.dialogs.settings_page = Some(Page::Appearance);
     }
 

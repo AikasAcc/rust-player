@@ -410,6 +410,7 @@ pub enum Event {
 }
 
 pub struct AudioTrack {
+    pub media_bytes: Option<u64>,
     pub source: SourceFormat,
     pub output: Option<OutputFormat>,
     pub duration: Option<Duration>,
@@ -426,6 +427,23 @@ pub struct AudioTrack {
 pub struct PreparedSource(Source);
 
 impl PreparedSource {
+    pub fn open_stream_quality(
+        path: &Path,
+        options: OutputOptions,
+        quality: crate::quality::Quality,
+        position: Duration,
+    ) -> Result<Self, String> {
+        if crate::jellyfin::is_entry(path)
+            && let Some(rate) = quality.bitrate()
+        {
+            return Source::transcode(path, rate, position).map(Self);
+        }
+        if let crate::quality::Quality::Variant(index) = quality {
+            let alternate = crate::quality::alternate(path, index)?;
+            return Self::open(&alternate, options);
+        }
+        Self::open(path, options)
+    }
     pub fn open(path: &Path, options: OutputOptions) -> Result<Self, String> {
         Source::open_with_options(path, options).map(Self)
     }
@@ -459,6 +477,7 @@ impl AudioTrack {
         } else {
             bounded_position(position, duration)
         };
+        let media_bytes = source.media_bytes;
         let source_format = source.info.clone();
         let mut render_state = RenderState::new(position, volume, paused);
         render_state.options = request.options;
@@ -503,6 +522,7 @@ impl AudioTrack {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             source: source_format,
+            media_bytes,
             output: None,
             state,
             events,

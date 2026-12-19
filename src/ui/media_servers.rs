@@ -1,4 +1,4 @@
-//! Tools → Media servers: find UPnP/DLNA servers, browse them and add
+//! Add → Media servers: find UPnP/DLNA servers, browse them and add
 //! their tracks to the playlist. Nothing goes out to the network until the
 //! user starts a search.
 
@@ -9,6 +9,7 @@ type Listing = Result<Vec<Entry>, String>;
 
 #[derive(Default)]
 pub(crate) struct MediaServers {
+    local: bool,
     servers: Option<Result<Vec<Server>, String>>,
     search_rx: Option<mpsc::Receiver<Result<Vec<Server>, String>>>,
     server: Option<usize>,
@@ -33,6 +34,7 @@ impl MediaServers {
             repaint.request_repaint();
         });
         *self = Self {
+            local: true,
             search_rx: Some(rx),
             ..Self::default()
         };
@@ -70,12 +72,11 @@ fn length(track: &stream::MediaTrack) -> String {
 }
 
 impl Player {
-    pub(crate) fn open_media_servers(&mut self, ctx: &egui::Context) {
-        if self.media_servers.is_none() {
-            let mut window = MediaServers::default();
-            window.search(ctx);
-            self.media_servers = Some(window);
-        }
+    pub(crate) fn open_media_servers(&mut self, _ctx: &egui::Context) {
+        self.media_servers
+            .get_or_insert_with(MediaServers::default)
+            .local = false;
+        self.dialogs.jellyfin.show();
     }
 
     pub(crate) fn media_servers_window(&mut self, ctx: &egui::Context) {
@@ -100,6 +101,7 @@ impl Player {
             window.entries = Some(result);
         }
         let mut open = true;
+        let mut toggle_sidebar = false;
         let mut add: Option<(Vec<PathBuf>, bool)> = None;
         egui::Window::new("Media servers")
             .open(&mut open)
@@ -107,6 +109,38 @@ impl Player {
             .default_width(620.0)
             .default_height(520.0)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut window.local, false, "Jellyfin");
+                    if ui
+                        .selectable_value(&mut window.local, true, "Local network")
+                        .clicked()
+                        && window.search_rx.is_none()
+                        && window.servers.is_none()
+                    {
+                        window.search(ctx);
+                    }
+                });
+                ui.separator();
+                if !window.local {
+                    let exists = self.library.jellyfin.is_some();
+                    let visible = exists && !self.library.jellyfin_hidden;
+                    if exists || self.dialogs.jellyfin.connected() {
+                        ui.horizontal(|ui| {
+                            let label = if visible {
+                                "Hide from sidebar"
+                            } else {
+                                "Show in sidebar"
+                            };
+                            toggle_sidebar = ui.button(label).clicked();
+                            if !visible {
+                                ui.weak("Jellyfin is not shown in Library.");
+                            }
+                        });
+                        ui.separator();
+                    }
+                    add = self.dialogs.jellyfin.panel(ui);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -191,9 +225,11 @@ impl Player {
                         let tracks: Vec<PathBuf> = entries
                             .iter()
                             .filter_map(|entry| match entry {
-                                Entry::Track { url, track } => {
-                                    Some(stream::media_entry(url, track))
-                                }
+                                Entry::Track {
+                                    url,
+                                    track,
+                                    variants,
+                                } => Some(crate::quality::entry(url, track, variants)),
                                 Entry::Folder { .. } => None,
                             })
                             .collect();
@@ -221,7 +257,11 @@ impl Player {
                                                 go = Some((id.clone(), title.clone()));
                                             }
                                         }
-                                        Entry::Track { url, track } => {
+                                        Entry::Track {
+                                            url,
+                                            track,
+                                            variants,
+                                        } => {
                                             let mut text = String::new();
                                             if let Some(number) = track.number {
                                                 text.push_str(&format!("{number:02}  "));
@@ -239,7 +279,9 @@ impl Player {
                                                 .on_hover_text("Double-click to play");
                                             if response.double_clicked() {
                                                 add = Some((
-                                                    vec![stream::media_entry(url, track)],
+                                                    vec![crate::quality::entry(
+                                                        url, track, variants,
+                                                    )],
                                                     true,
                                                 ));
                                             }
@@ -272,11 +314,32 @@ impl Player {
                     window.open(id, title, ctx);
                 }
             });
+        if toggle_sidebar {
+            if self.library.jellyfin.is_some() && !self.library.jellyfin_hidden {
+                self.hide_jellyfin();
+            } else {
+                self.restore_jellyfin(ctx);
+                open = false;
+            }
+        }
         if let Some((paths, play)) = add {
+            if play
+                && self.library.jellyfin == Some(self.library.selected)
+                && let Some(path) = paths.first()
+                && let Some(id) = self.library.playlists[self.library.selected]
+                    .tracks
+                    .iter()
+                    .position(|p| stream::url(p) == stream::url(path))
+                    .and_then(|i| self.library.track_id((self.library.selected, i)))
+            {
+                self.start(id, ctx);
+                return;
+            }
             self.play_first_import |= play;
             self.import(paths, ctx);
         }
         if !open {
+            self.dialogs.jellyfin.close();
             self.media_servers = None;
         }
     }

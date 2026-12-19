@@ -1,5 +1,23 @@
 use crate::*;
 impl Player {
+    pub(crate) fn refresh_sorted_view(&mut self, list: usize, ctx: &egui::Context) {
+        self.track_selection.clear();
+        self.track_anchor = None;
+        if let Some(view) = self.views.remove(&list) {
+            self.views.insert(
+                list,
+                PlaylistView::for_list(view.tracks, &self.library, &self.listening, list),
+            );
+        }
+        if !self.library.shuffle
+            && self.order_list == Some(list)
+            && let Some(id) = self.order_id()
+        {
+            self.plan(id);
+        }
+        self.request_index(list, ctx);
+        self.save_view();
+    }
     pub(crate) fn playlist_panel(&mut self, ctx: &egui::Context, requested_sort: Option<Sort>) {
         let background = self
             .theme_draft
@@ -75,13 +93,25 @@ impl Player {
                 };
                 let (r, response) =
                     ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
-                self.playlist_art.paint(
-                    ui,
-                    r,
-                    playlist,
-                    self.views.get(&list),
-                    self.library.favorites == Some(list),
-                );
+                if playlist.cover == playlist_art::Choice::Auto
+                    && let Some(path) = playlist.service.as_ref().and_then(|s| s.spotify_cover())
+                    && let Some(texture) = self.thumbs.get(ui.ctx(), &path)
+                {
+                    ui.painter().image(
+                        texture,
+                        r,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    self.playlist_art.paint(
+                        ui,
+                        r,
+                        playlist,
+                        self.views.get(&list),
+                        self.library.favorites == Some(list),
+                    );
+                }
                 art = self.playlist_art.dropped(&response);
                 response.context_menu(|ui| {
                     crate::ui::navigation::menu(ui);
@@ -164,38 +194,46 @@ impl Player {
             || old_sort.1 != playlist.descending
             || old_sort.2 != playlist.sort_format
         {
-            self.track_selection.clear();
-            self.track_anchor = None;
-            if let Some(view) = self.views.remove(&list) {
-                self.views.insert(
-                    list,
-                    PlaylistView::for_list(view.tracks, &self.library, &self.listening, list),
-                );
-            }
-            if !self.library.shuffle
-                && self.order_list == Some(list)
-                && let Some(id) = self.order_id()
-            {
-                self.plan(id);
-            }
-            self.request_index(list, ctx);
-            self.save_view();
+            self.refresh_sorted_view(list, ctx);
         }
         if let Some(c) = art {
             self.change_art(list, c);
         }
+        let transport_id = self.transport_id();
         let playlist = &self.library.playlists[list];
-        ui.add_space(6.0);
+
+        ui.add_space(6.);
+        #[cfg(windows)]
+        {
+            let focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F));
+            let (_, changed, _) = Self::search_strip(ui, &mut self.track_search, false, focus);
+            if changed {
+                let wait = Duration::from_millis(80);
+                self.search_deadline = Some(Instant::now() + wait);
+                ctx.request_repaint_after(wait);
+            }
+        }
         if self.indexing.contains_key(&list) {
             ui.weak("Reading track information…");
         }
-        if playlist.tracks.is_empty() {
+        if self.library.jellyfin == Some(list) {
+            if self.dialogs.jellyfin.syncing() {
+                ui.weak("Refreshing Jellyfin library…");
+            } else if playlist.tracks.is_empty() {
+                ui.weak(
+                    "No music found. Right-click Jellyfin to refresh or manage your connection.",
+                );
+            }
+        } else if playlist.tracks.is_empty() {
             ui.label("Drop audio files or folders here.");
         }
         let mut play = None;
         let mut edit = None;
         let mut properties = None;
         let mut find_missing = false;
+        let mut link_audio = None;
+        #[cfg(windows)]
+        let mut video = None;
         let mut folder = None;
         let (album_fill, album_text) = theme.album_colors();
         let view = self.views.get(&list);
@@ -226,60 +264,66 @@ impl Player {
             .as_ref()
             .filter(|cache| !cache.values.is_empty())
         {
+            let expanded = self.facets_expanded;
+            let grid = self.album_grid.enabled && playlist.sort == Sort::Album;
             ui.horizontal(|ui| {
-                let label = if self.facets_expanded {
+                let label = if expanded {
                     "Hide all filters"
                 } else {
                     "All filters"
                 };
-                if ui.small_button(label).clicked() {
-                    expand = Some(!self.facets_expanded);
+                if ui
+                    .selectable_label(expanded, label)
+                    .on_hover_text(format!("{} filter values", cache.values.len()))
+                    .clicked()
+                {
+                    expand = Some(!expanded);
                 }
-                if !self.album_grid.enabled || playlist.sort != Sort::Album {
-                    ui.weak(format!("{} filter values", cache.values.len()));
+                if !expanded && !grid && ui.available_width() > 84.0 {
+                    ui.separator();
+                    // Only one axis is enabled here, so let a normal mouse wheel
+                    // move the row sideways instead of requiring Shift + wheel.
+                    ui.scope(|ui| {
+                        ui.style_mut().always_scroll_the_only_direction = true;
+                        egui::ScrollArea::horizontal()
+                            .auto_shrink([false, false])
+                            .max_height(26.0)
+                            // Wheel and trackpad scrolling stay available; only
+                            // the visible bar is removed from this one-line strip.
+                            .scroll_bar_visibility(
+                                egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for &index in &cache.preview {
+                                        let facet = &cache.values[index];
+                                        if facet_chip(ui, facet, &self.track_search) {
+                                            toggled =
+                                                Some((facet.kind.field(), facet.value.clone()));
+                                        }
+                                    }
+                                });
+                            });
+                    });
                 }
             });
-            if !self.album_grid.enabled || playlist.sort != Sort::Album {
-                // Only one axis is enabled here, so let a normal mouse wheel
-                // move the row sideways instead of requiring Shift + wheel.
-                ui.scope(|ui| {
-                    ui.style_mut().always_scroll_the_only_direction = true;
-                    egui::ScrollArea::horizontal()
-                        .auto_shrink([false, false])
-                        .max_height(26.0)
-                        // Wheel and trackpad scrolling stay available; only
-                        // the visible bar is removed from this one-line strip.
-                        .scroll_bar_visibility(
-                            egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                        )
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for &index in &cache.preview {
-                                    let facet = &cache.values[index];
-                                    if facet_chip(ui, facet, &self.track_search) {
-                                        toggled = Some((facet.kind.field(), facet.value.clone()));
-                                    }
-                                }
-                            });
-                        });
-                });
-            }
-            if self.facets_expanded {
+            if expanded {
+                let row_height = ui
+                    .spacing()
+                    .interact_size
+                    .y
+                    .max(ui.text_style_height(&egui::TextStyle::Button) + 6.);
                 egui::ScrollArea::vertical()
-                    .id_salt("all-facet-filters")
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        for kind in search::FacetKind::ALL {
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(kind.label()).small().strong());
-                            ui.horizontal_wrapped(|ui| {
-                                for facet in cache.values.iter().filter(|facet| facet.kind == kind)
-                                {
-                                    if facet_chip(ui, facet, &self.track_search) {
-                                        toggled = Some((facet.kind.field(), facet.value.clone()));
-                                    }
-                                }
-                            });
+                    .id_salt(("all-facet-filters", list))
+                    .max_height(
+                        (ui.available_height() * 0.45).clamp(row_height, row_height.max(220.0)),
+                    )
+                    .show_rows(ui, row_height, cache.values.len(), |ui, rows| {
+                        for i in rows {
+                            let facet = &cache.values[i];
+                            if filter_row(ui, facet, &self.track_search, row_height) {
+                                toggled = Some((facet.kind.field(), facet.value.clone()));
+                            }
                         }
                     });
             }
@@ -339,6 +383,7 @@ impl Player {
                     ui,
                     &self.library,
                     view,
+                    &self.listening,
                     self.search_results.as_ref().filter(|s| s.list == list),
                 );
                 let paths = |ids: Vec<usize>| {
@@ -380,11 +425,6 @@ impl Player {
         let mut favorite_many = None;
         let mut rate_many: Option<(Vec<usize>, u8)> = None;
         let mut plugin_menu: Option<(usize, String, Vec<usize>)> = None;
-        let plugin_entries: Vec<(usize, Vec<String>)> = self
-            .plugins
-            .menus()
-            .map(|(plugin, items)| (plugin, items.to_vec()))
-            .collect();
         let mut tag_many = None;
         let mut rename_many = None;
         let mut convert_many = None;
@@ -536,10 +576,8 @@ impl Player {
                         continue;
                     };
                     let path = &playlist.tracks[index];
-                    let active = self
-                        .playing
-                        .as_ref()
-                        .is_some_and(|p| self.library.row_is_playing(list, index, p.id));
+                    let active =
+                        transport_id.is_some_and(|id| self.library.row_is_playing(list, index, id));
                     let metadata = view.and_then(|view| view.tracks.get(index));
                     let favorite = self
                         .library
@@ -548,17 +586,21 @@ impl Player {
                     let fields = crate::title_format::Track::new(metadata, path)
                         .with_context(&self.listening, favorite);
                     let custom_title = self.library.title_format.trim();
+                    use std::borrow::Cow;
                     let (title, artist) = if custom_title.is_empty() {
                         let title = metadata
-                            .map(|track| track.title.clone())
-                            .unwrap_or_else(|| file_title(path));
+                            .map(|track| Cow::Borrowed(track.title.as_str()))
+                            .unwrap_or_else(|| Cow::Owned(file_title(path)));
                         let artist = metadata.and_then(|track| {
                             (!track.artist.is_empty() && track.artist != track.album_artist)
-                                .then(|| track.artist.clone())
+                                .then_some(track.artist.as_str())
                         });
                         (title, artist)
                     } else {
-                        (self.formats.get(custom_title).format(&fields), None)
+                        (
+                            Cow::Owned(self.formats.get(custom_title).format(&fields)),
+                            None,
+                        )
                     };
                     let extra: Vec<(String, f32, bool)> = self
                         .library
@@ -572,12 +614,28 @@ impl Player {
                             )
                         })
                         .collect();
-                    let title = if metadata.is_some_and(|t| t.missing) {
-                        format!("Missing · {title}")
+                    #[cfg(windows)]
+                    let youtube = crate::services::eligible(path)
+                        || ((metadata.is_some_and(|t| t.missing)
+                            || (active && self.dialogs.services.embedded.video()))
+                            && playlist
+                                .service
+                                .as_ref()
+                                .is_some_and(|s| s.youtube_fallbacks.contains_key(path)));
+                    #[cfg(not(windows))]
+                    let youtube = false;
+                    let title = if youtube {
+                        title
+                    } else if crate::services::unavailable(path)
+                        && !(cfg!(windows) && crate::services::widget_track(path).is_some())
+                    {
+                        Cow::Owned(format!("Unmatched · {title}"))
+                    } else if metadata.is_some_and(|t| t.missing) {
+                        Cow::Owned(format!("Missing · {title}"))
                     } else {
                         title
                     };
-                    let artist_filter = artist.as_deref().map(|value| {
+                    let artist_filter = artist.map(|value| {
                         (
                             value,
                             search::query_has_clause(&self.track_search, "artist", value),
@@ -599,12 +657,13 @@ impl Player {
                             active,
                             selected,
                             header: false,
+                            youtube,
                         },
                         Some(path),
                         show_art.then(|| self.thumbs.get(ctx, path)),
                         artist_filter,
                     );
-                    if artist_clicked && let Some(value) = artist.as_deref() {
+                    if artist_clicked && let Some(value) = artist {
                         self.track_search =
                             search::toggle_clause(&self.track_search, "artist", value);
                     }
@@ -632,13 +691,13 @@ impl Player {
                     if ui.is_rect_visible(heart_rect)
                         && let Some(id) = self.library.track_id((list, index))
                     {
-                        let heart = if self.library.is_favorite_id(id) {
-                            RichText::new("♥").color(egui::Color32::from_rgb(255, 96, 128))
-                        } else {
-                            RichText::new("♡").weak()
-                        };
-                        let heart_response =
-                            ui.place(heart_rect, egui::Button::new(heart).frame(false));
+                        let heart_response = ui.place(
+                            heart_rect,
+                            crate::playlist_art::favorite_button(
+                                self.library.is_favorite_id(id),
+                                13.,
+                            ),
+                        );
                         heart_hit = heart_response.hovered();
                         if heart_response.on_hover_text("Toggle favorite").clicked() {
                             favorite_many = Some(vec![index]);
@@ -667,33 +726,34 @@ impl Player {
                     if response.double_clicked() && !heart_hit && !artist_clicked {
                         play = Some(index);
                     }
-                    let mut targets: Vec<_> = if selected {
-                        self.track_selection.iter().copied().collect()
-                    } else {
-                        vec![index]
-                    };
-                    targets.retain(|target| *target < playlist.tracks.len());
-                    if targets.is_empty() {
-                        targets.push(index);
-                    }
-                    let suffix = if targets.len() > 1 {
-                        format!(" · {} tracks", targets.len())
-                    } else {
-                        String::new()
-                    };
-                    // File tools skip radio streams; a stream alone shows none.
-                    let files: Vec<usize> = targets
-                        .iter()
-                        .copied()
-                        .filter(|&target| !crate::stream::is_stream(&playlist.tracks[target]))
-                        .collect();
-                    let file_suffix = if files.len() > 1 {
-                        format!(" · {} tracks", files.len())
-                    } else {
-                        String::new()
-                    };
-                    let row_is_stream = crate::stream::is_stream(path);
+                    // Selection can span the entire library. Resolve it only for the open menu.
                     response.context_menu(|ui| {
+                        let mut targets: Vec<_> = if selected {
+                            self.track_selection.iter().copied().collect()
+                        } else {
+                            vec![index]
+                        };
+                        targets.retain(|target| *target < playlist.tracks.len());
+                        if targets.is_empty() {
+                            targets.push(index);
+                        }
+                        let suffix = if targets.len() > 1 {
+                            format!(" · {} tracks", targets.len())
+                        } else {
+                            String::new()
+                        };
+                        // File tools skip radio streams; a stream alone shows none.
+                        let files: Vec<usize> = targets
+                            .iter()
+                            .copied()
+                            .filter(|&target| !crate::stream::is_stream(&playlist.tracks[target]))
+                            .collect();
+                        let file_suffix = if files.len() > 1 {
+                            format!(" · {} tracks", files.len())
+                        } else {
+                            String::new()
+                        };
+                        let row_is_stream = crate::stream::is_stream(path);
                         crate::ui::navigation::menu(ui);
                         let heading = if targets.len() > 1 {
                             format!("{} selected tracks", targets.len())
@@ -705,6 +765,22 @@ impl Player {
                             ui.add(egui::Label::new(RichText::new(heading).strong()).truncate());
                         });
                         ui.separator();
+                        #[cfg(windows)]
+                        if youtube && ui.button("Link YouTube video…").clicked() {
+                            video = self.library.track_id((list, index));
+                            ui.close();
+                        }
+                        if let Some(url) = crate::services::track_link(path) {
+                            ui.hyperlink_to("View on Spotify", url);
+                        }
+                        if crate::services::unavailable(path)
+                            && ui.button("Link local audio file…").clicked()
+                        {
+                            ui.close();
+                            if let Some(id) = self.library.track_id((list, index)) {
+                                link_audio = Some((id, path.clone()));
+                            }
+                        }
                         if ui.button(format!("Add to Play Queue{suffix}")).clicked() {
                             enqueue_many = Some(targets.clone());
                             ui.close();
@@ -730,20 +806,24 @@ impl Player {
                                 ui.close();
                             }
                         });
-                        if !plugin_entries.is_empty() {
+                        let mut plugin_entries = self.plugins.menus().peekable();
+                        if plugin_entries.peek().is_some() {
                             ui.menu_button("Plugins", |ui| {
-                                for (plugin, items) in &plugin_entries {
+                                for (plugin, items) in plugin_entries {
                                     for item in items {
                                         if ui.button(item).clicked() {
                                             plugin_menu =
-                                                Some((*plugin, item.clone(), targets.clone()));
+                                                Some((plugin, item.clone(), targets.clone()));
                                             ui.close();
                                         }
                                     }
                                 }
                             });
                         }
-                        if row_is_stream && ui.button("Copy stream address").clicked() {
+                        if row_is_stream
+                            && !crate::services::unavailable(path)
+                            && ui.button("Copy stream address").clicked()
+                        {
                             ui.ctx().copy_text(crate::stream::url(path).to_owned());
                             ui.close();
                         }
@@ -961,6 +1041,17 @@ impl Player {
         if let Some(path) = properties {
             self.open_track_properties(path, ctx);
         }
+        #[cfg(windows)]
+        if let Some(id) = video {
+            self.edit_video(id);
+        }
+        if let Some((id, old)) = link_audio
+            && let Some(file) = rfd::FileDialog::new()
+                .add_filter("Audio", &crate::library::dialog_extensions(true))
+                .pick_file()
+        {
+            self.apply_relinks(vec![(id, old, file)], ctx);
+        }
         if find_missing {
             self.find_missing(list, ctx);
         }
@@ -1097,14 +1188,83 @@ fn column_header(
     }
 }
 
-/// One clickable filter chip. Clicking an already active chip removes its
-/// clause from the search query again.
+fn filter_row(ui: &mut egui::Ui, facet: &search::Facet, query: &str, height: f32) -> bool {
+    let active = search::query_has_clause(query, facet.kind.field(), &facet.value);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            format!("{}: {}", facet.kind.label(), facet.value),
+        )
+    });
+    let painter = ui.painter_at(rect);
+    let v = ui.visuals();
+    if active || response.hovered() || response.has_focus() {
+        painter.rect_filled(
+            rect,
+            v.widgets.inactive.corner_radius,
+            if active {
+                v.selection.bg_fill
+            } else {
+                v.widgets.hovered.weak_bg_fill
+            },
+        );
+    }
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let mut x = rect.left() + 8.;
+    let mut right = rect.right() - 8.;
+    if width > font.size * 14. {
+        painter.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            facet.kind.label(),
+            small.clone(),
+            v.weak_text_color(),
+        );
+        x += font.size * 4.5;
+        right = painter
+            .text(
+                egui::pos2(right, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                facet.count.to_string(),
+                small,
+                v.weak_text_color(),
+            )
+            .left()
+            - 10.;
+    }
+    let ink = if active {
+        v.selection.stroke.color
+    } else {
+        v.text_color()
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(facet.value.clone(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(1.));
+    let text = painter.layout_job(job);
+    painter.galley(
+        egui::pos2(x, rect.center().y - text.size().y / 2.),
+        text,
+        ink,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            ui.label(facet.clause());
+        })
+        .clicked()
+}
+
 fn facet_chip(ui: &mut egui::Ui, facet: &search::Facet, query: &str) -> bool {
-    let clause = facet.clause();
     let active = search::query_has_clause(query, facet.kind.field(), &facet.value);
     let label = format!("{}: {} · {}", facet.kind.label(), facet.value, facet.count);
     ui.selectable_label(active, label)
-        .on_hover_text(format!("Filter: {clause}\nClick again to remove"))
+        .on_hover_ui(|ui| {
+            ui.label(format!("Filter: {}\nClick again to remove", facet.clause()));
+        })
         .clicked()
 }
 

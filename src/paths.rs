@@ -11,6 +11,24 @@ use std::{
     sync::OnceLock,
 };
 
+/// Mounted and extracted AppImages both run from a temporary directory.
+pub(crate) fn appimage() -> Option<&'static Path> {
+    static IMAGE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            if !cfg!(target_os = "linux") {
+                return None;
+            }
+            let directory = PathBuf::from(std::env::var_os("APPDIR")?);
+            let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+            (image.is_absolute()
+                && directory.is_absolute()
+                && std::env::current_exe().ok()?.starts_with(directory))
+            .then_some(image)
+        })
+        .as_deref()
+}
+
 /// File next to the EXE that switches portable mode on.
 pub const PORTABLE_MARKER: &str = "portable.txt";
 /// Folder next to the EXE that holds the data in portable mode.

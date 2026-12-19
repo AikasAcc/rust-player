@@ -390,6 +390,12 @@ impl StreamSource {
 enum Inner {
     Stream(Box<StreamSource>),
     Symphonia(SymphoniaSource),
+    Transcoded {
+        source: SymphoniaSource,
+        path: PathBuf,
+        rate: u32,
+        initial: Option<Duration>,
+    },
     Ape(Box<super::ape::ApeSource>),
     Dsd(Box<super::dsd::DsdSource>),
     Dop(Box<super::dsd::DopSource>),
@@ -405,6 +411,7 @@ pub struct Source {
     pub duration: Option<Duration>,
     /// An internet radio stream: no duration, no seeking.
     pub live: bool,
+    pub media_bytes: Option<u64>,
 }
 
 impl Source {
@@ -414,6 +421,12 @@ impl Source {
     }
 
     pub fn open_with_options(path: &Path, options: OutputOptions) -> Result<Self, String> {
+        if crate::services::unavailable(path) {
+            return Err(
+                "No matching local or Jellyfin track. Right-click the song and choose Link local audio file."
+                    .into(),
+            );
+        }
         if crate::stream::is_media(path) {
             return Self::open_media(path);
         }
@@ -513,6 +526,7 @@ impl Source {
             info,
             duration: self.duration,
             live: false,
+            media_bytes: None,
         };
         if cue {
             source.remaining_frames = Some(0);
@@ -524,10 +538,33 @@ impl Source {
         Ok(source)
     }
 
+    pub(super) fn transcode(path: &Path, rate: u32, position: Duration) -> Result<Self, String> {
+        let data = crate::jellyfin::transcode(path, rate, position)?;
+        let reader = symphonia::core::io::ReadOnlySource::new(data);
+        let stream = MediaSourceStream::new(Box::new(reader), MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        hint.with_extension("mp3");
+        let format = probe(stream, &hint)?;
+        let (source, info, _) = symphonia_source(format, false, None)?;
+        let duration = crate::stream::media(path).and_then(|m| m.duration);
+        Self::finish(
+            Inner::Transcoded {
+                source,
+                path: path.to_owned(),
+                rate,
+                initial: (!position.is_zero()).then_some(position),
+            },
+            info,
+            duration,
+            None,
+        )
+    }
+
     /// A track on a media server: a file read over HTTP, with seeking.
     fn open_media(path: &Path) -> Result<Self, String> {
         let url = crate::stream::url(path);
         let file = crate::http_file::HttpFile::open(url)?;
+        let bytes = symphonia::core::io::MediaSource::byte_len(&file);
         let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         if let Some(extension) = url
@@ -541,7 +578,9 @@ impl Source {
         }
         let reader = probe(stream, &hint)?;
         let (source, info, duration) = symphonia_source(reader, false, None)?;
-        Self::finish(Inner::Symphonia(source), info, duration, None)
+        let mut decoded = Self::finish(Inner::Symphonia(source), info, duration, None)?;
+        decoded.media_bytes = bytes;
+        Ok(decoded)
     }
 
     fn open_stream(path: &Path) -> Result<Self, String> {
@@ -557,6 +596,7 @@ impl Source {
             info,
             duration: None,
             live: true,
+            media_bytes: None,
         })
     }
 
@@ -593,6 +633,7 @@ impl Source {
             info,
             duration,
             live: false,
+            media_bytes: None,
         };
         // APE and WavPack take absolute sample positions; CUE offsets are
         // applied by the common `Source::seek` path.
@@ -613,6 +654,26 @@ impl Source {
         match &mut self.inner {
             Inner::Stream(_) if position.is_zero() => Ok(()),
             Inner::Stream(_) => Err("A live stream cannot jump to another position.".into()),
+            Inner::Transcoded {
+                source,
+                path,
+                rate,
+                initial,
+            } => {
+                // The initial HTTP request already starts at the resume offset.
+                if initial.take() == Some(position) {
+                    return Ok(());
+                }
+                let next = Self::transcode(path, *rate, position)?;
+                if next.info.rate != self.info.rate || next.info.channels != self.info.channels {
+                    return Err("Jellyfin changed audio format during seek.".into());
+                }
+                let Inner::Transcoded { source: new, .. } = next.inner else {
+                    unreachable!()
+                };
+                *source = new;
+                Ok(())
+            }
             Inner::Symphonia(source) => source.seek(position, &self.info, cue),
             Inner::Ape(source) => source.seek(position),
             Inner::Dsd(source) => source.seek(position),
@@ -631,7 +692,9 @@ impl Source {
         }
         let samples = match &mut self.inner {
             Inner::Stream(source) => source.next(&self.info, scratch)?.map(Cow::Owned),
-            Inner::Symphonia(source) => source.next(&self.info, scratch)?.map(Cow::Borrowed),
+            Inner::Symphonia(source) | Inner::Transcoded { source, .. } => {
+                source.next(&self.info, scratch)?.map(Cow::Borrowed)
+            }
             Inner::Ape(source) => source.next()?.map(Cow::Owned),
             Inner::Dsd(source) => source.next()?.map(Cow::Owned),
             Inner::Dop(source) => source.next()?.map(Cow::Owned),

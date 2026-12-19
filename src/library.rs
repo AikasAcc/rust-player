@@ -2,7 +2,7 @@ use lofty::{file::TaggedFileExt, prelude::Accessor, tag::ItemKey};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -61,6 +61,17 @@ fn components_key(path: &Path) -> String {
     value
 }
 
+// Catalog IDs are case-sensitive. The fragment holds display metadata and
+// artwork, which can differ between a search result and an album row.
+fn favorite_key(path: &Path) -> String {
+    if let Some(s) = path
+        .to_str()
+        .filter(|s| s.starts_with("https://music-service.invalid/catalog/video/"))
+    {
+        return s.split('#').next().unwrap_or(s).to_owned();
+    }
+    path_key(path)
+}
 /// Compare paths the way the target filesystem does. On Windows, letter case
 /// and separator style do not distinguish a path; on other platforms they do.
 pub fn same_path(a: &Path, b: &Path) -> bool {
@@ -147,6 +158,8 @@ pub struct Playlist {
     /// Folder whose new audio files are added to this playlist.
     #[serde(default)]
     pub watch_folder: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::services::Link>,
     #[serde(default)]
     pub cover: crate::playlist_art::Choice,
 }
@@ -236,7 +249,27 @@ impl TrackInfo {
         let title = key(&self.title, 0);
         match sort {
             Sort::Artist => (key(&self.artist, 0), Cow::Borrowed(""), title),
-            Sort::Album => (key(&self.album, 1), key(&self.album_artist, 0), title),
+            Sort::Album => {
+                let album = key(&self.album, 1);
+                let album = match album {
+                    Cow::Borrowed(s) => Cow::Borrowed(s.trim()),
+                    Cow::Owned(s) if s.trim().len() == s.len() => Cow::Owned(s),
+                    Cow::Owned(s) => Cow::Owned(s.trim().to_owned()),
+                };
+                let credit = if self.album_artist.trim().is_empty() {
+                    Cow::Owned(self.artist.to_lowercase())
+                } else {
+                    key(&self.album_artist, 0)
+                };
+                let lead = match credit {
+                    Cow::Borrowed(s) => Cow::Borrowed(crate::album_labels::lead(s)),
+                    Cow::Owned(s) if crate::album_labels::lead(&s).len() == s.len() => {
+                        Cow::Owned(s)
+                    }
+                    Cow::Owned(s) => Cow::Owned(crate::album_labels::lead(&s).to_owned()),
+                };
+                (album, lead, title)
+            }
             _ => (title, Cow::Borrowed(""), Cow::Borrowed("")),
         }
     }
@@ -442,11 +475,90 @@ pub enum PlaylistRow {
     Track(usize),
 }
 
+/// Conservative byte filter. Collisions only cause an extra exact comparison.
+/// Empty keys still need the path-based evaluator.
+pub fn byte_mask(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(0, |bits, &byte| bits | 1_u32.wrapping_shl(byte as u32))
+}
+
+fn row_masks(rows: &[PlaylistRow], tracks: &[TrackInfo]) -> Vec<u32> {
+    if tracks.len() < 256 {
+        return Vec::new();
+    }
+    rows.iter()
+        .map(|row| match row {
+            PlaylistRow::Album(_) => u32::MAX,
+            PlaylistRow::Track(index) => {
+                let key = &tracks[*index].search_key;
+                if key.is_empty() {
+                    u32::MAX
+                } else {
+                    byte_mask(key.as_bytes())
+                }
+            }
+        })
+        .collect()
+}
+
 pub struct PlaylistView {
+    pub search_masks: Vec<u32>,
     pub art: crate::playlist_art::Summary,
     pub tracks: Vec<TrackInfo>,
     pub order: Vec<usize>,
     pub rows: Vec<PlaylistRow>,
+}
+
+/// A folder import may already be in album/disc/track order. Only skip
+/// key allocation when adjacent pairs establish the order unambiguously.
+/// Any tie needing title or artist sorting falls back to the full stable sort.
+fn in_album_order(tracks: &[TrackInfo], descending: bool) -> bool {
+    tracks.is_sorted_by(|a, b| {
+        let left = a.album.trim();
+        let right = b.album.trim();
+        if left.is_empty() || right.is_empty() {
+            return false;
+        }
+        if left != right {
+            let comparison = left.to_lowercase().cmp(&right.to_lowercase());
+            return if descending {
+                comparison.is_gt()
+            } else {
+                comparison.is_lt()
+            };
+        }
+        let credit_matches = if a.album_artist.trim().is_empty() {
+            b.album_artist.trim().is_empty() && a.artist == b.artist
+        } else {
+            a.album_artist == b.album_artist
+        };
+        credit_matches
+            && (a.disc.unwrap_or(1), a.number.unwrap_or(u32::MAX))
+                < (b.disc.unwrap_or(1), b.number.unwrap_or(u32::MAX))
+    })
+}
+
+#[test]
+fn album_order_shortcut_defers_ties_and_mixed_credits_to_sort() {
+    let make = |album: &str, number: u32| TrackInfo {
+        album: album.into(),
+        number: Some(number),
+        artist: "A".into(),
+        ..Default::default()
+    };
+    let mut tracks = vec![make(" First ", 1), make("First", 2), make("Second", 1)];
+    assert!(in_album_order(&tracks, false));
+    assert!(!in_album_order(&tracks, true));
+    tracks[1].number = Some(1);
+    assert!(!in_album_order(&tracks, false));
+    tracks[1].number = Some(2);
+    tracks[1].artist = "B".into();
+    assert!(!in_album_order(&tracks, false));
+    tracks.swap(0, 2);
+    assert!(!in_album_order(&tracks, false));
+    assert!(in_album_order(&[make("Z", 1), make("A", 1)], true));
+    assert!(!in_album_order(&[make("a", 1), make("A", 1)], true));
 }
 
 impl PlaylistView {
@@ -473,14 +585,11 @@ impl PlaylistView {
         let needs_favorites = library.group_format.contains("favorite")
             || (playlist.sort == Sort::Format && playlist.sort_format.contains("favorite"));
         let favorite: Vec<bool> = if needs_favorites {
-            // Both the original row and its copy in Favorites count. Build
-            // membership once instead of scanning both lists for every row.
-            let mut ids: std::collections::HashSet<_> =
-                library.favorite_ids.iter().flatten().copied().collect();
-            if let Some(list) = library.favorites.and_then(|i| library.playlists.get(i)) {
-                ids.extend(list.ids.iter().copied());
-            }
-            playlist.ids.iter().map(|id| ids.contains(id)).collect()
+            playlist
+                .ids
+                .iter()
+                .map(|&id| library.is_favorite_id(id))
+                .collect()
         } else {
             Vec::new()
         };
@@ -545,7 +654,9 @@ impl PlaylistView {
                 (Some(a), Some(b)) => a.cmp(&b),
                 (a, b) => a.is_none().cmp(&b.is_none()),
             });
-        } else if sort != Sort::Added {
+        } else if sort != Sort::Added
+            && !(sort == Sort::Album && in_album_order(&tracks, descending))
+        {
             let keys: Vec<_> = tracks.iter().map(|track| track.sort_keys(sort)).collect();
             order.sort_by(|&left, &right| {
                 let (a, artist_a, title_a) = &keys[left];
@@ -579,10 +690,11 @@ impl PlaylistView {
         let group = (!spec.group_format.trim().is_empty())
             .then(|| crate::title_format::Script::parse(spec.group_format).ok())
             .flatten();
+        let labels = crate::album_labels::Labels::new(tracks.iter(), false);
         if let Some(group) = group {
             let mut previous = String::new();
             for &index in &order {
-                let label = group.format(&fields(index));
+                let label = group.format(&labels.fields(&tracks[index], &fields(index), false));
                 if !label.trim().is_empty() && previous.trim() != label.trim() {
                     rows.push(PlaylistRow::Album(label.trim().to_owned()));
                 }
@@ -590,6 +702,7 @@ impl PlaylistView {
                 rows.push(PlaylistRow::Track(index));
             }
             return Self {
+                search_masks: row_masks(&rows, &tracks),
                 tracks,
                 order,
                 rows,
@@ -599,7 +712,7 @@ impl PlaylistView {
         let mut previous: Option<(&str, &str)> = None;
         for &index in &order {
             let track = &tracks[index];
-            let album = (track.album.as_str(), track.album_artist.as_str());
+            let album = (track.album.trim(), labels.artist(track));
             let same = previous.is_some_and(|(name, artist)| {
                 name.eq_ignore_ascii_case(album.0) && artist.eq_ignore_ascii_case(album.1)
             });
@@ -615,6 +728,7 @@ impl PlaylistView {
             rows.push(PlaylistRow::Track(index));
         }
         Self {
+            search_masks: row_masks(&rows, &tracks),
             tracks,
             order,
             rows,
@@ -638,6 +752,10 @@ pub struct Library {
     /// Favorites rows per normalized path. Derived the same way.
     #[serde(skip)]
     favorite_paths: HashMap<String, Vec<usize>>,
+    /// Source IDs for the hearts on visible rows. Favorites copies are
+    /// already indexed by playlist in locations.
+    #[serde(skip)]
+    favorite_sources: HashSet<TrackId>,
     pub media_keys: bool,
     pub audio_setup_done: bool,
     pub restore_last_track: bool,
@@ -665,6 +783,23 @@ pub struct Library {
     /// UPnP media server and renderer. Both off by default.
     pub dlna: crate::dlna::Settings,
     pub favorites: Option<usize>,
+    /// Read-only, cached server library. Separate from ordinary playlists.
+    pub jellyfin: Option<usize>,
+    #[serde(default)]
+    pub jellyfin_hidden: bool,
+    #[serde(default)]
+    pub service_collapsed: [bool; 3],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spotify_shortcuts: Vec<(String, String)>,
+
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub youtube_links: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub prefer_music_videos: bool,
+    #[serde(default)]
+    pub hidden_service_lists: [std::collections::BTreeSet<String>; 3],
+    #[serde(default)]
+    pub jellyfin_quality: crate::quality::Quality,
     /// Source TrackId for each entry of the Favorites playlist.
     /// `None` marks a legacy entry that is still matched by path.
     #[serde(default)]
@@ -677,6 +812,8 @@ pub struct Library {
     pub show_update_button: bool,
     pub dismissed_update: Option<String>,
     pub track_artwork: bool,
+    #[serde(default)]
+    pub queue_artwork: bool,
     /// Title-format expression for the title column; empty keeps the
     /// built-in title with its artist link.
     pub title_format: String,
@@ -733,6 +870,8 @@ pub struct Library {
     pub spectrum_smooth: bool,
     #[serde(default)]
     pub reduce_motion: bool,
+    #[serde(default)]
+    pub window_corners: crate::window_chrome::Corners,
     /// Draw the track's waveform in the seekbar. Off by default.
     pub waveform_seekbar: bool,
     /// Seconds two tracks overlap on an automatic change; 0 is off. Tracks
@@ -747,10 +886,14 @@ pub struct Library {
     pub selected: usize,
     pub shuffle: bool,
     pub discord_enabled: bool,
+    #[serde(default)]
+    pub discord_local_upload: bool,
     pub lastfm_enabled: bool,
     pub lastfm_now_playing: bool,
     pub discord_id: String,
     pub online_artwork: bool,
+    #[serde(default)]
+    pub deezer_artwork: bool,
     pub online_lyrics: bool,
     /// Write lyrics found online next to the track without asking. Off by
     /// default; an existing sidecar is never replaced.
@@ -765,6 +908,7 @@ impl Default for Library {
             locations: Default::default(),
             path_sources: HashMap::new(),
             favorite_paths: HashMap::new(),
+            favorite_sources: HashSet::new(),
             media_keys: true,
             audio_setup_done: false,
             restore_last_track: true,
@@ -786,6 +930,14 @@ impl Default for Library {
             remote: Default::default(),
             dlna: Default::default(),
             favorites: None,
+            jellyfin: None,
+            jellyfin_hidden: false,
+            service_collapsed: [false; 3],
+            spotify_shortcuts: Vec::new(),
+            youtube_links: Default::default(),
+            prefer_music_videos: false,
+            hidden_service_lists: Default::default(),
+            jellyfin_quality: Default::default(),
             favorite_ids: Vec::new(),
             volume: 0.7,
             muted: false,
@@ -795,6 +947,7 @@ impl Default for Library {
             show_update_button: true,
             dismissed_update: None,
             track_artwork: false,
+            queue_artwork: false,
             title_format: String::new(),
             columns: Vec::new(),
             group_format: String::new(),
@@ -819,6 +972,7 @@ impl Default for Library {
             spectrum_fast: false,
             spectrum_smooth: false,
             reduce_motion: false,
+            window_corners: Default::default(),
             waveform_seekbar: false,
             crossfade_seconds: 0,
             layout: Default::default(),
@@ -835,15 +989,18 @@ impl Default for Library {
                 smart_query: None,
                 album_list: false,
                 watch_folder: None,
+                service: None,
                 cover: Default::default(),
             }],
             selected: 0,
             shuffle: false,
             discord_enabled: false,
+            discord_local_upload: false,
             lastfm_enabled: false,
             lastfm_now_playing: false,
             discord_id: String::new(),
             online_artwork: false,
+            deezer_artwork: false,
             online_lyrics: false,
             auto_save_lyrics: false,
             fallback_asset: String::new(),
@@ -879,6 +1036,15 @@ impl Library {
             .unwrap_or(0);
         let mut path_sources = HashMap::with_capacity(largest);
         let mut favorite_paths = HashMap::new();
+        if let Some(fav) = self.favorites.and_then(|i| self.playlists.get(i)) {
+            for (i, path) in fav.tracks.iter().enumerate() {
+                favorite_paths
+                    .entry(favorite_key(path))
+                    .or_insert_with(Vec::new)
+                    .push(i);
+            }
+        }
+        let mut sources = HashSet::new();
         // Only old or damaged playlists need the set of IDs reserved for later rows.
         for (list, playlist) in self.playlists.iter_mut().enumerate() {
             let mut reserved = None;
@@ -912,21 +1078,20 @@ impl Library {
                     locations.insert(id, position);
                     id
                 };
-                if Some(list) == self.favorites {
-                    favorite_paths
-                        .entry(path_key(path))
-                        .or_insert_with(Vec::new)
-                        .push(index);
-                } else {
-                    path_sources
-                        .entry(path_key(path).into_boxed_str())
-                        .or_insert(id);
+                if Some(list) != self.favorites {
+                    let key = favorite_key(path);
+                    if !favorite_paths.is_empty() && favorite_paths.contains_key(&key) {
+                        sources.insert(id);
+                    }
+                    path_sources.entry(key.into_boxed_str()).or_insert(id);
                 }
             }
         }
         self.locations = locations;
         self.path_sources = path_sources;
         self.favorite_paths = favorite_paths;
+        sources.extend(self.favorite_ids.iter().flatten().copied());
+        self.favorite_sources = sources;
     }
 
     /// Stable identity of a playlist entry. Never derived from the path.
@@ -973,7 +1138,7 @@ impl Library {
     pub fn sidebar_playlists(&self) -> Vec<usize> {
         self.sidebar_order()
             .into_iter()
-            .filter(|&index| Some(index) != self.favorites)
+            .filter(|&index| Some(index) != self.favorites && Some(index) != self.jellyfin)
             .collect()
     }
 
@@ -1039,6 +1204,14 @@ impl Library {
         }
         data.selected = data.selected.min(data.playlists.len() - 1);
         data.favorites = data.favorites.filter(|&index| index < data.playlists.len());
+        data.jellyfin = data.jellyfin.filter(|&i| {
+            Some(i) != data.favorites
+                && data
+                    .playlists
+                    .get(i)
+                    .is_some_and(|p| p.tracks.iter().all(|path| crate::jellyfin::is_entry(path)))
+        });
+        data.favorite_ids.clear();
         data.rebuild_locations();
         data.migrate_favorite_ids();
         Ok(data)
@@ -1082,6 +1255,7 @@ impl Library {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         });
         self.favorites = Some(index);
@@ -1089,7 +1263,7 @@ impl Library {
     }
 
     fn source_id(&self, path: &Path) -> Option<TrackId> {
-        self.path_sources.get(path_key(path).as_str()).copied()
+        self.path_sources.get(favorite_key(path).as_str()).copied()
     }
 
     pub fn migrate_favorite_ids(&mut self) {
@@ -1114,11 +1288,10 @@ impl Library {
     }
 
     pub fn is_favorite_id(&self, id: TrackId) -> bool {
-        self.favorite_ids.contains(&Some(id))
-            || self
-                .favorites
-                .and_then(|index| self.playlists.get(index))
-                .is_some_and(|playlist| playlist.ids.contains(&id))
+        self.favorites.is_some_and(|list| {
+            self.favorite_sources.contains(&id)
+                || self.locate(id).is_some_and(|(owner, _)| owner == list)
+        })
     }
 
     /// A row is active when it is the playing entry itself or the Favorites
@@ -1139,7 +1312,7 @@ impl Library {
             .source_id(path)
             .map(|id| self.favorite_id_entries(id))
             .unwrap_or_default();
-        if let Some(indexed) = self.favorite_paths.get(&path_key(path)) {
+        if let Some(indexed) = self.favorite_paths.get(&favorite_key(path)) {
             for &entry in indexed {
                 if !entries.contains(&entry) {
                     entries.push(entry);
@@ -1150,9 +1323,12 @@ impl Library {
         entries
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub fn is_favorite(&self, path: &Path) -> bool {
-        !self.favorite_entries(path).is_empty()
+        self.favorite_paths.contains_key(&favorite_key(path))
+            || self
+                .source_id(path)
+                .is_some_and(|id| self.favorite_sources.contains(&id))
     }
 
     pub fn add_favorite(&mut self, path: &Path) {
@@ -1192,6 +1368,7 @@ impl Library {
         false
     }
 
+    #[cfg(test)]
     pub fn toggle_favorite_id(&mut self, id: TrackId) -> bool {
         let entries = self.favorite_id_entries(id);
         if !entries.is_empty() {
@@ -1542,6 +1719,15 @@ impl Media {
                 "cover.png",
                 "folder.png",
                 "front.jpg",
+                "front.png",
+                "cover.jpeg",
+                "folder.jpeg",
+                "front.jpeg",
+                "cover.webp",
+                "folder.webp",
+                "front.webp",
+                "album.jpg",
+                "album.png",
             ]
             .iter()
             .find_map(|name| fs::read(dir.join(name)).ok());
@@ -1577,6 +1763,41 @@ mod view_format_tests {
             album: album.into(),
             album_artist: artist.into(),
             ..TrackInfo::default()
+        }
+    }
+
+    #[test]
+    fn album_sort_keeps_guest_tracks_in_disc_order_and_tags_intact() {
+        let mut tracks = vec![
+            track("B", "Eternal Grey", "Band; Chris"),
+            track("C", "Eternal Grey", "Band"),
+            track("A", "Eternal Grey", "Band; Zed"),
+            track("D", "Eternal Grey", "Other"),
+        ];
+        tracks[0].number = Some(2);
+        tracks[1].disc = Some(2);
+        tracks[2].number = Some(1);
+        for t in &mut tracks {
+            t.prepare_search(Path::new("x.flac"));
+        }
+        for group_format in ["", "%album artist% - %album%"] {
+            for descending in [false, true] {
+                let view = PlaylistView::build_with(
+                    tracks.clone(),
+                    &ViewSpec {
+                        sort: Sort::Album,
+                        descending,
+                        group_format,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(view.order, [2, 0, 1, 3]);
+                assert_eq!(view.rows.len(), 6);
+                assert!(
+                    matches!(&view.rows[0],PlaylistRow::Album(s) if s.starts_with("Band ") && !s.contains(';'))
+                );
+                assert_eq!(view.tracks[0].album_artist, "Band; Chris");
+            }
         }
     }
 
@@ -2090,6 +2311,7 @@ mod tests {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
         });
 

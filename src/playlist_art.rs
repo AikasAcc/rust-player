@@ -302,6 +302,99 @@ impl crate::Player {
         }
     }
 }
+// Rasterize the two lobes and the tip as a single silhouette. Sampling
+// coverage at device resolution avoids seams between overlapping primitives.
+fn heart_mask(size: usize) -> ColorImage {
+    let mut image = ColorImage::filled([size, size], Color32::TRANSPARENT);
+    let scale = 2.0 / (size * 8) as f32;
+    for y in 0..size {
+        for x in 0..size.div_ceil(2) {
+            let mut covered = 0u32;
+            for dy in 0..8 {
+                let v = (y * 8 + dy) as f32 * scale + scale * 0.5 - 1.;
+                for dx in 0..8 {
+                    let u = (1. - ((x * 8 + dx) as f32 + 0.5) * scale).abs();
+                    let inside = if v < 0.07 {
+                        (u - 0.39).powi(2) + (v + 0.32).powi(2) <= 0.3042
+                    } else {
+                        u + v <= 0.85
+                    };
+                    covered += u32::from(inside);
+                }
+            }
+            let color = Color32::from_white_alpha(((covered * 255 + 32) / 64) as u8);
+            image[(x, y)] = color;
+            image[(size - 1 - x, y)] = color;
+        }
+    }
+    image
+}
+
+pub(crate) fn favorite_button(selected: bool, side: f32) -> impl egui::Widget {
+    move |ui: &mut egui::Ui| {
+        let (rect, response) =
+            ui.allocate_exact_size(egui::Vec2::splat(side + 8.), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                selected,
+                if selected {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                },
+            )
+        });
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            let scale = painter.pixels_per_point();
+            // Keep the full click target. Only shrink the transport and mini-player glyphs.
+            let glyph = if side >= 16. { side - 2. } else { side };
+            let pixels = (glyph * scale).round().clamp(10., 128.) as usize;
+            let id = egui::Id::new(("track heart", pixels, selected));
+            let mask = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<TextureHandle>(id))
+                .unwrap_or_else(|| {
+                    let mut image = heart_mask(pixels);
+                    if !selected {
+                        let inset = (pixels / 10).max(1);
+                        let inner = heart_mask(pixels - 2 * inset);
+                        for y in 0..inner.height() {
+                            for x in 0..inner.width() {
+                                let pos = (x + inset, y + inset);
+                                image[pos] = Color32::from_white_alpha(
+                                    image[pos].a().saturating_sub(inner[(x, y)].a()),
+                                );
+                            }
+                        }
+                    }
+                    let mask =
+                        ui.ctx()
+                            .load_texture("track heart", image, egui::TextureOptions::LINEAR);
+                    ui.ctx().data_mut(|d| d.insert_temp(id, mask.clone()));
+                    mask
+                });
+            let size = egui::Vec2::splat(pixels as f32 / scale);
+            let at = ((rect.center() - size * 0.5).to_vec2() * scale).round() / scale;
+            let color = if selected {
+                Color32::from_rgb(255, 96, 128)
+            } else if response.hovered() {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().text_color()
+            };
+            painter.image(
+                mask.id(),
+                egui::Rect::from_min_size(at.to_pos2(), size),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                color,
+            );
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+}
 /// Draw at the actual tile size without instantiating a fallback font at each size.
 fn placeholder(
     painter: &egui::Painter,
@@ -315,28 +408,32 @@ fn placeholder(
     let base = Color32::from_rgb(red, green, blue);
     let side = r.width();
     let radius = (side * 0.19).min(9.);
-    let mut mesh = egui::Mesh::default();
-    let inner = r.shrink(radius);
-    let stops = [
-        inner.right_bottom(),
-        inner.left_bottom(),
-        inner.left_top(),
-        inner.right_top(),
-    ];
-    let top = base.lerp_to_gamma(Color32::WHITE, 0.12);
-    let bottom = base.lerp_to_gamma(Color32::BLACK, 0.36);
-    for (corner, center) in stops.into_iter().enumerate() {
-        for n in 0..=4 {
-            let angle = (corner as f32 + n as f32 / 4.) * std::f32::consts::FRAC_PI_2;
-            let point = center + egui::Vec2::angled(angle) * radius;
-            let t = ((point.y - r.top()) * 0.8 + (point.x - r.left()) * 0.2) / side;
-            mesh.colored_vertex(point, top.lerp_to_gamma(bottom, t));
+    if fav {
+        painter.rect_filled(r, radius, base.lerp_to_gamma(Color32::BLACK, 0.12));
+    } else {
+        let mut mesh = egui::Mesh::default();
+        let inner = r.shrink(radius);
+        let stops = [
+            inner.right_bottom(),
+            inner.left_bottom(),
+            inner.left_top(),
+            inner.right_top(),
+        ];
+        let top = base.lerp_to_gamma(Color32::WHITE, 0.12);
+        let bottom = base.lerp_to_gamma(Color32::BLACK, 0.36);
+        for (corner, center) in stops.into_iter().enumerate() {
+            for n in 0..=4 {
+                let angle = (corner as f32 + n as f32 / 4.) * std::f32::consts::FRAC_PI_2;
+                let point = center + egui::Vec2::angled(angle) * radius;
+                let t = ((point.y - r.top()) * 0.8 + (point.x - r.left()) * 0.2) / side;
+                mesh.colored_vertex(point, top.lerp_to_gamma(bottom, t));
+            }
         }
+        for i in 2..mesh.vertices.len() as u32 {
+            mesh.add_triangle(0, i - 1, i);
+        }
+        painter.add(egui::Shape::mesh(mesh));
     }
-    for i in 2..mesh.vertices.len() as u32 {
-        mesh.add_triangle(0, i - 1, i);
-    }
-    painter.add(egui::Shape::mesh(mesh));
     let at = |x, y| r.center() + egui::vec2(x, y) * side;
     let ink = Color32::WHITE;
     let stroke = egui::Stroke::new((side * 0.053).max(1.), ink);
@@ -344,19 +441,33 @@ fn placeholder(
         painter.line_segment([at(0., -0.21), at(0., 0.055)], stroke);
         painter.circle_filled(at(0., 0.18), side * 0.036, ink);
     } else if fav {
-        for x in [-0.102, 0.102] {
-            painter.circle_filled(at(x, -0.062), 0.139 * side, ink);
-        }
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                at(-0.2, 0.036),
-                at(0., -0.12),
-                at(0.2, 0.036),
-                at(0., 0.235),
-            ],
+        let pixels = (side * painter.pixels_per_point() * 0.62)
+            .round()
+            .clamp(10., 128.) as usize;
+        let id = egui::Id::new(("favorite mask", pixels));
+        let mask = painter
+            .ctx()
+            .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
+            .unwrap_or_else(|| {
+                let handle = painter.ctx().load_texture(
+                    "favorite",
+                    heart_mask(pixels),
+                    egui::TextureOptions::LINEAR,
+                );
+                painter
+                    .ctx()
+                    .data_mut(|d| d.insert_temp(id, handle.clone()));
+                handle
+            });
+        let unit = painter.pixels_per_point();
+        let size = egui::Vec2::splat(pixels as f32 / unit);
+        let origin = ((r.center() - size * 0.5).to_vec2() * unit).round() / unit;
+        painter.image(
+            mask.id(),
+            egui::Rect::from_min_size(origin.to_pos2(), size),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
             ink,
-            egui::Stroke::NONE,
-        ));
+        );
     } else if p.smart_query.is_some() {
         for (x, y, k) in [(-0.05, 0.035, 0.22), (0.155, -0.16, 0.088)] {
             painter.add(egui::Shape::convex_polygon(
@@ -430,6 +541,17 @@ fn fallback(name: &str, fav: bool, [r, g, b]: Accent) -> Accent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn small_hearts_have_symmetric_antialiased_edges() {
+        for n in [12, 13, 16, 24, 40] {
+            let mask = heart_mask(n);
+            assert!(mask.pixels.iter().any(|c| (1..255).contains(&c.a())));
+            assert_eq!(mask[(n / 2, n / 2)].a(), 255);
+            for row in mask.pixels.chunks_exact(n) {
+                assert!(row.iter().eq(row.iter().rev()));
+            }
+        }
+    }
     #[test]
     fn fallback_colors_follow_theme_and_distinguish_neighboring_playlists() {
         let blue = [76, 136, 212];

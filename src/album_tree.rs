@@ -151,24 +151,26 @@ pub fn build(format: &str, items: Vec<(Entry, TrackInfo)>) -> Result<Tree, Strin
         .collect::<Result<Vec<_>, _>>()?;
     let (leaf, groups) = scripts.split_last().expect("split yields one level");
     let mut root = Builder::default();
-    let mut entries = Vec::with_capacity(items.len());
-    for (entry, info) in items {
-        let fields = Track::new(Some(&info), &entry.path);
+    // Only the built-in artist hierarchy prefixes albums with a display
+    // year. Explicit year-based grouping keeps each track's actual year.
+    let dates = format == DEFAULT_FORMAT || format == PRESETS[1].1;
+    let labels = crate::album_labels::Labels::new(items.iter().map(|(_, t)| t), dates);
+    for (index, (entry, info)) in items.iter().enumerate() {
+        let fields = Track::new(Some(info), &entry.path);
+        let heading = labels.fields(info, &fields, dates);
         let mut node = &mut root;
         for script in groups {
-            node = node.child(script.format(&fields));
+            node = node.child(script.format(&heading));
         }
         let mut label = leaf.format(&fields);
         if label.trim().is_empty() {
             label = crate::library::file_title(&entry.path);
         }
-        node.leaves
-            .push((info.disc, info.number, label, entries.len()));
-        entries.push(entry);
+        node.leaves.push((info.disc, info.number, label, index));
     }
     Ok(Tree {
         root: root.finish(),
-        entries,
+        entries: items.into_iter().map(|(entry, _)| entry).collect(),
     })
 }
 
@@ -359,6 +361,51 @@ mod tests {
             ["'x|y'", "$if(%a%,|,b)"]
         );
         assert_eq!(split_levels("%title%"), ["%title%"]);
+    }
+
+    #[test]
+    fn album_list_merges_guests_and_partial_years_without_losing_track_credits() {
+        let mut items = vec![
+            item(0, "Band; Guest", "Gray/Grey", 2, "Two"),
+            item(1, "Band", "Gray/Grey", 1, "One"),
+            item(2, "Other", "Gray/Grey", 1, "Other song"),
+        ];
+        items[0].1.year = Some(2015);
+        let tree = build(DEFAULT_FORMAT, items.clone()).unwrap();
+        assert_eq!(tree.root.children.len(), 2);
+        let band = &tree.root.children[0];
+        assert_eq!(band.label, "Band");
+        assert_eq!(band.children.len(), 1);
+        assert_eq!(band.children[0].label, "2015 - Gray/Grey");
+        assert_eq!(
+            band.children[0]
+                .leaves
+                .iter()
+                .map(|(_, i)| *i)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        let by_year = build("%year%|%title%", items.clone()).unwrap();
+        assert_eq!(by_year.root.children.len(), 2);
+        let credits = build("%album artist%|%album%|%album artist%", items).unwrap();
+        assert_eq!(
+            credits.root.children[0].children[0].leaves[1].0,
+            "Band; Guest"
+        );
+    }
+
+    #[test]
+    fn conflicting_dates_do_not_split_or_misdate_a_release() {
+        let mut items = vec![
+            item(0, "Band", "Moon", 1, "A"),
+            item(1, "Band", "Moon", 2, "B"),
+        ];
+        items[0].1.year = Some(2001);
+        items[1].1.year = Some(2002);
+        let tree = build(DEFAULT_FORMAT, items).unwrap();
+        let albums = &tree.root.children[0].children;
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].label, "Moon");
     }
 
     #[test]

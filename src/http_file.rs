@@ -13,6 +13,7 @@ type Body = Box<dyn Read + Send + Sync>;
 pub struct HttpFile {
     url: String,
     agent: ureq::Agent,
+    authorization: Option<String>,
     length: u64,
     position: u64,
     /// The open response and the position it continues at.
@@ -36,9 +37,17 @@ impl HttpFile {
     /// Asks for the first byte to learn the size; fails when the server
     /// does not support range requests.
     pub fn open(url: &str) -> Result<Self, String> {
-        let agent = agent();
-        let response = agent
-            .get(url)
+        let resolved = crate::jellyfin::resolve(url)?;
+
+        let (agent, url, authorization) = match resolved {
+            Some((target, auth)) => (crate::jellyfin::agent(), target, Some(auth)),
+            None => (agent(), url.to_owned(), None),
+        };
+        let mut request = agent.get(&url);
+        if let Some(auth) = &authorization {
+            request = request.header("Authorization", auth);
+        }
+        let response = request
             .header("Range", "bytes=0-0")
             .header("User-Agent", crate::musicbrainz::USER_AGENT)
             .call()
@@ -51,7 +60,8 @@ impl HttpFile {
             .filter(|_| response.status().as_u16() == 206)
             .ok_or("The media server cannot send parts of this file")?;
         Ok(Self {
-            url: url.to_owned(),
+            url,
+            authorization,
             agent,
             length,
             position: 0,
@@ -60,9 +70,11 @@ impl HttpFile {
     }
 
     fn connect(&self, from: u64) -> io::Result<Body> {
-        let response = self
-            .agent
-            .get(&self.url)
+        let mut request = self.agent.get(&self.url);
+        if let Some(auth) = &self.authorization {
+            request = request.header("Authorization", auth);
+        }
+        let response = request
             .header("Range", &format!("bytes={from}-"))
             .header("User-Agent", crate::musicbrainz::USER_AGENT)
             .call()

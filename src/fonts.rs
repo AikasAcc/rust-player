@@ -21,10 +21,17 @@ const SYSTEM_FALLBACKS: &[&str] = &[
 ];
 
 fn read_font(path: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_FONT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_FONT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Font file exceeds 24 MB",
+        ));
+    }
+    // Leave room for the EOF probe without doubling the buffer capacity.
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FONT_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -38,8 +45,11 @@ fn read_font(path: &Path) -> io::Result<Vec<u8>> {
 /// bundled epaint fonts still cover the Latin UI, only exotic scripts would
 /// show replacement boxes on a system without these fonts.
 #[cfg(windows)]
-fn system_fallbacks() -> &'static [(String, Arc<FontData>)] {
-    static FONTS: OnceLock<Vec<(String, Arc<FontData>)>> = OnceLock::new();
+fn system_fallbacks() -> &'static [(String, Vec<u8>)] {
+    // FontData::from_owned causes epaint to clone each font into a FontVec.
+    // These fixed system fonts live for the process lifetime, so each font
+    // renderer can borrow the same bytes. Custom fonts remain replaceable.
+    static FONTS: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let directory = std::env::var_os("WINDIR")
             .map(PathBuf::from)
@@ -50,10 +60,7 @@ fn system_fallbacks() -> &'static [(String, Arc<FontData>)] {
             .filter_map(|file| {
                 let bytes = read_font(&directory.join(file)).ok()?;
                 ttf_parser::Face::parse(&bytes, 0).ok()?;
-                Some((
-                    format!("system_{file}"),
-                    Arc::new(FontData::from_owned(bytes)),
-                ))
+                Some((format!("system_{file}"), bytes))
             })
             .collect()
     })
@@ -96,8 +103,10 @@ pub fn defaults() -> FontDefinitions {
     // Append, never prepend: the bundled Ubuntu/emoji fonts keep their look for
     // characters they already cover, system fonts only fill the gaps.
     #[cfg(windows)]
-    for (name, data) in system_fallbacks() {
-        fonts.font_data.insert(name.clone(), data.clone());
+    for (name, bytes) in system_fallbacks() {
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_static(bytes)));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push(name.clone());
         }
@@ -153,6 +162,30 @@ mod tests {
         let fonts = defaults();
         assert!(fonts.families.contains_key(&FontFamily::Proportional));
         assert!(fonts.families.contains_key(&FontFamily::Monospace));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn system_fonts_borrow_the_same_bytes_after_a_theme_change() {
+        let first = defaults();
+        let second = defaults();
+        for (name, bytes) in system_fallbacks() {
+            for defs in [&first, &second] {
+                let font = &defs.font_data[name].font;
+                assert!(matches!(font, std::borrow::Cow::Borrowed(_)));
+                assert_eq!(font.as_ptr(), bytes.as_ptr());
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_font_is_rejected_before_loading() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        source.as_file().set_len(MAX_FONT_BYTES + 1).unwrap();
+        assert_eq!(
+            read_font(source.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

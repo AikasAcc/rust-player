@@ -46,10 +46,12 @@ pub enum Action {
     Favorite,
     Shuffle,
     ShowWindow,
+    Lyrics,
+    Activity,
 }
 
 impl Action {
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 14] = [
         Action::PlayPause,
         Action::Stop,
         Action::Next,
@@ -62,6 +64,8 @@ impl Action {
         Action::Favorite,
         Action::Shuffle,
         Action::ShowWindow,
+        Action::Lyrics,
+        Action::Activity,
     ];
 
     pub fn label(self) -> &'static str {
@@ -78,6 +82,8 @@ impl Action {
             Action::Favorite => "Favorite current track",
             Action::Shuffle => "Shuffle on/off",
             Action::ShowWindow => "Show Rust Player",
+            Action::Lyrics => "Toggle large lyrics",
+            Action::Activity => "Toggle listening activity",
         }
     }
 }
@@ -618,6 +624,24 @@ impl Player {
     pub(crate) fn run_hotkey_action(&mut self, action: Action, ctx: &egui::Context) {
         const SEEK: Duration = Duration::from_secs(5);
         const VOLUME_STEP: f32 = 0.05;
+        #[cfg(windows)]
+        if self.dialogs.services.embedded.row.is_some() {
+            use crate::taskbar::Command;
+            match action {
+                Action::PlayPause => return self.run_transport_command(Command::PlayPause, ctx),
+                Action::Next => return self.run_transport_command(Command::Next, ctx),
+                Action::Previous => return self.run_transport_command(Command::Previous, ctx),
+                Action::SeekForward | Action::SeekBack => {
+                    let host = &self.dialogs.services.embedded;
+                    return host.seek(if action == Action::SeekForward {
+                        host.elapsed + SEEK
+                    } else {
+                        host.elapsed.saturating_sub(SEEK)
+                    });
+                }
+                _ => {}
+            }
+        }
         match action {
             Action::PlayPause => {
                 if self
@@ -658,6 +682,8 @@ impl Player {
             Action::Mute => self.toggle_mute(),
             Action::Favorite => self.toggle_favorite(),
             Action::Shuffle => self.toggle_shuffle(),
+            Action::Lyrics => self.lyrics_expanded = !self.lyrics_expanded,
+            Action::Activity => self.dialogs.activity_open = !self.dialogs.activity_open,
             Action::ShowWindow => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

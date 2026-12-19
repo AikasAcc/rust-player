@@ -486,3 +486,19 @@ fn legacy_profile_round_trips_with_stable_identity() -> std::io::Result<()> {
     assert_eq!(stats.songs[std::path::Path::new("b.wav")].plays, 5);
     Ok(())
 }
+
+#[test]
+fn favorite_membership_tracks_source_copy_and_removal() {
+    let mut lib = Library::default();
+    let path = std::path::PathBuf::from("music.wav");
+    lib.playlists[0].tracks.push(path.clone());
+    lib.rebuild_locations();
+    let source = lib.playlists[0].ids[0];
+    lib.add_favorite(&path);
+    let copy = lib.playlists[lib.favorites.unwrap()].ids[0];
+    assert!(lib.is_favorite_id(source));
+    assert!(lib.is_favorite_id(copy));
+    lib.remove_favorite_entries(&[0]);
+    assert!(!lib.is_favorite_id(source));
+    assert!(!lib.is_favorite_id(copy));
+}

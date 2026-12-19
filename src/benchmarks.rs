@@ -798,3 +798,118 @@ fn spectrum_cost() {
     }
     write_csv("spectrum", &rows);
 }
+
+/// Run in a fresh process for each sample. No desktop, audio or network access.
+#[cfg(windows)]
+#[test]
+#[ignore = "Release comparison with the headless player"]
+fn desktop_frame_cost() {
+    let start = Instant::now();
+    let mut test = crate::ui_tests::TestPlayer::with_library(|l| {
+        l.playlists[0].tracks = (0..2000)
+            .map(|i| PathBuf::from(format!("missing/Track {i}.wav")))
+            .collect();
+        l.playlists[0].sort = Sort::Album;
+    });
+    let startup = start.elapsed().as_micros();
+    test.wait_for("index", |p| p.views.contains_key(&0));
+    test.settle();
+    let before = process_usage();
+    let start = Instant::now();
+    for _ in 0..600 {
+        test.harness.step();
+    }
+    let wall = start.elapsed().as_micros();
+    let after = process_usage();
+    let cpu = after.user_micros + after.kernel_micros - before.user_micros - before.kernel_micros;
+    println!(
+        "FRAME_SAMPLE {startup} {wall} {cpu} {} {}",
+        after.working_set, after.peak_working_set
+    );
+    test.player().exit();
+}
+
+#[test]
+#[ignore = "Layout cost with a large filter collection"]
+fn expanded_filters_cost() {
+    let mut test = crate::ui_tests::TestPlayer::new();
+    let player = test.player();
+    player.facets = Some(FacetCache {
+        list: player.library.selected,
+        values: (0..2000)
+            .map(|i| search::Facet {
+                kind: search::FacetKind::Artist,
+                value: format!("Artist {i:04}"),
+                count: 1,
+            })
+            .collect(),
+        preview: (0..6).collect(),
+    });
+    player.facets_expanded = true;
+    test.settle();
+    let start = Instant::now();
+    for _ in 0..30 {
+        test.harness.step();
+    }
+    println!("FILTER_SAMPLE {}", start.elapsed().as_micros());
+    test.player().exit();
+}
+
+/// Keep data generation outside the timed regions and use a realistic
+/// mix of shared album credits, guest artists and multi-valued genres.
+#[test]
+#[ignore = "Release comparison with 50,000 generated tracks"]
+fn library_interaction_cost() {
+    let (library, listening, mut tags) = large_library(50_000);
+    for (i, t) in tags.iter_mut().enumerate() {
+        if i % 4 == 0 {
+            t.artist.push_str("; Guest");
+            t.genre.push_str(" / Pop");
+        }
+    }
+    let start = Instant::now();
+    let facets = search::collect_facets(black_box(&tags), usize::MAX);
+    let filter = start.elapsed().as_micros();
+    let start = Instant::now();
+    let view = PlaylistView::for_list(tags, &library, &listening, 0);
+    let album = start.elapsed().as_micros();
+    println!(
+        "LIBRARY_SAMPLE {filter} {album} {} {}",
+        facets.len(),
+        view.rows.len()
+    );
+    black_box((facets, view));
+}
+
+#[test]
+#[ignore = "Measure visible hearts against the original linear search"]
+fn favorite_membership_cost() {
+    let (mut library, _, _) = large_library(20_000);
+    let list = library.favorites_index_or_create();
+    library.playlists[list].tracks = library.playlists[0]
+        .tracks
+        .iter()
+        .step_by(2)
+        .cloned()
+        .collect();
+    library.rebuild_locations();
+    library.migrate_favorite_ids();
+    let rows = &library.playlists[0].ids[..2_000];
+    for indexed in [false, true] {
+        let start = Instant::now();
+        let hits = rows
+            .iter()
+            .filter(|&&id| {
+                let lib = black_box(&library);
+                if indexed {
+                    lib.is_favorite_id(id)
+                } else {
+                    lib.favorite_ids.contains(&Some(id)) || lib.playlists[list].ids.contains(&id)
+                }
+            })
+            .count();
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(hits, 1000);
+        println!("HEART_SAMPLE {indexed} {elapsed}");
+    }
+}

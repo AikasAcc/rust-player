@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod acoustid;
+mod album_labels;
 mod album_tree;
 mod analysis;
 mod archive;
@@ -29,13 +30,16 @@ mod gapless_ui;
 mod hotkeys;
 mod http_file;
 mod http_server;
+mod jellyfin;
 mod lastfm;
 mod layout;
 mod library;
 mod listening;
+mod local_art;
 mod lyrics;
 mod media_keys;
 mod metadata_cache;
+mod mouse_navigation;
 mod musicbrainz;
 mod paths;
 mod play_queue;
@@ -43,6 +47,7 @@ mod playlist_art;
 mod playlist_io;
 mod plugins;
 mod presence;
+mod quality;
 mod relink;
 mod remote;
 mod rename;
@@ -50,6 +55,7 @@ mod sacd;
 mod save_worker;
 mod script_panel;
 mod search;
+mod services;
 mod settings;
 mod shortcuts;
 mod stream;
@@ -93,6 +99,9 @@ type PlaylistImportResult = Result<(Playlist, usize), String>;
 type PlaylistExportResult = (String, Result<(), String>);
 
 struct Playing {
+    original_info: Option<String>,
+    original_pending: Option<mpsc::Receiver<String>>,
+    quality: quality::Quality,
     id: TrackId,
     counted: bool,
     stats_pos: Duration,
@@ -103,6 +112,8 @@ struct Playing {
     cover: Option<background::Cover>,
     online_cover: Option<background::Cover>,
     online_url: Option<String>,
+    local_cover_attempted: bool,
+    artwork_wait: Option<Instant>,
     lookup: Option<mpsc::Receiver<Result<Option<artwork::Artwork>, &'static str>>>,
     artwork_status: &'static str,
     timed_lyrics: Vec<(Duration, String)>,
@@ -267,6 +278,7 @@ enum HeaderAction {
     Lyrics,
     RipCd,
     MediaServers,
+    MusicServices,
 }
 
 #[cfg(test)]
@@ -681,8 +693,9 @@ impl SearchResults {
         listening: &listening::Listening,
     ) -> Self {
         let query = search::Query::compile(text);
+        let needs_stats = query.uses_stats();
         let stats = |path: &std::path::Path| {
-            if query.uses_stats() {
+            if needs_stats {
                 listening.stats(path)
             } else {
                 search::Stats::default()
@@ -722,20 +735,40 @@ impl SearchResults {
         }
         if let Some(view) = view {
             indexed = view.tracks.len();
+            let prepared = query.prepared_text();
+            let required = prepared.as_ref().and_then(|(finder, negate)| {
+                (!negate).then(|| library::byte_mask(finder.needle()))
+            });
             let mut album = None;
-            for row in &view.rows {
+            for (position, row) in view.rows.iter().enumerate() {
+                if let Some(bits) = required
+                    && view
+                        .search_masks
+                        .get(position)
+                        .is_some_and(|mask| mask & bits != bits)
+                {
+                    continue;
+                }
                 match row {
                     PlaylistRow::Album(label) => album = Some(label),
                     PlaylistRow::Track(index) => {
-                        let Some(path) = playlist.tracks.get(*index) else {
+                        if *index >= playlist.tracks.len() {
                             continue;
+                        }
+                        let track = &view.tracks[*index];
+                        let matched = if let Some((finder, negate)) = &prepared
+                            && !track.search_key.is_empty()
+                        {
+                            finder.find(track.search_key.as_bytes()).is_some() != *negate
+                        } else {
+                            let path = &playlist.tracks[*index];
+                            query.matches_item(&search::Item {
+                                track: Some(track),
+                                path,
+                                stats: stats(path),
+                            })
                         };
-                        let item = search::Item {
-                            track: Some(&view.tracks[*index]),
-                            path,
-                            stats: stats(path),
-                        };
-                        if query.matches_item(&item) {
+                        if matched {
                             if let Some(label) = album.take() {
                                 rows.push(PlaylistRow::Album(label.clone()));
                             }
@@ -786,7 +819,111 @@ mod search_results_tests {
             smart_query: None,
             album_list: false,
             watch_folder: None,
+            service: None,
             cover: Default::default(),
+        }
+    }
+
+    #[test]
+    fn prepared_mask_preserves_results_in_sorted_large_views() {
+        let mut list = playlist();
+        list.tracks = (0..512)
+            .map(|i| PathBuf::from(format!("music/{i}.flac")))
+            .collect();
+        let tracks = list
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let mut t = TrackInfo {
+                    title: if i % 17 == 0 {
+                        "Été à Köln".into()
+                    } else {
+                        format!("Track {i}")
+                    },
+                    album: format!("Album {}", i % 7),
+                    ..Default::default()
+                };
+                if i != 7 {
+                    t.prepare_search(path);
+                }
+                t
+            })
+            .collect();
+        let view = PlaylistView::build(tracks, Sort::Album, true);
+        assert_eq!(view.rows.len(), view.search_masks.len());
+        for text in [
+            r#""Été à""#,
+            "-Köln",
+            "missing",
+            "7.flac",
+            "track",
+            "album:Album",
+            "music",
+        ] {
+            let q = search::Query::compile(text);
+            let expected: Vec<_> = view
+                .order
+                .iter()
+                .copied()
+                .filter(|&i| q.matches(Some(&view.tracks[i]), &list.tracks[i]))
+                .collect();
+            let found = SearchResults::new(0, text, &list, Some(&view), &Default::default());
+            assert_eq!(
+                found
+                    .rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        PlaylistRow::Track(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepared_search_agrees_with_general_matching() {
+        let list = playlist();
+        let mut indexed = TrackInfo {
+            title: "Grüße aus Köln".into(),
+            ..Default::default()
+        };
+        indexed.prepare_search(&list.tracks[0]);
+        let view = PlaylistView::build(vec![indexed, TrackInfo::default()], Sort::Added, false);
+        for text in [
+            r#""GRÜßE aus""#,
+            "-Köln",
+            "other",
+            "music",
+            "-music",
+            "title:Köln",
+            "Köln OR other",
+            "x",
+        ] {
+            let query = search::Query::compile(text);
+            let expected: Vec<_> = list
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(i, path)| query.matches(view.tracks.get(*i), path))
+                .map(|(i, _)| i)
+                .collect();
+            let result = SearchResults::new(0, text, &list, Some(&view), &Default::default());
+            let actual: Vec<_> = result
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    if let PlaylistRow::Track(i) = r {
+                        Some(*i)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(actual, expected, "{text}");
         }
     }
 
@@ -920,6 +1057,8 @@ struct StreamEntry {
 
 #[derive(Default)]
 struct Dialogs {
+    services: services::Services,
+    jellyfin: jellyfin::Browser,
     playlist_dialog: Option<PlaylistDialog>,
     track_properties: Option<TrackProperties>,
     tag_editor: Option<TagEditor>,
@@ -927,6 +1066,7 @@ struct Dialogs {
     activity_open: bool,
     plugins_open: bool,
     settings_page: Option<settings::Page>,
+    appearance_tab: settings::AppearanceTab,
     activity_tab: ActivityTab,
     discord_settings: bool,
     /// The "Add stream" dialog: address, station name and the last problem.
@@ -950,6 +1090,7 @@ struct Player {
     search_deadline: Option<Instant>,
     smart_refresh: SmartRefresh,
     facets: Option<FacetCache>,
+    navigation: mouse_navigation::History,
     album_grid: ui::grid::Grid,
     facets_expanded: bool,
     dialogs: Dialogs,
@@ -1000,6 +1141,10 @@ struct Player {
     taskbar: Option<taskbar::Taskbar>,
     window_chrome: Option<window_chrome::NativeChrome>,
     media_keys: Result<media_keys::MediaKeys, String>,
+    #[cfg(windows)]
+    media_keys_pending: bool,
+    #[cfg(windows)]
+    devices_pending: bool,
     /// HTTP remote control while it is turned on in Settings.
     remote: Option<remote::Server>,
     /// Replace the saved remote access token when the server starts next.
@@ -1148,6 +1293,7 @@ impl Player {
         problem: Option<String>,
         ((loaded_library, loaded_listening), paths): (LibraryFiles, metadata_cache::StartupPaths),
     ) -> Self {
+        ctx.add_plugin(mouse_navigation::SideButtons::default());
         let library_path = folder.join("library.json");
         let (library, library_needs_backup, mut status) = match loaded_library {
             Ok(library) => (library, false, problem.unwrap_or_default()),
@@ -1230,6 +1376,7 @@ impl Player {
             search_deadline: None,
             smart_refresh: SmartRefresh::default(),
             facets: None,
+            navigation: Default::default(),
             album_grid: Default::default(),
             facets_expanded: false,
             background: background::Preview::default(),
@@ -1284,6 +1431,10 @@ impl Player {
             taskbar: None,
             window_chrome: None,
             media_keys: Err("Windows media session not initialized".into()),
+            #[cfg(windows)]
+            media_keys_pending: true,
+            #[cfg(windows)]
+            devices_pending: true,
             remote: None,
             remote_renew_token: false,
             dlna: None,
@@ -1498,6 +1649,29 @@ impl Player {
         self.status_timer.arm(&self.status);
     }
 
+    fn status_overlay(&self, ctx: &egui::Context) {
+        if self.status.is_empty() {
+            return;
+        }
+        // Use the space left after the header and transport, on either layout.
+        let bounds = ctx.available_rect().shrink(12.0);
+        let fade = self.status_timer.alpha_at(Instant::now());
+        egui::Area::new(egui::Id::new("player-status"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(bounds.center_bottom())
+            .show(ctx, |ui| {
+                ui.set_opacity(fade);
+                ui.set_max_width(bounds.width().clamp(100.0, 480.0));
+                egui::Frame::popup(ui.style())
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(&self.status).wrap().selectable(false));
+                    });
+            });
+    }
+
     fn flush_volume(&mut self, ctx: &egui::Context) {
         if let Some(deadline) = self.volume_save_at {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1668,14 +1842,20 @@ impl Player {
     }
 
     fn delete_playlist(&mut self, list: usize) {
+        if self.library.jellyfin == Some(list) {
+            self.dialogs.jellyfin.cancel_library_refresh();
+            self.library.jellyfin_hidden = false;
+        }
         let saved = self.previously_saved();
         let rebase = |index: usize| match index.cmp(&list) {
             std::cmp::Ordering::Less => Some(index),
             std::cmp::Ordering::Equal => None,
             std::cmp::Ordering::Greater => Some(index - 1),
         };
+        self.navigation = Default::default();
         self.library.playlists.remove(list);
         self.library.favorites = self.library.favorites.and_then(rebase);
+        self.library.jellyfin = self.library.jellyfin.and_then(rebase);
         if self.library.playlists.is_empty() {
             self.library.playlists = Library::default().playlists;
         }
@@ -1881,8 +2061,7 @@ impl Player {
     }
 
     fn toggle_favorite(&mut self) {
-        if let Some(playing) = &self.playing {
-            let id = playing.id;
+        if let Some(id) = self.transport_id() {
             self.toggle_favorite_id(id);
         }
     }
@@ -1896,20 +2075,38 @@ impl Player {
         let path = self
             .library
             .track_path(id)
-            .map(|path| path.to_path_buf())
-            .unwrap_or_default();
+            .map(std::path::Path::to_path_buf);
+        #[cfg(windows)]
+        let path = path.or_else(|| self.discovery_favorite_path(id));
+        let Some(path) = path else {
+            return;
+        };
         let index = self.library.favorites_index_or_create();
         let matches = self.library.favorite_entries(&path);
         if matches.is_empty() {
-            let notice = format!("Added to {}", self.library.playlists[index].name);
-            assert!(self.library.toggle_favorite_id(id));
+            self.library.add_favorite(&path);
+            invalidate_favorites_cache(Some(index), &mut self.views, &mut self.indexing);
             self.save();
-            self.show_notice(notice);
             return;
         }
 
-        let notice = format!("Removed from {}", self.library.playlists[index].name);
-        if playing_in_favorites {
+        #[cfg(windows)]
+        if let Some(active) = self.dialogs.services.embedded.row
+            && let Some((list, entry)) = self.library.locate(active)
+            && list == index
+            && matches.contains(&entry)
+        {
+            self.dialogs.services.embedded.detached_path = self
+                .library
+                .track_path(active)
+                .map(std::path::Path::to_path_buf);
+        }
+        if playing_in_favorites
+            && self
+                .library
+                .locate(id)
+                .is_some_and(|(list, _)| list == index)
+        {
             // The sink keeps playing the file. Point the identity at the same
             // path in another playlist before the favorite entry disappears.
             let replacement = self
@@ -1932,7 +2129,7 @@ impl Player {
             }
         }
         let saved = self.previously_saved();
-        assert!(!self.library.toggle_favorite_id(id));
+        self.library.remove_favorite_entries(&matches);
         self.indexing.remove(&index);
         if let Some(view) = self.views.remove(&index) {
             let mut metadata = view.tracks;
@@ -1948,7 +2145,6 @@ impl Player {
         }
         self.save();
         self.refresh_playback_ids(saved);
-        self.show_notice(notice);
     }
 
     fn record_play(&mut self) {
@@ -2088,6 +2284,9 @@ impl Player {
     }
 
     fn edit_track(&mut self, (list, index): Track, edit: TrackEdit) {
+        if self.library.jellyfin == Some(list) {
+            return;
+        }
         let len = self.library.playlists[list].tracks.len();
         let changed = match edit {
             TrackEdit::Move(other) => index.max(other) < len,
@@ -2151,6 +2350,10 @@ impl Player {
     }
 
     fn remove_tracks(&mut self, list: usize, indices: &[usize]) {
+        if self.library.jellyfin == Some(list) {
+            self.status = "Jellyfin is read-only. Manage tracks on your server.".into();
+            return;
+        }
         let total = self.library.playlists[list].tracks.len();
         let mut unique: Vec<_> = indices
             .iter()
@@ -2231,6 +2434,11 @@ impl Player {
         if paths.is_empty() {
             return;
         }
+        if self.library.jellyfin == Some(list) {
+            self.play_first_import = false;
+            self.status = "Choose a local playlist before adding tracks.".into();
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         self.imports.push((list, rx));
@@ -2239,6 +2447,51 @@ impl Player {
             let _ = tx.send(library::collect(paths));
             ctx.request_repaint();
         });
+    }
+
+    fn append_import(
+        &mut self,
+        list: usize,
+        tracks: Vec<PathBuf>,
+        skipped: usize,
+        play: bool,
+        ctx: &egui::Context,
+    ) {
+        let count = tracks.len();
+        let playlist = &mut self.library.playlists[list];
+        let first_new = playlist.tracks.len();
+        playlist.tracks.extend(tracks);
+        self.library.rebuild_locations();
+        let new_tracks = &self.library.playlists[list].tracks[first_new..];
+        if std::sync::Arc::make_mut(&mut self.listening)
+            .mark_added(new_tracks.iter().map(PathBuf::as_path), listening::now())
+        {
+            self.save_listening();
+        }
+        let first_id = if play {
+            self.library.playlists[list].ids.get(first_new).copied()
+        } else {
+            None
+        };
+        self.refresh_smart_playlists(ctx);
+        let playlist = &self.library.playlists[list];
+        if self.order_list == Some(list) {
+            let mut extra: Vec<_> = playlist.ids.iter().skip(first_new).copied().collect();
+            if self.library.shuffle {
+                extra.shuffle(&mut rand::rng());
+            }
+            self.order.extend(extra);
+        }
+        self.status = if skipped == 0 {
+            format!("Added {count} tracks")
+        } else {
+            format!("Added {count} tracks. Skipped {skipped} unsupported or unreadable items.")
+        };
+        self.save();
+        if let Some(id) = first_id {
+            self.library.selected = list;
+            self.start(id, ctx);
+        }
     }
 
     fn finish_imports(&mut self, ctx: &egui::Context) {
@@ -2250,44 +2503,7 @@ impl Player {
                 Ok((tracks, skipped)) => {
                     self.imports.remove(index);
                     let play = std::mem::take(&mut self.play_first_import);
-                    let count = tracks.len();
-                    let playlist = &mut self.library.playlists[list];
-                    let first_new = playlist.tracks.len();
-                    playlist.tracks.extend(tracks);
-                    self.library.rebuild_locations();
-                    let new_tracks = &self.library.playlists[list].tracks[first_new..];
-                    if std::sync::Arc::make_mut(&mut self.listening)
-                        .mark_added(new_tracks.iter().map(PathBuf::as_path), listening::now())
-                    {
-                        self.save_listening();
-                    }
-                    let first_id = if play {
-                        self.library.playlists[list].ids.get(first_new).copied()
-                    } else {
-                        None
-                    };
-                    self.refresh_smart_playlists(ctx);
-                    let playlist = &self.library.playlists[list];
-                    if self.order_list == Some(list) {
-                        let mut extra: Vec<_> =
-                            playlist.ids.iter().skip(first_new).copied().collect();
-                        if self.library.shuffle {
-                            extra.shuffle(&mut rand::rng());
-                        }
-                        self.order.extend(extra);
-                    }
-                    self.status = if skipped == 0 {
-                        format!("Added {count} tracks")
-                    } else {
-                        format!(
-                            "Added {count} tracks. Skipped {skipped} unsupported or unreadable items."
-                        )
-                    };
-                    self.save();
-                    if let Some(id) = first_id {
-                        self.library.selected = list;
-                        self.start(id, ctx);
-                    }
+                    self.append_import(list, tracks, skipped, play, ctx);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.imports.remove(index);
@@ -2668,6 +2884,8 @@ impl Player {
     }
 
     fn show_track(&mut self, id: TrackId, sink: audio::AudioTrack, ctx: &egui::Context) {
+        #[cfg(windows)]
+        self.dialogs.services.embedded.close();
         let Some(track) = self.library.locate(id) else {
             return;
         };
@@ -2688,12 +2906,44 @@ impl Player {
         let generation = self.media_generation;
         let (send, receive) = mpsc::channel();
         self.media_job = Some((generation, receive));
+        let quality = if jellyfin::is_entry(path) {
+            self.library.jellyfin_quality
+        } else {
+            Default::default()
+        };
+        let original_info = if quality == quality::Quality::Original && stream::is_media(path) {
+            Some(quality::original(
+                path,
+                Some(sink.source.codec),
+                sink.media_bytes,
+                duration.or_else(|| stream::media(path)?.duration),
+            ))
+        } else {
+            None
+        };
+        let (probe, original_pending) = if quality.bitrate().is_some() {
+            let (tx, rx) = mpsc::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let read_path = path.clone();
         let paint = ctx.clone();
         std::thread::spawn(move || {
-            let media = Media::read(&read_path);
+            let mut media = Media::read(&read_path);
+            if media.cover.is_none() {
+                media.cover = jellyfin::cover(&read_path, 1024);
+            }
             let _ = send.send(media);
             paint.request_repaint();
+            // For a track opened directly as MP3, probe just byte zero of the original.
+            if let Some(tx) = probe {
+                let bytes = crate::http_file::HttpFile::open(stream::url(&read_path))
+                    .ok()
+                    .and_then(|file| symphonia::core::io::MediaSource::byte_len(&file));
+                let _ = tx.send(quality::original(&read_path, None, bytes, duration));
+                paint.request_repaint();
+            }
         });
         self.lastfm.track_changed();
         self.account_audio(true);
@@ -2701,6 +2951,9 @@ impl Player {
             self.spectrum.clear();
         }
         self.playing = Some(Playing {
+            original_info,
+            original_pending,
+            quality,
             id,
             counted: false,
             stats_pos: Duration::ZERO,
@@ -2711,6 +2964,8 @@ impl Player {
             cover: None,
             online_cover: None,
             online_url: None,
+            local_cover_attempted: false,
+            artwork_wait: None,
             lookup: None,
             artwork_status: "",
             timed_lyrics: Vec::new(),
@@ -2726,16 +2981,19 @@ impl Player {
     }
 
     fn lookup_lyrics(&mut self, ctx: &egui::Context) {
+        self.request_lyrics(ctx, true, false);
+    }
+    fn request_lyrics(&mut self, ctx: &egui::Context, online: bool, from_server: bool) {
         let Some(playing) = &mut self.playing else {
             return;
         };
-        if self
-            .library
-            .track_path(playing.id)
-            .is_some_and(stream::is_stream)
-        {
+        let Some(path) = self.library.track_path(playing.id) else {
+            return;
+        };
+        if stream::is_stream(path) && !jellyfin::is_entry(path) {
             return;
         }
+        let server = from_server.then(|| path.to_owned());
         if playing.lyrics_lookup.is_some() {
             return;
         }
@@ -2745,10 +3003,21 @@ impl Player {
         let duration = playing.duration;
         let (tx, rx) = mpsc::channel();
         playing.lyrics_lookup = Some(rx);
-        playing.lyrics_status = "Searching lyrics online…".into();
+        playing.lyrics_status = if from_server {
+            "Loading Jellyfin lyrics…"
+        } else {
+            "Searching lyrics online…"
+        }
+        .into();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(lyrics::lookup(&title, &artist, &album, duration));
+            let result = match server.as_deref().map(jellyfin::lyrics) {
+                Some(Ok(Some(found))) => Ok(Some(found)),
+                _ if online => lyrics::lookup(&title, &artist, &album, duration),
+                Some(Err(e)) => Err(e),
+                _ => Err("No lyrics on Jellyfin. Use Search to look online.".into()),
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -2770,11 +3039,12 @@ impl Player {
             Ok(Some(found)) => {
                 playing.timed_lyrics = library::timed_lyrics(&found.text);
                 playing.media.lyrics = found.text;
-                playing.lyrics_online = true;
-                let source = format!("Source: {}", found.source);
-                match self
+                playing.lyrics_online = self
                     .library
-                    .auto_save_lyrics
+                    .track_path(playing.id)
+                    .is_some_and(|p| !stream::is_stream(p));
+                let source = format!("Source: {}", found.source);
+                match (self.library.auto_save_lyrics && playing.lyrics_online)
                     .then(|| self.library.track_path(playing.id))
                     .flatten()
                 {
@@ -2820,30 +3090,67 @@ impl Player {
             };
     }
 
+    fn presence_credits(&self) -> Option<(&str, &str, &str)> {
+        let playing = self.playing.as_ref()?;
+        let path = self.library.track_path(playing.id)?;
+        if stream::is_stream(path) {
+            return Some(presence::credits(&playing.media, None));
+        }
+        let indexed = self
+            .library
+            .locate(playing.id)
+            .and_then(|(list, row)| self.views.get(&list)?.tracks.get(row));
+        Some(presence::credits(&playing.media, indexed))
+    }
+
+    fn refresh_artwork(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &mut self.playing {
+            p.lookup = None;
+            p.online_url = None;
+            p.online_cover = None;
+            p.local_cover_attempted = false;
+            p.artwork_wait = None;
+            p.artwork_status = "";
+        }
+        self.lookup_artwork(ctx);
+        self.try_local_cover(ctx);
+    }
+
     fn lookup_artwork(&mut self, ctx: &egui::Context) {
+        let sources = artwork::Sources {
+            apple: self.library.online_artwork,
+            deezer: self.library.deezer_artwork,
+        };
         let Some(playing) = &mut self.playing else {
             return;
         };
-        if !self.library.online_artwork {
+        if !sources.apple && !sources.deezer {
             playing.lookup = None;
             playing.online_url = None;
             playing.online_cover = None;
             playing.artwork_status = "";
             return;
         }
-        if playing.lookup.is_some()
-            || playing.online_url.is_some()
-            || playing.media.artist.trim().is_empty()
-        {
+        if playing.lookup.is_some() || playing.online_url.is_some() || self.media_job.is_some() {
             return;
         }
-        let title = playing.media.title.clone();
-        let artist = playing.media.artist.clone();
-        let album = playing.media.album.clone();
         let duration = playing.duration;
         let download_image = playing.cover.is_none();
+        let album_artist = playing.media.album_artist.clone();
+        let Some((title, artist, album)) = self.presence_credits() else {
+            return;
+        };
+        if artist.trim().is_empty() {
+            return;
+        }
+        let (title, artist, album) = (title.to_owned(), artist.to_owned(), album.to_owned());
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
+        playing.artwork_wait = Some(Instant::now());
+        ctx.request_repaint_after(Duration::from_millis(1500));
         playing.lookup = Some(rx);
         playing.artwork_status = "Looking up artwork…";
         std::thread::spawn(move || {
@@ -2851,11 +3158,65 @@ impl Player {
                 &title,
                 &artist,
                 &album,
+                &album_artist,
                 duration,
                 download_image,
+                sources,
             ));
             ctx.request_repaint();
         });
+    }
+
+    // Decide on the UI thread after the public lookup finishes. A skipped
+    // song's catalog worker must never initiate an upload on its own.
+    fn try_local_cover(&mut self, ctx: &egui::Context) -> bool {
+        if !self.library.discord_local_upload
+            || !self.library.discord_enabled
+            || self.media_job.is_some()
+        {
+            return false;
+        }
+        let Some(p) = &mut self.playing else {
+            return false;
+        };
+        if p.local_cover_attempted
+            || p.lookup.is_some()
+            || p.online_url.is_some()
+            || p.sink.is_paused()
+        {
+            return false;
+        }
+        let Some(cover) = &p.cover else {
+            return false;
+        };
+        let Some(path) = self.library.track_path(p.id) else {
+            return false;
+        };
+        let id = self.library.discord_id.trim();
+        if id.parse::<u64>().ok().is_none_or(|id| id == 0)
+            || !id.bytes().all(|b| b.is_ascii_digit())
+            || stream::is_stream(path)
+            || self
+                .library
+                .artwork_urls
+                .get(path)
+                .is_some_and(|url| presence::public_artwork_url(url))
+        {
+            return false;
+        }
+        let pixels = cover.pixels();
+        let (tx, rx) = mpsc::channel();
+        p.local_cover_attempted = true;
+        p.lookup = Some(rx);
+        p.artwork_wait = Some(Instant::now());
+        p.artwork_status = "Sharing local cover via Litterbox…";
+        ctx.request_repaint_after(Duration::from_millis(1500));
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(local_art::share(&pixels));
+            ctx.request_repaint();
+        });
+        true
     }
 
     fn finish_artwork(&mut self, ctx: &egui::Context) {
@@ -2863,6 +3224,7 @@ impl Player {
             return;
         };
         let Some(lookup) = &playing.lookup else {
+            self.try_local_cover(ctx);
             return;
         };
         match lookup.try_recv() {
@@ -2870,22 +3232,33 @@ impl Player {
                 playing.lookup = None;
                 if let Ok(Some(result)) = result {
                     playing.online_url = Some(result.url);
-                    playing.artwork_status = "Found Apple Music artwork.";
+                    playing.artwork_status = result.status;
                     playing.online_cover = result
                         .image
                         .as_deref()
                         .and_then(cover_image)
                         .map(|image| background::Cover::new(ctx, image));
-                    self.sync_presence();
                 } else {
-                    playing.artwork_status = result
-                        .err()
-                        .unwrap_or("No matching Apple Music artwork found.");
+                    playing.artwork_status =
+                        result.err().unwrap_or("No matching public artwork found.");
                 }
             }
-            Err(mpsc::TryRecvError::Disconnected) => playing.lookup = None,
-            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                playing.lookup = None;
+                playing.artwork_status = "Artwork search interrupted.";
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                if playing
+                    .artwork_wait
+                    .is_none_or(|t| t.elapsed() < Duration::from_millis(1500))
+                {
+                    return;
+                }
+            }
         }
+        playing.artwork_wait = None;
+        self.try_local_cover(ctx);
+        self.sync_presence();
     }
 
     /// Apply the background tag read to the current track. The generation
@@ -3026,10 +3399,27 @@ impl Player {
     }
 
     fn finish_media_job(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &mut self.playing
+            && let Some(rx) = &p.original_pending
+        {
+            match rx.try_recv() {
+                Ok(info) => {
+                    p.original_info.get_or_insert(info);
+                    p.original_pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => p.original_pending = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let ready = match &self.media_job {
             Some((generation, receiver)) => match receiver.try_recv() {
                 Ok(media) => Some((*generation, media)),
-                Err(mpsc::TryRecvError::Disconnected) | Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.media_job = None;
+                    self.sync_presence();
+                    return;
+                }
             },
             None => return,
         };
@@ -3065,20 +3455,31 @@ impl Player {
             media_keys.track_changed();
         }
         self.lookup_artwork(ctx);
-        if self.library.online_lyrics
+        self.try_local_cover(ctx);
+        self.sync_presence();
+        let server = self
+            .playing
+            .as_ref()
+            .and_then(|p| self.library.track_path(p.id))
+            .is_some_and(jellyfin::is_entry);
+        if (server || self.library.online_lyrics)
             && self
                 .playing
                 .as_ref()
                 .is_some_and(|p| p.media.lyrics.trim().is_empty())
         {
-            self.lookup_lyrics(ctx);
+            self.request_lyrics(ctx, self.library.online_lyrics, server);
         }
     }
 
     /// Picks up the song title a radio station sends and shows it like a
     /// track change: in the player, the taskbar media controls, Discord and
     /// plugins. Reading it is a lock on a small shared value, no I/O.
-    fn poll_stream_title(&mut self) {
+    fn poll_stream_title(&mut self, ctx: &egui::Context) {
+        // A pending initial snapshot must not overwrite a newer radio title.
+        if self.media_job.is_some() {
+            return;
+        }
         let Some(playing) = &mut self.playing else {
             self.stream_title = None;
             return;
@@ -3097,9 +3498,19 @@ impl Player {
         }
         let media = Media::stream(path);
         self.stream_title = title;
+        if playing.media.title == media.title
+            && playing.media.artist == media.artist
+            && playing.media.album == media.album
+        {
+            return;
+        }
         playing.media.title = media.title;
         playing.media.artist = media.artist;
         playing.media.album = media.album;
+        // A station reuses one TrackId. Discard the previous song's receiver
+        // before starting another request, even if it is still in flight.
+        self.refresh_artwork(ctx);
+        self.sync_presence();
         self.notify_plugins_of_track();
         if let Ok(media_keys) = &mut self.media_keys {
             media_keys.track_changed();
@@ -3117,13 +3528,79 @@ impl Player {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn adjacent_embed_track(&self, id: TrackId, delta: isize) -> Option<TrackId> {
+        if self.order_id() == Some(id) {
+            return self
+                .adjacent_cursor(delta)
+                .and_then(|i| self.order.get(i).copied());
+        }
+        if let Some(next) = self.discovery_neighbor(id, delta) {
+            return Some(next);
+        }
+        let (list, index) = self.library.locate(id)?;
+
+        let order = self.views.get(&list).map(|view| view.order.as_slice());
+        let next = if let Some(order) = order
+            && let Some(n) = order.iter().position(|&i| i == index)
+        {
+            *order.get(n.checked_add_signed(delta)?)?
+        } else {
+            index.checked_add_signed(delta)?
+        };
+        self.library.track_id((list, next))
+    }
+
     /// Playback entry point. Locations are derived and may move, the ID is not.
     fn start(&mut self, id: TrackId, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            self.cancel_video_request();
+            if self
+                .library
+                .track_path(id)
+                .or_else(|| self.video_path(id))
+                .is_some_and(services::eligible)
+            {
+                self.request_video(id, ctx);
+                return;
+            }
+        }
+        if self.library.track_path(id).is_some_and(|p| {
+            services::unavailable(p) && !(cfg!(windows) && services::widget_track(p).is_some())
+        }) {
+            self.show_notice(
+                "No playable audio. Right-click the track and choose Link local audio file…",
+            );
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(key) = self.library.track_path(id).and_then(services::widget_track) {
+            if self.playing.is_some() || self.open_job.is_some() {
+                self.stop();
+            }
+            self.dialogs.services.embedded.play(key, id);
+            ctx.request_repaint();
+            return;
+        }
         let mut request = track_open::Request::new(track_open::Exhausted::Report);
         self.add_candidate(
             &mut request,
             id,
-            track_open::Then::Start,
+            {
+                #[cfg(windows)]
+                if self.library.shuffle
+                    && self.order_list.is_some()
+                    && self.order.contains(&id)
+                    && (self.dialogs.services.embedded.row.is_some() || self.playing.is_none())
+                {
+                    track_open::Then::Cursor(self.cursor)
+                } else {
+                    track_open::Then::Start
+                }
+                #[cfg(not(windows))]
+                track_open::Then::Start
+            },
             "Could not play track",
         );
         self.request_open(request, ctx);
@@ -3132,19 +3609,15 @@ impl Player {
     /// Start a whole playlist: a random entry when shuffle is on, otherwise
     /// the first entry in the current sort order.
     fn start_playlist(&mut self, list: usize, ctx: &egui::Context) {
-        let mut request = track_open::Request::new(track_open::Exhausted::Report);
-        self.playlist_start_candidate(&mut request, list);
-        self.request_open(request, ctx);
+        if let Some(id) = self.playlist_first(list) {
+            self.start(id, ctx);
+        }
     }
-
-    fn playlist_start_candidate(&self, request: &mut track_open::Request, list: usize) {
+    fn playlist_first(&self, list: usize) -> Option<TrackId> {
         let len = self.library.playlists[list].tracks.len();
         let order = self.views.get(&list).map(|view| view.order.as_slice());
-        if let Some(index) = playlist_entry(len, self.library.shuffle, order)
-            && let Some(id) = self.library.track_id((list, index))
-        {
-            self.add_candidate(request, id, track_open::Then::Start, "Could not play track");
-        }
+        let index = playlist_entry(len, self.library.shuffle, order)?;
+        self.library.track_id((list, index))
     }
 
     fn step(&mut self, offset: isize, ctx: &egui::Context) {
@@ -3234,7 +3707,15 @@ impl Player {
     }
 
     fn resume(&mut self, ctx: &egui::Context) {
-        if self.playing.as_ref().is_some_and(|p| p.sink.failed) {
+        if let Some(p) = self.playing.as_ref().filter(|p| p.sink.failed) {
+            if self
+                .library
+                .track_path(p.id)
+                .is_some_and(jellyfin::is_entry)
+            {
+                self.switch_quality(p.quality, ctx);
+                return;
+            }
             self.reopen_audio(ctx, false);
             return;
         }
@@ -3247,12 +3728,36 @@ impl Player {
         } else {
             let mut request = track_open::Request::new(track_open::Exhausted::Report);
             self.queue_candidates(&mut request);
-            self.playlist_start_candidate(&mut request, self.library.selected);
+            if let Some(id) = self.playlist_first(self.library.selected) {
+                #[cfg(windows)]
+                if self.play_queue.is_empty()
+                    && self.library.track_path(id).is_some_and(|p| {
+                        services::eligible(p) || services::widget_track(p).is_some()
+                    })
+                {
+                    self.start(id, ctx);
+                    return;
+                }
+                self.add_candidate(
+                    &mut request,
+                    id,
+                    track_open::Then::Start,
+                    "Could not play track",
+                );
+            }
             self.request_open(request, ctx);
         }
     }
 
     fn stop(&mut self) {
+        self.stop_playback(false);
+    }
+    fn stop_playback(&mut self, keep_order: bool) {
+        #[cfg(windows)]
+        {
+            self.cancel_video_request();
+            self.dialogs.services.embedded.close();
+        }
         self.account_audio(true);
         self.sleep.clear_track();
         self.clear_open_notice();
@@ -3262,7 +3767,9 @@ impl Player {
         self.save_playback(Duration::ZERO);
         self.playing = None;
         self.waveforms.forget();
-        self.clear_order();
+        if !keep_order {
+            self.clear_order();
+        }
         self.sync_presence();
     }
 
@@ -3275,6 +3782,13 @@ impl Player {
 
     fn toggle_shuffle(&mut self) {
         self.library.shuffle = !self.library.shuffle;
+        #[cfg(windows)]
+        if let Some(id) = self.dialogs.services.embedded.row
+            && self.dialogs.services.embedded.video()
+            && self.library.locate(id).is_none()
+        {
+            self.plan_discovery(id);
+        }
         if let Some(id) = self.order_id() {
             self.plan(id);
         }
@@ -3340,7 +3854,24 @@ impl Player {
         }
     }
 
+    fn transport_id(&self) -> Option<TrackId> {
+        #[cfg(windows)]
+        if let Some(id) = self.dialogs.services.embedded.row {
+            return Some(id);
+        }
+        self.playing.as_ref().map(|p| p.id)
+    }
     fn taskbar_buttons(&self) -> taskbar::Buttons {
+        #[cfg(windows)]
+        if let Some(id) = self.dialogs.services.embedded.row {
+            return taskbar::Buttons {
+                previous: self.adjacent_embed_track(id, -1).is_some(),
+                next: self.adjacent_embed_track(id, 1).is_some(),
+                can_play: true,
+                playing: self.dialogs.services.embedded.playing,
+                shuffle: self.library.shuffle,
+            };
+        }
         let loaded = self.playing.is_some();
         taskbar::Buttons {
             previous: (loaded
@@ -3365,6 +3896,30 @@ impl Player {
         let enabled = self.library.discord_enabled
             && !app_id.is_empty()
             && app_id.bytes().all(|byte| byte.is_ascii_digit());
+        // A local file first has only a filename. Wait for its tags instead
+        // of publishing that transient snapshot, even if artwork is disabled.
+        if enabled
+            && self.media_job.is_some()
+            && self.playing.as_ref().is_some_and(|p| !p.sink.is_paused())
+        {
+            return;
+        }
+        // Coalesce fast cover results into the initial activity. Never hold
+        // pause/stop or a manual image, and bound the wait for slow searches.
+        if enabled
+            && self.playing.as_ref().is_some_and(|p| {
+                !p.sink.is_paused()
+                    && p.artwork_wait.is_some()
+                    && p.lookup.is_some()
+                    && !self
+                        .library
+                        .track_path(p.id)
+                        .and_then(|path| self.library.artwork_urls.get(path))
+                        .is_some_and(|url| presence::public_artwork_url(url))
+            })
+        {
+            return;
+        }
         let activity = self
             .playing
             .as_ref()
@@ -3379,16 +3934,23 @@ impl Player {
                     .filter(|url| presence::public_artwork_url(url))
                     .or(playing.online_url.as_deref())
                     .unwrap_or_default();
+                let (title, artist, album) = self.presence_credits()?;
                 Some(presence::Activity {
-                    title: playing.media.title.clone(),
-                    artist: playing.media.artist.clone(),
-                    album: playing.media.album.clone(),
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: album.into(),
                     artwork: artwork.into(),
-                    fallback_artwork: self.library.fallback_asset.trim().into(),
+                    fallback_artwork: if playing.lookup.is_some() && artwork.is_empty() {
+                        String::new()
+                    } else {
+                        presence::fallback(&self.library.fallback_asset).into()
+                    },
                     elapsed: playing.sink.get_pos(),
                     duration: playing.duration,
                 })
             });
+        #[cfg(windows)]
+        let activity = activity.or_else(|| self.video_activity());
         self.rpc
             .update(enabled.then(|| app_id.to_owned()), activity);
     }
@@ -3440,7 +4002,37 @@ impl Player {
 }
 
 impl eframe::App for Player {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // egui uses the driver's maximum texture width for the initial font
+        // atlas, even for an almost empty window. Let it grow vertically.
+        if let Some(side) = &mut input.max_texture_side {
+            *side = (*side).min(4096);
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // WinRT, device notifications and taskbar bitmaps are not needed
+        // to draw the first frame. Keep the same UI thread for shell APIs.
+        #[cfg(windows)]
+        if ctx.cumulative_frame_nr() == 0 {
+            ctx.request_repaint();
+        } else {
+            if self.devices_pending {
+                self.devices_pending = false;
+                self.start_device_monitor(ctx);
+                if let Some(t) = &mut self.startup_trace {
+                    t.mark("devices_attempted");
+                }
+            }
+            if self.media_keys_pending && self.library.media_keys {
+                self.media_keys_pending = false;
+                self.media_keys = media_keys::MediaKeys::new(_frame, ctx);
+                if let Some(t) = &mut self.startup_trace {
+                    t.mark("media_keys_attempted");
+                }
+            }
+        }
         #[cfg(feature = "ui-capture")]
         if paths::data_dir().portable && std::env::var_os("RUST_PLAYER_CAPTURE_GRID").is_some() {
             self.album_grid.enabled = true;
@@ -3450,6 +4042,20 @@ impl eframe::App for Player {
             .as_ref()
             .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
         self.frame(ctx);
+        #[cfg(windows)]
+        self.dialogs.services.sync_widgets(
+            _frame,
+            ctx,
+            if self.library.muted {
+                0.
+            } else {
+                self.library.volume
+            },
+        );
+        #[cfg(windows)]
+        if let Some(chrome) = &mut self.window_chrome {
+            chrome.apply_corners(self.library.window_corners);
+        }
         if first && let Some(t) = &mut self.startup_trace {
             t.mark("first_ui_built");
         }
@@ -3458,11 +4064,24 @@ impl eframe::App for Player {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        if let Some(chrome) = &self.window_chrome
+            && !self.video_is_fullscreen()
+        {
+            chrome.save_placement(&paths::data_dir().folder);
+        }
         self.exit();
     }
 }
 
 impl Player {
+    fn start_device_monitor(&mut self, ctx: &egui::Context) {
+        match audio::DeviceMonitor::new(ctx) {
+            Ok(monitor) => self.audio_devices = Some(monitor),
+            Err(error) => self.status = format!("Device monitor unavailable: {error}"),
+        }
+    }
+
     /// One frame of the whole window; the headless UI tests call it directly.
     fn frame(&mut self, ctx: &egui::Context) {
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
@@ -3506,6 +4125,7 @@ impl Player {
         self.sync_dlna(ctx);
         self.sync_global_hotkeys(ctx);
         self.run_global_hotkeys(ctx);
+        self.mouse_navigation(ctx);
         self.handle_shortcuts(ctx);
         self.handle_plugin_keys(ctx);
         self.poll_plugin_playback();
@@ -3559,7 +4179,21 @@ impl Player {
         {
             self.request_index(list, ctx);
         }
-        if self
+        if let Some(p) = self.playing.as_mut()
+            && (p.sink.failed || p.sink.empty())
+            && self
+                .library
+                .track_path(p.id)
+                .is_some_and(jellyfin::is_entry)
+            && (p.sink.failed || jellyfin::ended_early(p.duration, p.sink.get_pos()))
+        {
+            if !p.sink.failed || !p.sink.is_paused() {
+                p.sink.pause();
+                p.sink.failed = true;
+                self.status = "Jellyfin playback interrupted. Press Play to reconnect.".into();
+                self.sync_presence();
+            }
+        } else if self
             .playing
             .as_ref()
             .is_some_and(|playing| playing.sink.empty())
@@ -3575,16 +4209,38 @@ impl Player {
                 self.advance_automatic(ctx);
             }
         }
-        self.poll_stream_title();
-        if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused())
-            || self.dialogs.discord_settings
-        {
+        self.poll_stream_title(ctx);
+        if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused()) {
             ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.dialogs.discord_settings && self.library.discord_enabled {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
 
         self.update_accent(ctx);
+        #[cfg(windows)]
+        if let Some(message) = self.dialogs.services.embedded.poll(ctx) {
+            self.show_notice(message);
+        }
+        #[cfg(windows)]
+        if self.dialogs.services.embedded.ended
+            && let Some(id) = self.dialogs.services.embedded.row
+        {
+            self.dialogs.services.embedded.close();
+            if let Some(next) = self.adjacent_embed_track(id, 1) {
+                self.start(next, ctx);
+            }
+        }
+        #[cfg(windows)]
+        self.sync_video_state();
+        #[cfg(windows)]
+        if self.fullscreen_video(ctx) {
+            self.flush_volume(ctx);
+            self.refresh_windows_controls();
+            return;
+        }
         self.header(ctx);
         self.sleep_window(ctx);
+
         self.duplicates_ui(ctx);
 
         let controls = match self.library.layout.controls {
@@ -3596,23 +4252,43 @@ impl Player {
             .show(ctx, |ui| {
                 self.transport(ui, ctx);
                 self.sleep_controls(ui);
-                if !self.status.is_empty() {
-                    let fade = self.status_timer.alpha_at(Instant::now());
-                    ui.colored_label(
-                        ui.visuals().weak_text_color().gamma_multiply(fade),
-                        &self.status,
-                    );
-                }
             });
+        self.status_overlay(ctx);
 
+        #[cfg(windows)]
+        {
+            self.video_ui(ctx);
+            if self.search_open()
+                && (ctx.input(|i| {
+                    i.key_pressed(egui::Key::Escape)
+                        || i.modifiers.ctrl && i.key_pressed(egui::Key::F)
+                }))
+            {
+                self.close_discovery();
+            }
+        }
         if self.lyrics_expanded {
             self.expanded_lyrics(ctx);
+        } else if self.library.dock.is_some() && self.search_open() {
+            #[cfg(windows)]
+            self.discovery_panel(ctx);
         } else if self.library.dock.is_some() {
             self.dock_area(ctx);
         } else {
             let requested_sort = self.sidebar(ctx);
-            self.inspector(ctx);
-            if self.album_list.open {
+            #[cfg(windows)]
+            let video = self.dialogs.services.embedded.video();
+            #[cfg(not(windows))]
+            let video = false;
+            if !video {
+                self.inspector(ctx);
+            }
+            if self.search_open() {
+                #[cfg(windows)]
+                self.discovery_panel(ctx);
+            } else if self.dialogs.services.web_open {
+                self.dialogs.services.browser_panel(ctx);
+            } else if self.album_list.open {
                 self.album_list_panel(ctx);
             } else {
                 self.playlist_panel(ctx, requested_sort);
@@ -3627,6 +4303,10 @@ impl Player {
         self.musicbrainz_dialog(ctx);
         self.rip_dialog(ctx);
         self.media_servers_window(ctx);
+        self.dialogs.services.show(ctx);
+        self.poll_music_services(ctx);
+        self.poll_jellyfin(ctx);
+        self.jellyfin_copy_window(ctx);
         // Decide after layout. Hidden dock tabs and narrow transports don't
         // draw the spectrum even when their settings are enabled.
         let visible = self.spectrum_pass == ctx.cumulative_pass_nr();
@@ -3641,7 +4321,9 @@ impl Player {
         }
         self.refresh_gapless();
         self.flush_volume(ctx);
-        self.refresh_windows_controls();
+        if !cfg!(windows) || ctx.cumulative_frame_nr() != 0 {
+            self.refresh_windows_controls();
+        }
         if let (Some(log), Some(started)) = (&mut self.frame_log, frame_started) {
             let _ = writeln!(
                 log,
@@ -3831,6 +4513,7 @@ pub(crate) struct RowFlags {
     pub active: bool,
     pub selected: bool,
     pub header: bool,
+    pub youtube: bool,
 }
 
 /// Elide to the column width before clipping the result to the scroll viewport.
@@ -3939,6 +4622,26 @@ pub(crate) fn column_layout(
         extras,
     }
 }
+fn music_source_icon(cell: egui::Rect, title_width: f32) -> Option<egui::Rect> {
+    if cell.width() < 40. || cell.height() < 14. {
+        return None;
+    }
+    let x = (cell.left() + title_width + 7.).min(cell.right() - 14.);
+    Some(egui::Rect::from_center_size(
+        egui::pos2(x + 7., cell.center().y),
+        egui::Vec2::splat(14.),
+    ))
+}
+
+#[test]
+fn music_source_stays_after_title_and_inside_column() {
+    let cell = egui::Rect::from_min_size(egui::pos2(130., 20.), egui::vec2(120., 30.));
+    let icon = music_source_icon(cell, 53.).unwrap();
+    assert_eq!(icon.left(), cell.left() + 60.);
+    assert_eq!(icon.center().y, cell.center().y);
+    assert!(cell.contains_rect(music_source_icon(cell, 500.).unwrap()));
+    assert!(music_source_icon(cell.shrink(41.), 0.).is_none());
+}
 
 /// `artist` carries the value and whether its filter clause is already active.
 /// `extra` holds the custom columns (text, width, right-aligned) drawn
@@ -3967,7 +4670,16 @@ fn playlist_columns(
         // The row is painted, not built from widgets; name it for screen
         // readers (and the headless UI tests) after its number and title.
         response.widget_info(|| {
-            let name = format!("{} {}", text[1], text[2]);
+            let name = format!(
+                "{} {}{}",
+                text[1],
+                text[2],
+                if flags.youtube {
+                    " · YouTube Music"
+                } else {
+                    ""
+                }
+            );
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
                 ui.is_enabled(),
@@ -4072,25 +4784,54 @@ fn playlist_columns(
             x
         };
         let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(clip.right() - 7.0, rect.bottom()));
-        if column == 2
-            && let Some((name, active)) = artist
-        {
+        if column == 2 && (artist.is_some() || flags.youtube) {
             let font = egui::TextStyle::Body.resolve(ui.style());
-            let max_link = (cell.width() * 0.45).max(12.0);
+            let max_link = if artist.is_some() {
+                (cell.width() * 0.45).max(12.)
+            } else {
+                0.
+            };
             let link_rect = Rect::from_min_max(
                 pos2(cell.right() - max_link, cell.top()),
                 pos2(cell.right(), cell.bottom()),
             );
+            let title_cell = Rect::from_min_max(cell.min, pos2(link_rect.left(), cell.bottom()));
+            let badge = flags.youtube && music_source_icon(title_cell, 0.).is_some();
             let mut title_job =
                 egui::text::LayoutJob::simple_singleline(content.to_owned(), font.clone(), color);
-            title_job.wrap =
-                egui::text::TextWrapping::truncate_at_width((cell.width() - max_link).max(0.0));
+            title_job.wrap = egui::text::TextWrapping::truncate_at_width(
+                (title_cell.width() - if badge { 21. } else { 0. }).max(0.),
+            );
             let title_galley = ui.painter().layout_job(title_job);
             let title_bounds =
                 egui::Align2::LEFT_CENTER.align_size_within_rect(title_galley.size(), cell);
+            if badge && let Some(icon) = music_source_icon(title_cell, title_galley.size().x) {
+                let center = icon.center();
+                let p = painter.with_clip_rect(title_cell);
+                let accent = ui.visuals().selection.stroke.color;
+                let ink = if accent.intensity() > 0.57 {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::WHITE
+                };
+                p.circle_filled(center, 7., accent);
+                p.circle_stroke(center, 4.7, egui::Stroke::new(0.85_f32, ink));
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + vec2(-1.45, -2.55),
+                        center + vec2(2.6, 0.),
+                        center + vec2(-1.45, 2.55),
+                    ],
+                    ink,
+                    egui::Stroke::NONE,
+                ));
+            }
             ui.painter()
                 .with_clip_rect(cell)
                 .galley(title_bounds.min, title_galley, color);
+            let Some((name, active)) = artist else {
+                continue;
+            };
             artist_clicked = artist_filter_link(
                 ui,
                 link_rect,
@@ -4117,7 +4858,9 @@ fn playlist_columns(
             color,
         );
     }
-    let response = if let Some(path) = tooltip {
+    let response = if flags.youtube {
+        response.on_hover_text("YouTube Music")
+    } else if let Some(path) = tooltip {
         response.on_hover_ui(|ui| {
             ui.label(path.display().to_string());
         })
@@ -4169,6 +4912,41 @@ enum Icon {
 
 const PLAYBACK_HEIGHT: f32 = 36.0;
 
+// Snap the circle and both bars to the same physical pixel grid. Rounding
+// each half-pixel edge independently shifts the pause glyph to the right.
+fn playback_center(center: egui::Pos2, scale: f32) -> egui::Pos2 {
+    egui::pos2((center.x * scale).round(), (center.y * scale).round()) / scale
+}
+
+fn pause_bars(center: egui::Pos2, scale: f32) -> [egui::Rect; 2] {
+    let width = (2.0 * scale).round().max(1.0);
+    let half_gap = (1.5 * scale).round().max(1.0);
+    let half_height = (5.0 * scale).round().max(1.0);
+    [-1.0, 1.0].map(|side| {
+        let offset = side * (half_gap + width * 0.5);
+        egui::Rect::from_center_size(
+            center + egui::vec2(offset, 0.0) / scale,
+            egui::vec2(width, 2.0 * half_height) / scale,
+        )
+    })
+}
+
+#[test]
+fn pause_bars_are_pixel_aligned_and_centered() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let center = playback_center(egui::pos2(42.5, 26.25), scale);
+        let [left, right] = pause_bars(center, scale);
+        for bar in [left, right] {
+            for edge in [bar.left(), bar.right(), bar.top(), bar.bottom()] {
+                assert!((edge * scale - (edge * scale).round()).abs() < 0.001);
+            }
+            assert!((bar.center().y - center.y).abs() < 0.001);
+        }
+        assert!(((left.left() + right.right()) * 0.5 - center.x).abs() < 0.001);
+        assert!((left.width() - right.width()).abs() < 0.001);
+    }
+}
+
 fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> bool {
     use egui::{Rect, Shape, Stroke, vec2};
     let main = matches!(icon, Icon::Play | Icon::Pause);
@@ -4192,14 +4970,20 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         response.hovered() && enabled,
         ui.style().animation_time,
     );
+    let center = response.rect.center();
+    let scale = ui.ctx().pixels_per_point();
+    let center = if main {
+        playback_center(center, scale)
+    } else {
+        center
+    };
     if main && enabled {
         let radius = if response.is_pointer_button_down_on() {
             14.5
         } else {
             16. + hover
         };
-        ui.painter()
-            .circle_filled(response.rect.center(), radius, accent);
+        ui.painter().circle_filled(center, radius, accent);
     } else if hover > 0.0 || selected {
         let fill = ui.visuals().widgets.hovered.bg_fill;
         ui.painter().rect_filled(
@@ -4208,7 +4992,6 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
             fill.gamma_multiply(if selected { 1.0 } else { hover }),
         );
     }
-    let center = response.rect.center();
     let color = if main && enabled {
         if accent.intensity() > 0.57 {
             egui::Color32::BLACK
@@ -4274,8 +5057,9 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
             triangle(0.0, 1.0);
         }
         Icon::Pause => {
-            rect(-2.5, 0.0, 2.0, 10.0);
-            rect(2.5, 0.0, 2.0, 10.0);
+            for bar in pause_bars(center, scale) {
+                ui.painter().rect_filled(bar, 0.5, color);
+            }
         }
         Icon::Previous => {
             rect(-5.0, 0.0, 1.6, 10.0);
@@ -4691,13 +5475,18 @@ fn main() -> eframe::Result {
                 t.mark("player_created");
             }
             player.startup_files = file_assoc::startup_paths();
-            match audio::DeviceMonitor::new(&creation.egui_ctx) {
-                Ok(monitor) => player.audio_devices = Some(monitor),
-                Err(error) => player.status = format!("Device monitor unavailable: {error}"),
-            }
+            #[cfg(not(windows))]
+            player.start_device_monitor(&creation.egui_ctx);
             player.taskbar = taskbar::Taskbar::new(creation, &creation.egui_ctx);
             player.window_chrome = window_chrome::NativeChrome::new(creation);
-            player.media_keys = media_keys::MediaKeys::new(creation, &creation.egui_ctx);
+            #[cfg(windows)]
+            if let Some(chrome) = &player.window_chrome {
+                chrome.restore_placement(&data.folder, &creation.egui_ctx);
+            }
+            #[cfg(not(windows))]
+            {
+                player.media_keys = media_keys::MediaKeys::new(creation, &creation.egui_ctx);
+            }
             apply_ui_chrome(&creation.egui_ctx, player.library.theme);
             if let Some(t) = &mut trace {
                 t.mark("native_ready");
@@ -4719,4 +5508,12 @@ fn main() -> eframe::Result {
             Ok(Box::new(player))
         }),
     )
+}
+
+#[cfg(not(windows))]
+impl Player {
+    fn search_open(&self) -> bool {
+        false
+    }
+    pub(crate) fn close_discovery(&mut self) {}
 }

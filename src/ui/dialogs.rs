@@ -44,6 +44,7 @@ impl Player {
                                 smart_query: None,
                                 album_list: false,
                                 watch_folder: None,
+                                service: None,
                                 cover: Default::default(),
                             });
                             self.library.selected = self.library.playlists.len() - 1;
@@ -122,6 +123,7 @@ impl Player {
                                 smart_query: Some(query),
                                 album_list: false,
                                 watch_folder: None,
+                                service: None,
                                 cover: Default::default(),
                             });
                             self.library.selected = self.library.playlists.len() - 1;
@@ -141,7 +143,12 @@ impl Player {
                         .collapsible(false)
                         .show(ctx, |ui| {
                             ui.label(format!("Delete “{name}” from Rust Player?"));
-                            ui.label("Your audio files will stay on disk.");
+                            if self.library.jellyfin == Some(*list) {
+                                ui.label("Your account, server files and other playlists stay intact.");
+                                ui.weak("Restore from Add → Media servers → Jellyfin → Refresh library.");
+                            } else {
+                                ui.label("Your audio files will stay on disk.");
+                            }
                             ui.horizontal(|ui| {
                                 cancel = ui.button("Cancel").clicked();
                                 confirmed = ui.button("Delete playlist").clicked();
@@ -527,16 +534,20 @@ impl Player {
         let mut lookup_changed = false;
         let mut refresh = false;
         egui::Window::new("Discord Rich Presence").open(&mut open).show(ctx, |ui| {
-            save |= ui.checkbox(&mut self.library.discord_enabled, "Share what I’m listening to").changed();
-            lookup_changed = ui.checkbox(&mut self.library.online_artwork, "Look up artwork via Apple Music").changed();
-            ui.weak("Artwork lookup sends track metadata to Apple's music catalog.");
+            lookup_changed = ui.checkbox(&mut self.library.discord_enabled, "Share what I’m listening to").changed();
+            lookup_changed |= ui.checkbox(&mut self.library.online_artwork, "Look up artwork via Apple Music").changed();
+            lookup_changed |= ui.checkbox(&mut self.library.deezer_artwork, "Look up album covers via Deezer").changed();
+            ui.weak("Deezer receives artist and album first. Apple Music receives track metadata if enabled and still needed.");
+            lookup_changed |= ui.checkbox(&mut self.library.discord_local_upload, "Upload local covers when no online cover is available").changed();
+            ui.weak("Shares a public JPEG of embedded or folder art via Litterbox for 1 hour, even if both searches are off. Anyone with the link can save it. Discord may cache it longer.");
             ui.label("Discord Application ID");
             save |= ui.text_edit_singleline(&mut self.library.discord_id).lost_focus();
             if self.library.discord_enabled && (self.library.discord_id.trim().is_empty()
                 || !self.library.discord_id.trim().bytes().all(|b| b.is_ascii_digit())) {
                 ui.label("Enter the numeric Application ID from the Discord Developer Portal.");
             }
-            ui.label("Default artwork asset key or public HTTPS image URL");
+            ui.label("Fallback artwork asset key or public HTTPS image URL");
+            ui.weak("Leave empty to use the Rust Player logo when no public cover is available.");
             save |= ui.text_edit_singleline(&mut self.library.fallback_asset).lost_focus();
             if let Some(playing) = &self.playing {
                 ui.label("Public HTTPS artwork URL for this track");
@@ -562,7 +573,7 @@ impl Player {
                     ui.weak(playing.artwork_status);
                 }
             }
-            ui.label("Discord displays public images or uploaded assets. Local cover files stay on this device.");
+            ui.label("Audio files, original image files and file paths are never uploaded for Discord artwork.");
             ui.weak("Discord never shows activity buttons to you on your own profile. To check them, join a voice channel and hover over yourself, or open your full profile from a second account.");
             ui.label(self.rpc.status());
             ui.horizontal(|ui| {
@@ -575,7 +586,7 @@ impl Player {
         });
         self.dialogs.discord_settings = open;
         if lookup_changed || refresh {
-            self.lookup_artwork(ctx);
+            self.refresh_artwork(ctx);
             save |= lookup_changed;
         }
         if save {
@@ -684,8 +695,20 @@ impl Player {
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
-                                            ui.add(egui::Label::new(&text).truncate())
-                                                .on_hover_text(text);
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(&text)
+                                                        .truncate()
+                                                        .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "Find in current playlist: {text}"
+                                                ))
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                search = Some(title.to_owned());
+                                            }
                                         },
                                     );
                                 },

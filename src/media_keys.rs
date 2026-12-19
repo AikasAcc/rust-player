@@ -343,6 +343,28 @@ impl Player {
     }
 
     pub(crate) fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(id) = self.dialogs.services.embedded.row {
+            let host = &mut self.dialogs.services.embedded;
+            match command {
+                Command::PlayPause => host.toggle(),
+                Command::Play if !host.playing => host.toggle(),
+                Command::Pause if host.playing => host.toggle(),
+                Command::Previous | Command::Next => {
+                    let step = if matches!(command, Command::Previous) {
+                        -1
+                    } else {
+                        1
+                    };
+                    if let Some(next) = self.adjacent_embed_track(id, step) {
+                        self.start(next, ctx);
+                    }
+                }
+                Command::Shuffle => self.toggle_shuffle(),
+                _ => {}
+            }
+            return;
+        }
         let state = self.taskbar_buttons();
         match command {
             Command::Previous if state.previous => self.previous(ctx),

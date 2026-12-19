@@ -9,6 +9,7 @@ use std::{
 /// One HTTP request as the pretend servers see it.
 pub struct Request {
     pub method: String,
+    pub authorization: String,
     pub path: String,
     pub range: Option<(usize, Option<usize>)>,
     pub body: String,
@@ -59,6 +60,7 @@ fn read(mut stream: &TcpStream) -> Option<Request> {
     let method = first.next()?.to_owned();
     let path = first.next()?.to_owned();
     let mut length = 0;
+    let mut authorization = String::new();
     let mut range = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -66,6 +68,7 @@ fn read(mut stream: &TcpStream) -> Option<Request> {
         };
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
+            "authorization" => authorization = value.to_owned(),
             "content-length" => length = value.parse().unwrap_or(0),
             "range" => {
                 range = value.strip_prefix("bytes=").and_then(|range| {
@@ -79,6 +82,7 @@ fn read(mut stream: &TcpStream) -> Option<Request> {
     let mut body = vec![0; length];
     stream.read_exact(&mut body).ok()?;
     Some(Request {
+        authorization,
         method,
         path,
         range,

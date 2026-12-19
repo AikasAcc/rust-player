@@ -40,13 +40,18 @@ impl Player {
                 .color(ui.visuals().selection.stroke.color),
         );
         let album_list = self.album_list.open;
-        let normal = !album_list && self.library.favorites != Some(self.library.selected);
+        let server = self.library.jellyfin == Some(self.library.selected);
+        let web = self.dialogs.services.web_open;
+        let normal =
+            !web && !server && !album_list && self.library.favorites != Some(self.library.selected);
         let by_album = self.library.playlists[self.library.selected].sort == Sort::Album;
         if navigation_item(ui, normal && !by_album, "Tracks")
             .on_hover_text("Show this playlist sorted by track title")
             .clicked()
         {
             requested_sort = Some(Sort::Title);
+            self.close_discovery();
+            self.dialogs.services.web_open = false;
             self.album_list.open = false;
         }
         if navigation_item(ui, normal && by_album, "Albums")
@@ -55,19 +60,100 @@ impl Player {
         {
             self.album_grid.enabled = true;
             requested_sort = Some(Sort::Album);
+            self.close_discovery();
+            self.dialogs.services.web_open = false;
             self.album_list.open = false;
         }
-        if navigation_item(ui, album_list, "Album list")
+        if navigation_item(ui, !web && album_list, "Album list")
             .on_hover_text("All your music as a tree: artist, album, track")
             .clicked()
         {
             self.album_list.open = true;
+            self.close_discovery();
+            self.dialogs.services.web_open = false;
         }
         let favorites_selected = self
             .library
             .favorites
             .is_some_and(|index| self.library.selected == index);
-        let favorites = navigation_item(ui, !album_list && favorites_selected, "Favorites");
+        let favorites = navigation_item(ui, !web && !album_list && favorites_selected, "Favorites");
+        if let Some(list) = self.library.jellyfin
+            && !self.library.jellyfin_hidden
+        {
+            let custom = matches!(
+                self.library.playlists[list].cover,
+                playlist_art::Choice::File(_)
+            );
+            let item = crate::ui::navigation::item_with_icon(
+                ui,
+                !web && server && !album_list,
+                "Jellyfin",
+                !custom,
+            )
+            .on_hover_text("Browse server music · Right-click to refresh or manage");
+            if custom {
+                let rect = egui::Rect::from_center_size(
+                    item.rect.left_center() + egui::vec2(17., 0.),
+                    egui::Vec2::splat(22.),
+                );
+                self.playlist_art.paint(
+                    ui,
+                    rect,
+                    &self.library.playlists[list],
+                    self.views.get(&list),
+                    false,
+                );
+            }
+            if let Some(c) = self.playlist_art.dropped(&item) {
+                self.change_art(list, c);
+            }
+            if item.double_clicked() {
+                self.close_discovery();
+                self.dialogs.services.web_open = false;
+                self.select_jellyfin(list);
+                play = Some(list);
+            } else if item.clicked() {
+                self.close_discovery();
+                self.dialogs.services.web_open = false;
+                self.select_jellyfin(list);
+                self.sync_jellyfin(ui.ctx());
+            }
+            item.context_menu(|ui| {
+                if ui
+                    .button("Change local cover…")
+                    .on_hover_text("Only on this computer. Jellyfin is unchanged.")
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Artwork", crate::background::EXTENSIONS)
+                        .pick_file()
+                    {
+                        self.change_art(list, playlist_art::Choice::File(path));
+                    }
+                }
+                if custom && ui.button("Reset local cover").clicked() {
+                    self.change_art(list, playlist_art::Choice::Auto);
+                    ui.close();
+                }
+                ui.separator();
+                if self.dialogs.jellyfin.copy_button(ui) {
+                    ui.close();
+                }
+                if ui.button("Refresh library").clicked() {
+                    ui.close();
+                    self.sync_jellyfin(ui.ctx());
+                }
+                if ui.button("Hide from sidebar").clicked() {
+                    ui.close();
+                    self.hide_jellyfin();
+                }
+                if ui.button("Media servers…").clicked() {
+                    ui.close();
+                    self.open_media_servers(ui.ctx());
+                }
+            });
+        }
         if navigation_item(ui, self.dialogs.activity_open, "Activity")
             .on_hover_text("Listening history and statistics")
             .clicked()
@@ -101,6 +187,8 @@ impl Player {
             self.change_art(i, c);
         }
         if favorites.clicked() {
+            self.close_discovery();
+            self.dialogs.services.web_open = false;
             self.album_grid.enabled = false;
             self.album_list.open = false;
             let index = self.library.favorites_index_or_create();
@@ -120,7 +208,9 @@ impl Player {
 
     /// The user's playlists with their buttons and context menus.
     pub(crate) fn playlists_section(&mut self, ui: &mut egui::Ui) {
+        let mut leave_search = false;
         let ctx = &ui.ctx().clone();
+
         let album_list = self.album_list.open;
         let mut play = None;
         ui.add_space(2.0);
@@ -173,7 +263,9 @@ impl Player {
         let mut reorder = None;
         let mut art = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for index in self.library.sidebar_playlists() {
+            let indices = self.library.sidebar_playlists();
+            for &index in &indices {
+                if crate::services::grouped(&self.library.playlists[index]) { continue; }
                 let list = &self.library.playlists[index];
                 let pinned = list.pinned || Some(index) == self.library.favorites;
                 let response = ui
@@ -219,7 +311,7 @@ impl Player {
                         let button = ui.add_sized(
                             [ui.available_width(), ui.spacing().interact_size.y.max(size)],
                             egui::Button::selectable(
-                                !album_list && selected == index,
+                                !self.dialogs.services.web_open && !album_list && selected == index,
                                 (list.name.as_str(), egui::Atom::grow()),
                             )
                             .wrap_mode(egui::TextWrapMode::Truncate)
@@ -231,6 +323,7 @@ impl Player {
                     })
                     .inner;
                 if response.clicked() {
+leave_search=true;self.dialogs.services.web_open=false;
                     selected = index;
                     self.album_list.open = false;
                 }
@@ -336,7 +429,12 @@ impl Player {
                     }
                 });
             }
+            self.service_groups(ui, &indices, &mut selected, &mut play, &mut action);
+if selected!=self.library.selected{leave_search=true;}
         });
+        if leave_search {
+            self.close_discovery();
+        }
         if let Some((index, choice)) = art {
             self.change_art(index, choice);
         }

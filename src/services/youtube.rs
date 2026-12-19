@@ -1,0 +1,891 @@
+//! On-demand matching for imported Spotify rows. Only the YouTube iframe plays videos.
+use super::{Result, Service};
+mod catalog;
+mod discover;
+mod loopback;
+mod waveform;
+use crate::{Player, TrackId, stream};
+pub(crate) use discover::music_lyrics;
+use eframe::egui;
+use std::{collections::HashMap, path::Path, sync::mpsc};
+
+pub(crate) fn eligible(path: &Path) -> bool {
+    let url = stream::url(path);
+    url.starts_with(discover::PREFIX)
+        || url.starts_with("https://music-service.invalid/spotify/track/")
+        || url.starts_with("https://music-service.invalid/0/")
+        || url.starts_with("https://music-service.invalid/2/")
+}
+fn valid(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+pub(super) fn video(value: &str) -> bool {
+    value.strip_prefix("yt").is_some_and(valid)
+}
+pub(super) fn key() -> Option<String> {
+    option_env!("RUST_PLAYER_YOUTUBE_API_KEY")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("RUST_PLAYER_YOUTUBE_API_KEY").ok())
+        .filter(|s| !s.trim().is_empty())
+}
+fn link(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if valid(raw) {
+        return Some(raw.into());
+    }
+    let u = url::Url::parse(raw).ok()?;
+    if u.scheme() != "https" {
+        return None;
+    }
+    let path = u.path().trim_matches('/');
+    let id = match u.host_str()? {
+        "youtu.be" => path.into(),
+        "www.youtube.com" | "youtube.com" | "music.youtube.com" | "m.youtube.com" => {
+            if path == "watch" {
+                u.query_pairs().find(|(k, _)| k == "v")?.1.into_owned()
+            } else {
+                path.strip_prefix("shorts/")
+                    .or_else(|| path.strip_prefix("embed/"))?
+                    .into()
+            }
+        }
+        _ => return None,
+    };
+    valid(&id).then_some(id)
+}
+fn words(v: &str) -> String {
+    v.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn contains(hay: &str, needle: &str) -> bool {
+    !needle.is_empty() && format!(" {hay} ").contains(&format!(" {needle} "))
+}
+fn choose(items: &[serde_json::Value], title: &str, artist: &str) -> Option<String> {
+    let title = words(title);
+    let artist = words(artist.split(';').next()?);
+    let mut best = None;
+    let mut high = 0;
+    for item in items {
+        let Some(id) = item["id"]["videoId"].as_str().filter(|v| valid(v)) else {
+            continue;
+        };
+        let snippet = &item["snippet"];
+        let name = words(snippet["title"].as_str().unwrap_or_default());
+        let channel = words(snippet["channelTitle"].as_str().unwrap_or_default());
+        if !contains(&name, &title) || (!contains(&channel, &artist) && !contains(&name, &artist)) {
+            continue;
+        }
+        if [
+            "cover",
+            "karaoke",
+            "instrumental",
+            "slowed",
+            "reverb",
+            "sped up",
+            "live",
+            "remix",
+            "nightcore",
+            "reaction",
+            "8d",
+        ]
+        .iter()
+        .any(|w| contains(&name, w) && !contains(&title, w))
+        {
+            continue;
+        }
+        let score = 1
+            + 4 * u8::from(channel == format!("{artist} topic"))
+            + 2 * u8::from(name == title)
+            + u8::from(contains(&name, "official audio"));
+        if score > high {
+            best = Some(id.to_owned());
+            high = score;
+        }
+    }
+    best
+}
+fn search(title: &str, artist: &str, bearer: &str, api_key: Option<&str>) -> Result<String> {
+    let query = format!("{artist} {title} audio");
+    let mut request = super::agent()
+        .get("https://www.googleapis.com/youtube/v3/search")
+        .query("part", "snippet")
+        .query("type", "video")
+        .query("videoEmbeddable", "true")
+        .query("videoSyndicated", "true")
+        .query("maxResults", "8")
+        .query("q", query.as_str());
+    if let Some(key) = api_key {
+        request = request.header("X-Goog-Api-Key", key)
+    } else {
+        request = request.header("Authorization", format!("Bearer {bearer}"))
+    }
+    let mut response = request
+        .call()
+        .map_err(|_| "YouTube search failed. Check your connection.")?;
+    match response.status().as_u16() {
+        200 => {}
+        401 => return Err("Google session expired. Reconnect YouTube.".into()),
+        403 | 429 => {
+            return Err(
+                "YouTube search denied. Check the app’s quota and YouTube Data API access.".into(),
+            );
+        }
+        _ => return Err("YouTube search is unavailable.".into()),
+    }
+    let data: serde_json::Value = response
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_json()
+        .map_err(|_| "Invalid YouTube results.")?;
+    choose(
+        data["items"].as_array().ok_or("Missing YouTube results.")?,
+        title,
+        artist,
+    )
+    .ok_or_else(|| "No confident match. Paste a YouTube link for this song.".into())
+}
+#[derive(Default)]
+pub(super) struct Search {
+    last: Option<(TrackId, u64, std::time::Instant)>,
+    tap: Option<loopback::Tap>,
+    wave: Option<waveform::Live>,
+    fullscreen_active: bool,
+    show_queue: bool,
+    lyrics: VideoLyrics,
+
+    discover: discover::Discovery,
+
+    current: Option<std::sync::Arc<()>>,
+
+    cache: HashMap<String, String>,
+    pending_omv: bool,
+    pending: Option<(TrackId, String, mpsc::Receiver<Result<String>>)>,
+    edit: Option<(TrackId, String, String)>,
+}
+impl Search {
+    pub(crate) fn cancel(&mut self) {
+        self.current = None;
+        self.pending = None;
+        self.edit = None;
+    }
+}
+impl Player {
+    pub(crate) fn video_pending(&self) -> bool {
+        self.dialogs.services.youtube.pending.is_some()
+            || self.dialogs.services.youtube.discover.play_pending()
+    }
+    pub(crate) fn cancel_video_request(&mut self) {
+        self.dialogs.services.youtube.discover.cancel_play();
+        self.dialogs.services.youtube.cancel();
+    }
+    pub(crate) fn edit_video(&mut self, id: TrackId) {
+        let Some(path) = self.library.track_path(id) else {
+            return;
+        };
+        let key = stream::url(path);
+        let state = &mut self.dialogs.services.youtube;
+        let url = self
+            .library
+            .youtube_links
+            .get(key)
+            .or_else(|| state.cache.get(key))
+            .map(|v| format!("https://youtu.be/{v}"))
+            .unwrap_or_default();
+        state.pending = None;
+        state.edit = Some((id, url, String::new()));
+    }
+    // A video switch releases the old decoder/view, but must not discard the
+    // playlist permutation (also while resolving an official video asynchronously).
+    fn stop_for_video(&mut self, id: TrackId) {
+        let keep = self.library.shuffle && self.order_list.is_some() && self.order.contains(&id);
+        self.stop_playback(keep);
+    }
+    fn play_video(&mut self, id: TrackId, video: String, ctx: &egui::Context) {
+        if !valid(&video) {
+            return;
+        }
+        self.stop_for_video(id);
+        if self.library.locate(id).is_some() {
+            if let Some(cursor) = self.order.iter().position(|&item| item == id) {
+                self.cursor = cursor;
+            } else {
+                self.plan(id);
+            }
+        } else if self.library.shuffle
+            && self
+                .dialogs
+                .services
+                .youtube
+                .discover
+                .shuffle_order
+                .is_empty()
+        {
+            self.plan_discovery(id);
+        }
+        self.dialogs.services.web_open = false;
+        self.dialogs
+            .services
+            .embedded
+            .play(format!("yt{video}"), id);
+        self.dialogs.services.youtube.lyrics = VideoLyrics::default();
+        if self.library.online_lyrics && !crate::credentials::sandboxed() {
+            self.request_video_lyrics(ctx);
+        }
+        ctx.request_repaint();
+    }
+    pub(crate) fn request_video(&mut self, id: TrackId, ctx: &egui::Context) {
+        let Some(path) = self.youtube_fallback(id).or_else(|| self.video_path(id)) else {
+            return;
+        };
+        let Some(song) = stream::media(path) else {
+            return;
+        };
+        let source = stream::url(path).to_owned();
+        let direct = discover::direct(&source);
+        let prefer = self.library.prefer_music_videos
+            && !crate::credentials::sandboxed()
+            && !song.artist.trim().is_empty()
+            && !song.title.trim().is_empty();
+        let cache_key = if prefer {
+            format!("omv:{source}")
+        } else {
+            source.clone()
+        };
+        let services = &mut self.dialogs.services;
+
+        if let Some(video) = self
+            .library
+            .youtube_links
+            .get(&source)
+            .or_else(|| services.youtube.cache.get(&cache_key))
+            .filter(|v| valid(v))
+            .cloned()
+            .or_else(|| if prefer { None } else { direct.clone() })
+        {
+            self.play_video(id, video, ctx);
+            return;
+        }
+        let bearer = services.accounts[Service::YouTube as usize].token.clone();
+        let api_key = key();
+        if crate::credentials::sandboxed()
+            || song.artist.trim().is_empty()
+            || song.title.trim().is_empty()
+        {
+            services.youtube.edit = Some((
+                id,
+                String::new(),
+                "Paste a YouTube video link for this song.".into(),
+            ));
+            return;
+        }
+        if self.playing.is_some() || self.opening() || self.dialogs.services.embedded.row.is_some()
+        {
+            self.stop_for_video(id);
+        }
+        let services = &mut self.dialogs.services;
+        let (tx, rx) = mpsc::channel();
+        let owner = std::sync::Arc::new(());
+        let current = std::sync::Arc::downgrade(&owner);
+        services.youtube.current = Some(owner);
+        services.youtube.pending = Some((id, source, rx));
+        services.youtube.pending_omv = prefer;
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let official = if prefer {
+                discover::official_video(&song.title, &song.artist, &current)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let result = official.or(direct).map(Ok).unwrap_or_else(|| {
+                discover::match_song(&song.title, &song.artist, &current).or_else(|music_error| {
+                    if current.upgrade().is_none() {
+                        return Err(music_error);
+                    }
+                    if !bearer.is_empty() || api_key.is_some() {
+                        search(&song.title, &song.artist, &bearer, api_key.as_deref())
+                    } else {
+                        catalog::lookup(&song.title, &song.artist, &current)
+                            .map_err(|_| music_error)
+                    }
+                })
+            });
+            let _ = tx.send(result);
+            wake.request_repaint();
+        });
+    }
+    pub(crate) fn video_is_fullscreen(&self) -> bool {
+        self.dialogs.services.youtube.fullscreen_active
+    }
+    pub(crate) fn fullscreen_video(&mut self, ctx: &egui::Context) -> bool {
+        let services = &mut self.dialogs.services;
+        let host = &mut services.embedded;
+        let applied = &mut services.youtube.fullscreen_active;
+        if (*applied || host.fullscreen.get())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            host.fullscreen.set(false);
+        }
+        let show = host.video()
+            && host.fullscreen.get()
+            && !ctx.input(|i| i.viewport().minimized == Some(true));
+        if *applied != show {
+            if show && let Some(chrome) = &self.window_chrome {
+                chrome.save_placement(&crate::paths::data_dir().folder);
+            }
+            if !show && host.video() {
+                host.exit_fullscreen();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(show));
+            *applied = show;
+            ctx.request_repaint();
+        }
+        if show {
+            let rect = ctx.viewport_rect();
+            host.video_rect = Some(rect);
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                rect,
+                0,
+                egui::Color32::BLACK,
+            );
+        }
+        show
+    }
+    pub(crate) fn video_ui(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.dialogs.services.youtube.discover.take_play() {
+            match result {
+                Ok(id) => {
+                    let id = if self.library.shuffle {
+                        let d = &self.dialogs.services.youtube.discover;
+                        d.random_track().unwrap_or(id)
+                    } else {
+                        id
+                    };
+                    self.start(id, ctx);
+                }
+                Err(message) => self.show_notice(message),
+            }
+        }
+        if let Some((id, source, rx)) = self.dialogs.services.youtube.pending.take() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.dialogs.services.youtube.pending = Some((id, source, rx))
+                }
+                Ok(result)
+                    if self
+                        .youtube_fallback(id)
+                        .or_else(|| self.video_path(id))
+                        .is_some_and(|p| stream::url(p) == source) =>
+                {
+                    match result {
+                        Ok(video) => {
+                            let youtube = &mut self.dialogs.services.youtube;
+                            let key = if youtube.pending_omv {
+                                format!("omv:{source}")
+                            } else {
+                                source
+                            };
+                            youtube.cache.insert(key, video.clone());
+                            self.play_video(id, video, ctx);
+                        }
+                        Err(message) => {
+                            self.dialogs.services.youtube.edit = Some((id, String::new(), message))
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((id, mut input, message)) = self.dialogs.services.youtube.edit.take()
+            && let Some(path) = self.video_path(id)
+        {
+            let source = stream::url(path).to_owned();
+            let mut open = true;
+            let mut selected = None;
+            let mut forget = false;
+            egui::Window::new("YouTube video")
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(390.)
+                .show(ctx, |ui| {
+                    if let Some(song) = stream::media(path) {
+                        ui.strong(format!("{} · {}", song.artist, song.title));
+                    }
+                    if !message.is_empty() {
+                        ui.label(&message);
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut input)
+                            .hint_text("Paste a YouTube URL")
+                            .desired_width(370.),
+                    );
+                    let parsed = link(&input);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(parsed.is_some(), egui::Button::new("Save and play"))
+                            .clicked()
+                        {
+                            selected = parsed;
+                        }
+                        if ui.button("Forget match").clicked() {
+                            forget = true;
+                        }
+                    });
+                });
+            if let Some(v) = selected {
+                self.library.youtube_links.insert(source, v.clone());
+                self.save();
+                self.play_video(id, v, ctx);
+            } else if forget {
+                self.library.youtube_links.remove(&source);
+                self.dialogs.services.youtube.cache.remove(&source);
+                self.dialogs
+                    .services
+                    .youtube
+                    .cache
+                    .remove(&format!("omv:{source}"));
+                self.save();
+            } else if open {
+                self.dialogs.services.youtube.edit = Some((id, input, message));
+            }
+        }
+        let mut search_lyrics = false;
+        let mut chosen = None;
+        let host = &mut self.dialogs.services.embedded;
+
+        if host.video() && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            host.close();
+            self.show_notice("YouTube stopped while minimized.");
+            return;
+        }
+        host.video_rect = None;
+        if host.video() {
+            let mut stop = false;
+            egui::SidePanel::right("youtube-video")
+                .default_width(364.)
+                .min_width(224.)
+                .show(ctx, |ui| {
+                    let host = &mut self.dialogs.services.embedded;
+                    let youtube = &mut self.dialogs.services.youtube;
+                    let lyrics = &mut youtube.lyrics;
+                    let width = ui.available_width();
+                    let height = (width * 9. / 16.).max(200.);
+                    if width >= 200. && ui.available_height() >= height {
+                        host.video_rect = Some(
+                            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
+                                .0,
+                        );
+                    } else {
+                        stop = true;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut youtube.show_queue, true, "Queue");
+                        ui.selectable_value(&mut youtube.show_queue, false, "Lyrics");
+                        if !youtube.show_queue {
+                            search_lyrics = ui
+                                .add_enabled(
+                                    lyrics.pending.is_none(),
+                                    egui::Button::new("Search lyrics"),
+                                )
+                                .clicked();
+                        }
+                    });
+                    if youtube.show_queue {
+                        if let Some(id) = host.row {
+                            chosen = self.youtube_queue(ui, id);
+                        }
+                    } else if let Some(pos) = lyrics.draw(ui, host.elapsed) {
+                        host.seek(pos);
+                    }
+                });
+            if stop {
+                self.stop();
+            } else if let Some(id) = chosen {
+                self.start(id, ctx);
+            }
+        }
+        if search_lyrics {
+            self.request_video_lyrics(ctx);
+        }
+    }
+    fn request_video_lyrics(&mut self, ctx: &egui::Context) {
+        let Some(song) = self
+            .dialogs
+            .services
+            .embedded
+            .row
+            .and_then(|id| self.video_path(id))
+            .and_then(stream::media)
+        else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.dialogs.services.youtube.lyrics = VideoLyrics {
+            pending: Some(rx),
+            ..Default::default()
+        };
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let artist = song.artist.split(';').next().unwrap_or_default();
+            let _ = tx.send(crate::lyrics::lookup(
+                &song.title,
+                artist,
+                &song.album,
+                song.duration,
+            ));
+            ctx.request_repaint();
+        });
+    }
+    pub(crate) fn video_activity(&self) -> Option<crate::presence::Activity> {
+        let host = &self.dialogs.services.embedded;
+        if !host.video() || !host.playing {
+            return None;
+        }
+        let id = host.row?;
+        let song = stream::media(self.video_path(id)?)?;
+        Some(crate::presence::Activity {
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            artwork: self
+                .video_art(id)
+                .filter(|s| crate::presence::public_artwork_url(s))
+                .unwrap_or_default(),
+            fallback_artwork: crate::presence::fallback(&self.library.fallback_asset).into(),
+            elapsed: host.elapsed,
+            duration: Some(host.duration),
+        })
+    }
+    pub(crate) fn video_samples(&mut self) -> Option<u32> {
+        let rate = self
+            .dialogs
+            .services
+            .youtube
+            .tap
+            .as_ref()?
+            .read(&mut self.spectrum.window)?;
+        // WebView samples already include the player volume. Compensate only in the display.
+        let gain = 1.0 / self.library.volume.clamp(0.08, 1.0);
+        for sample in &mut self.spectrum.window {
+            *sample = (*sample * gain).clamp(-1., 1.);
+        }
+        Some(rate)
+    }
+    pub(crate) fn video_waveform(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.dialogs.services.youtube.wave.as_ref()?.peaks()
+    }
+    pub(crate) fn sync_video_state(&mut self) {
+        let host = &self.dialogs.services.embedded;
+
+        let tap = &mut self.dialogs.services.youtube.tap;
+        if (self.library.spectrum || self.library.waveform_seekbar)
+            && host.video()
+            && host.playing
+            && !crate::credentials::sandboxed()
+        {
+            if tap.is_none()
+                && let Some(pid) = host.browser_pid()
+            {
+                *tap = Some(loopback::Tap::new(pid));
+            }
+        } else {
+            *tap = None;
+        }
+        let wave = &mut self.dialogs.services.youtube.wave;
+        if self.library.waveform_seekbar
+            && !host.duration.is_zero()
+            && let Some(id) = host.video_id()
+        {
+            if wave.as_ref().is_none_or(|w| !w.matches(id, host.duration)) {
+                *wave = Some(waveform::Live::new(
+                    id,
+                    host.duration,
+                    self.library_path.with_file_name("waveforms"),
+                ));
+            }
+            if let Some(w) = wave {
+                w.update(host.elapsed, tap.as_ref(), self.library.volume);
+            }
+        } else {
+            *wave = None;
+        }
+        let last = &mut self.dialogs.services.youtube.last;
+        if let Some(id) = host.row.filter(|_| host.video() && host.playing) {
+            let pos = host.elapsed.as_secs();
+            if last.is_none_or(|(prev, start, at)| {
+                prev != id || pos.abs_diff(start + at.elapsed().as_secs()) > 2
+            }) {
+                *last = Some((id, pos, std::time::Instant::now()));
+                self.sync_presence();
+            }
+        } else if last.take().is_some() {
+            self.sync_presence();
+        }
+    }
+}
+#[derive(Default)]
+struct VideoLyrics {
+    pending: Option<mpsc::Receiver<Result<Option<crate::lyrics::Found>>>>,
+    text: String,
+    lines: Vec<(std::time::Duration, String)>,
+    active: Option<usize>,
+}
+impl VideoLyrics {
+    fn draw(&mut self, ui: &mut egui::Ui, pos: std::time::Duration) -> Option<std::time::Duration> {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    return None;
+                }
+                Ok(Ok(Some(found))) => {
+                    self.lines = crate::library::timed_lyrics(&found.text);
+                    self.text = found.text;
+                }
+                _ => self.text = "No lyrics found. Try again later.".into(),
+            }
+            self.pending = None;
+        }
+        let active = self
+            .lines
+            .partition_point(|(at, _)| *at <= pos)
+            .checked_sub(1);
+        let mut seek = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.lines.is_empty() {
+                ui.label(&self.text);
+            }
+            for (index, (stamp, line)) in self.lines.iter().enumerate() {
+                let current = Some(index) == active;
+                let text = egui::RichText::new(line);
+                let row = ui
+                    .add(
+                        egui::Label::new(if current { text.strong() } else { text.weak() })
+                            .wrap()
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if current && self.active != active {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                }
+                if row.clicked() {
+                    seek = Some(*stamp);
+                }
+            }
+        });
+        self.active = active;
+        seek
+    }
+}
+pub(super) fn catalog_cover(source: &str) -> Option<Vec<u8>> {
+    if crate::credentials::sandboxed() {
+        return None;
+    }
+    let url = if let Some(url) = source
+        .strip_prefix("image/")
+        .filter(|s| discover::artwork_url(s))
+    {
+        url.to_owned()
+    } else {
+        let id = source.strip_prefix("video/").filter(|s| valid(s))?;
+        format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
+    };
+    static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let mut response = HTTP
+        .get_or_init(|| crate::artwork::https_agent_with_timeout(std::time::Duration::from_secs(4)))
+        .get(url)
+        .call()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_vec()
+        .ok()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_reject_untrusted_sites() {
+        assert_eq!(
+            link("https://youtu.be/abcdefghijk?t=42").as_deref(),
+            Some("abcdefghijk")
+        );
+        assert_eq!(
+            link("https://music.youtube.com/watch?v=abcdefghijk").as_deref(),
+            Some("abcdefghijk")
+        );
+        assert!(link("https://youtube.com.invalid/watch?v=abcdefghijk").is_none());
+        assert!(!video("yt../invalid"));
+    }
+    #[test]
+    fn match_prefers_original_and_rejects_unrelated_versions() {
+        let row = |id: &str, title: &str, channel: &str| serde_json::json!({"id":{"videoId":id},"snippet":{"title":title,"channelTitle":channel}});
+        let rows = [
+            row("aaaaaaaaaaa", "Band - Song (cover)", "Artist"),
+            row("bbbbbbbbbbb", "Song", "Another"),
+            row("ccccccccccc", "Song", "Band - Topic"),
+        ];
+        assert_eq!(
+            choose(&rows, "Song", "Band").as_deref(),
+            Some("ccccccccccc")
+        );
+        assert!(choose(&rows[..2], "Song", "Band").is_none());
+    }
+
+    fn fixture() -> crate::ui_tests::TestPlayer {
+        crate::ui_tests::TestPlayer::with_library(|l| {
+            l.playlists[0].sort = crate::library::Sort::Added;
+            for (n, title) in ["First", "Second"].iter().enumerate() {
+                let path = format!("https://music-service.invalid/spotify/track/{n:022}");
+                l.youtube_links.insert(
+                    path.clone(),
+                    if n == 0 {
+                        "abcdefghijk".into()
+                    } else {
+                        "12345678901".into()
+                    },
+                );
+                l.playlists[0].tracks.push(stream::media_entry(
+                    &path,
+                    &stream::MediaTrack {
+                        title: title.to_string(),
+                        artist: "Test artist".into(),
+                        ..Default::default()
+                    },
+                ));
+            }
+            l.rebuild_locations();
+        })
+    }
+    #[test]
+    fn saved_video_shuffle_survives_skip_and_auto_advance() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let first = p.library.track_id((0, 0)).unwrap();
+        let last = p.library.track_id((0, 1)).unwrap();
+        p.start(last, &ctx);
+        assert_eq!(p.adjacent_embed_track(last, 1), None);
+        p.toggle_shuffle();
+        assert_eq!(p.adjacent_embed_track(last, 1), Some(first));
+        t.settle();
+        t.click("Queue");
+        assert!(t.has_text("Up next"));
+        t.player().dialogs.services.embedded.ended = true;
+        t.settle();
+        let p = t.player();
+        assert_eq!(p.transport_id(), Some(first));
+        assert_eq!(p.adjacent_embed_track(first, 1), None);
+        p.run_transport_command(crate::taskbar::Command::Previous, &ctx);
+        assert_eq!(p.transport_id(), Some(last));
+        p.toggle_shuffle();
+        assert_eq!(p.adjacent_embed_track(last, 1), None);
+    }
+    #[test]
+    fn youtube_queue_and_mini_follow_active_track() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let first = p.library.track_id((0, 0)).unwrap();
+        let second = p.library.track_id((0, 1)).unwrap();
+        p.start(first, &ctx);
+        t.settle();
+        t.click("Queue");
+        assert!(t.has_text("Up next"));
+        t.click("Second");
+        assert_eq!(t.player().transport_id(), Some(second));
+        assert!(t.has("End of queue"));
+        t.player().mini_player_open = true;
+        t.settle();
+        assert!(t.has("Mini player"));
+        assert!(!t.has("Nothing playing"));
+        t.player().mini_player_open = false;
+        t.settle();
+        t.click("Lyrics");
+        assert!(t.has("Search lyrics"));
+    }
+    #[test]
+    fn fullscreen_keeps_video_and_exits_on_escape_or_stop() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let id = p.library.track_id((0, 1)).unwrap();
+        p.start(id, &ctx);
+        t.settle();
+        assert!(!t.has("Full screen"));
+        // Simulate the WebView2 fullscreen-element event from YouTube.
+        t.player().dialogs.services.embedded.fullscreen.set(true);
+        t.settle();
+        assert!(t.player().dialogs.services.youtube.fullscreen_active);
+        assert_eq!(
+            t.player().dialogs.services.embedded.video_rect,
+            Some(ctx.viewport_rect())
+        );
+        assert!(!t.has("Search lyrics"));
+        t.harness.key_press(egui::Key::Escape);
+        t.settle();
+        assert!(!t.player().dialogs.services.youtube.fullscreen_active);
+        assert_eq!(t.player().dialogs.services.embedded.row, Some(id));
+        assert!(t.has("Search lyrics"));
+        t.player().dialogs.services.embedded.fullscreen.set(true);
+        t.settle();
+        t.player().stop();
+        t.settle();
+        assert!(!t.player().dialogs.services.youtube.fullscreen_active);
+    }
+    #[test]
+
+    fn linked_rows_use_transport_and_discard_late_results() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let first = p.library.track_id((0, 0)).unwrap();
+        let second = p.library.track_id((0, 1)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        p.dialogs.services.youtube.pending = Some((first, String::new(), rx));
+        p.start(second, &ctx);
+        assert!(tx.send(Ok("abcdefghijk".into())).is_err());
+        assert_eq!(p.transport_id(), Some(second));
+        assert!(p.dialogs.services.embedded.video());
+        t.settle();
+        assert!(t.has("Search lyrics"));
+        assert!(!t.has("Stop video"));
+        let p = t.player();
+        assert!(p.video_activity().is_none());
+        p.dialogs.services.embedded.playing = true;
+        p.dialogs.services.embedded.duration = std::time::Duration::from_secs(60);
+        let a = p.video_activity().unwrap();
+        assert_eq!(a.title, "Second");
+        assert_eq!(a.artist, "Test artist");
+        assert!(a.artwork.contains("12345678901"));
+        p.dialogs.services.embedded.playing = false;
+        let p = t.player();
+        p.run_transport_command(crate::taskbar::Command::Previous, &ctx);
+        assert_eq!(p.transport_id(), Some(first));
+        p.run_transport_command(crate::taskbar::Command::Next, &ctx);
+        assert_eq!(p.transport_id(), Some(second));
+        p.stop();
+        assert!(p.transport_id().is_none());
+    }
+    #[test]
+    fn manual_links_survive_library_reload() {
+        let mut t = fixture();
+        let data = serde_json::to_vec(&t.player().library).unwrap();
+        let restored: crate::library::Library = serde_json::from_slice(&data).unwrap();
+        assert_eq!(restored.youtube_links.len(), 2);
+    }
+}

@@ -378,6 +378,7 @@ impl Player {
                     smart_query: None,
                     album_list: false,
                     watch_folder: None,
+                    service: None,
                     cover: Default::default(),
                 });
                 self.library.rebuild_locations();
@@ -484,6 +485,7 @@ impl Player {
                     smart_query: None,
                     album_list: true,
                     watch_folder: None,
+                    service: None,
                     cover: Default::default(),
                 });
                 self.library.playlists.len() - 1

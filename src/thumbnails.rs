@@ -2,13 +2,17 @@ use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
 };
 
 pub struct Cache {
     jobs: mpsc::SyncSender<(u64, PathBuf)>,
     results: mpsc::Receiver<(u64, PathBuf, Option<ColorImage>)>,
-    generation: u64,
+    generation: Arc<AtomicU64>,
     capacity: usize,
     pending: HashSet<PathBuf>,
     images: HashMap<PathBuf, Option<TextureHandle>>,
@@ -21,27 +25,57 @@ impl Cache {
     }
 
     pub(crate) fn with_size(ctx: &Context, edge: u32, capacity: usize) -> Self {
+        Self::with_workers(ctx, edge, capacity, 1)
+    }
+    pub(crate) fn with_workers(ctx: &Context, edge: u32, capacity: usize, workers: usize) -> Self {
         let (jobs, input) = mpsc::sync_channel::<(u64, PathBuf)>(32);
+        let input = Arc::new(std::sync::Mutex::new(input));
         let (output, results) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let mut decoder = ThumbnailDecoder {
-                edge: Some(edge),
-                last: None,
-            };
-            for (generation, path) in input {
-                let image = decoder.read(&path);
-                if output.send((generation, path, image)).is_err() {
-                    break;
+        let generation = Arc::new(AtomicU64::new(0));
+        for _ in 0..workers {
+            let input = input.clone();
+            let output = output.clone();
+            let ctx = ctx.clone();
+            let current = generation.clone();
+            std::thread::spawn(move || {
+                let mut decoder = ThumbnailDecoder {
+                    edge: Some(edge),
+                    last: None,
+                };
+                loop {
+                    let Ok(receiver) = input.lock() else { break };
+                    let (generation, path) = if decoder.last.is_some() {
+                        match receiver.recv_timeout(std::time::Duration::from_secs(8)) {
+                            Ok(job) => job,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                decoder.last = None;
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        let Ok(job) = receiver.recv() else { break };
+
+                        job
+                    };
+                    drop(receiver);
+                    if generation != current.load(Ordering::Relaxed) {
+                        continue;
+                    }
+
+                    let image = decoder.read(&path);
+                    if output.send((generation, path, image)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
+            });
+        }
         Self {
             capacity,
             jobs,
             results,
-            generation: 0,
+            generation,
             pending: Default::default(),
             images: Default::default(),
             order: Default::default(),
@@ -51,7 +85,7 @@ impl Cache {
     /// Drop cached covers after tags or artwork changed on disk. In-flight jobs
     /// from the old generation are ignored so they cannot restore a stale image.
     pub fn invalidate_all(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.pending.clear();
         self.images.clear();
         self.order.clear();
@@ -59,7 +93,7 @@ impl Cache {
 
     pub fn get(&mut self, ctx: &Context, path: &Path) -> Option<TextureId> {
         while let Ok((generation, path, image)) = self.results.try_recv() {
-            if generation != self.generation {
+            if generation != self.generation.load(Ordering::Relaxed) {
                 continue;
             }
             self.pending.remove(&path);
@@ -80,7 +114,7 @@ impl Cache {
         if !self.pending.contains(path)
             && self
                 .jobs
-                .try_send((self.generation, path.to_owned()))
+                .try_send((self.generation.load(Ordering::Relaxed), path.to_owned()))
                 .is_ok()
         {
             self.pending.insert(path.to_owned());
@@ -99,7 +133,14 @@ pub(crate) struct ThumbnailDecoder {
 
 impl ThumbnailDecoder {
     pub(crate) fn read(&mut self, path: &Path) -> Option<ColorImage> {
-        self.decode(crate::library::Media::read(path).cover?)
+        if crate::services::unavailable(path) {
+            return self.decode(crate::services::art_bytes(path)?);
+        }
+        self.decode(
+            crate::library::Media::read(path)
+                .cover
+                .or_else(|| crate::jellyfin::cover(path, self.edge.unwrap_or(48).max(128)))?,
+        )
     }
 
     fn decode(&mut self, bytes: Vec<u8>) -> Option<ColorImage> {

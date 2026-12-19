@@ -7,9 +7,43 @@ pub(crate) struct Grid {
     pub covers: Option<thumbnails::Cache>,
     cache: Option<Albums>,
     selected: Option<usize>,
+    pending: Option<Destination>,
+    artist: Option<ArtistPage>,
     size: usize,
 }
 
+struct Destination {
+    artist: Option<String>,
+    album: Option<(String, String)>,
+}
+
+struct ArtistPage {
+    key: String,
+    albums: Vec<usize>,
+    tracks: usize,
+}
+impl ArtistPage {
+    fn new(groups: &[Group], name: &str) -> Self {
+        let key = name.trim().to_lowercase();
+        let mut tracks = 0;
+        let albums = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| {
+                if g.artist.trim().to_lowercase() != key {
+                    return None;
+                }
+                tracks += g.indices.len();
+                Some(i)
+            })
+            .collect();
+        Self {
+            key,
+            albums,
+            tracks,
+        }
+    }
+}
 struct Albums {
     list: usize,
     query: String,
@@ -29,6 +63,7 @@ pub(crate) enum Action {
 fn group(info: &[TrackInfo], rows: &[PlaylistRow], paths: &[PathBuf]) -> Vec<Group> {
     let mut keys = HashMap::new();
     let mut groups = Vec::new();
+    let labels = album_labels::Labels::new(info.iter(), false);
     for row in rows {
         let PlaylistRow::Track(i) = *row else {
             continue;
@@ -36,31 +71,27 @@ fn group(info: &[TrackInfo], rows: &[PlaylistRow], paths: &[PathBuf]) -> Vec<Gro
         let (Some(t), Some(p)) = (info.get(i), paths.get(i)) else {
             continue;
         };
-        let artist = if t.album_artist.is_empty() {
-            &t.artist
-        } else {
-            &t.album_artist
-        };
-        let unknown = t.album.trim().is_empty();
+        let artist = labels.artist(t);
+        let album = t.album.trim();
         let key = (
-            artist.as_str(),
-            t.album.as_str(),
-            if unknown { p.parent() } else { None },
+            artist,
+            album,
+            if album.is_empty() { p.parent() } else { None },
         );
         let index = *keys.entry(key).or_insert_with(|| {
             groups.push(Group {
-                name: if unknown {
+                name: if album.is_empty() {
                     p.parent().and_then(|d| d.file_name()).map_or_else(
                         || "Unknown album".into(),
                         |s| s.to_string_lossy().into_owned(),
                     )
                 } else {
-                    t.album.clone()
+                    album.to_owned()
                 },
                 artist: if artist.is_empty() {
                     "Unknown artist".into()
                 } else {
-                    artist.clone()
+                    artist.to_owned()
                 },
                 indices: vec![],
             });
@@ -68,6 +99,7 @@ fn group(info: &[TrackInfo], rows: &[PlaylistRow], paths: &[PathBuf]) -> Vec<Gro
         });
         groups[index].indices.push(i);
     }
+
     for g in &mut groups {
         g.indices.sort_by_key(|&i| {
             (
@@ -80,8 +112,38 @@ fn group(info: &[TrackInfo], rows: &[PlaylistRow], paths: &[PathBuf]) -> Vec<Gro
 }
 
 impl Grid {
+    pub(crate) fn location(&self) -> (Option<&str>, Option<(&str, &str)>) {
+        if let Some(target) = &self.pending {
+            return (
+                target.artist.as_deref(),
+                target.album.as_ref().map(|(n, a)| (n.as_str(), a.as_str())),
+            );
+        }
+        let album = self
+            .cache
+            .as_ref()
+            .and_then(|c| c.groups.get(self.selected?));
+        (
+            self.artist.as_ref().map(|a| a.key.as_str()),
+            album.map(|g| (g.name.as_str(), g.artist.as_str())),
+        )
+    }
+
+    pub(crate) fn restore_location(
+        &mut self,
+        artist: Option<String>,
+        album: Option<(String, String)>,
+    ) {
+        self.artist = None;
+        self.selected = None;
+        self.pending =
+            (artist.is_some() || album.is_some()).then_some(Destination { artist, album });
+    }
+
     pub fn invalidate(&mut self) {
+        self.pending = None;
         self.cache = None;
+        self.artist = None;
         self.selected = None;
     }
     pub fn draw(
@@ -89,6 +151,7 @@ impl Grid {
         ui: &mut egui::Ui,
         lib: &Library,
         view: &PlaylistView,
+        listening: &listening::Listening,
         search: Option<&SearchResults>,
     ) -> Option<Action> {
         let thumbs = self
@@ -103,6 +166,7 @@ impl Grid {
             .is_none_or(|c| c.list != list || c.query != query)
         {
             self.selected = None;
+            self.artist = None;
             self.cache = Some(Albums {
                 list,
                 query: query.to_owned(),
@@ -110,10 +174,30 @@ impl Grid {
             });
         }
         let groups = &self.cache.as_ref()?.groups;
+        // Album offsets change after filtering and reindexing. Resolve a
+        // saved destination against the rebuilt grid, never an old offset.
+        if let Some(target) = self.pending.take() {
+            self.artist = target
+                .artist
+                .map(|a| ArtistPage::new(groups, &a))
+                .filter(|a| !a.albums.is_empty());
+            self.selected = target.album.and_then(|(name, artist)| {
+                groups
+                    .iter()
+                    .position(|g| g.name == name && g.artist == artist)
+            });
+        }
         let mut action = None;
         if let Some(g) = self.selected.and_then(|i| groups.get(i)) {
             ui.horizontal(|ui| {
-                if ui.button("‹ Albums").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                if ui
+                    .button(if self.artist.is_some() {
+                        "‹ Artist"
+                    } else {
+                        "‹ Albums"
+                    })
+                    .clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
                 {
                     self.selected = None;
                 }
@@ -123,8 +207,14 @@ impl Grid {
             });
             ui.add(egui::Label::new(RichText::new(&g.name).heading()).truncate())
                 .on_hover_text(&g.name);
-            ui.add(egui::Label::new(RichText::new(&g.artist).weak()).truncate())
-                .on_hover_text(&g.artist);
+            if ui
+                .link(&g.artist)
+                .on_hover_text("Browse this artist in the current selection")
+                .clicked()
+            {
+                self.artist = Some(ArtistPage::new(groups, &g.artist));
+                self.selected = None;
+            }
             let height = ui.spacing().interact_size.y.max(31.);
             egui::ScrollArea::vertical()
                 .id_salt(("album tracks", list, self.selected))
@@ -155,8 +245,40 @@ impl Grid {
                 });
             return action;
         }
+        if self.artist.is_some()
+            && (ui.button("‹ All albums").clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.artist = None;
+        }
+        let artist = self.artist.as_ref();
+        let total = artist.map_or(groups.len(), |a| a.albums.len());
+        if let Some(page) = artist {
+            let plays = listening.artists.get(&page.key).map_or(0, |a| a.plays);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&groups[page.albums[0]].artist)
+                        .size(24.)
+                        .strong(),
+                )
+                .truncate(),
+            );
+            ui.weak(format!(
+                "{} tracks in this selection   ·   {plays} artist plays overall",
+                page.tracks
+            ));
+            if ui.button("Play discography").clicked() {
+                action = Some(Action::Play(
+                    page.albums
+                        .iter()
+                        .flat_map(|&i| groups[i].indices.iter().copied())
+                        .collect(),
+                ));
+            }
+        }
+        let mut open_artist = None;
         ui.horizontal_wrapped(|ui| {
-            ui.weak(format!("{} albums", groups.len()));
+            ui.weak(format!("{total} albums"));
             for (i, name) in [(1, "Small"), (0, "Medium"), (2, "Large")] {
                 ui.selectable_value(&mut self.size, i, name);
             }
@@ -169,11 +291,13 @@ impl Grid {
         let edge = ((width + gap) / cols as f32 - gap).floor().clamp(1., 280.);
         let height = edge + ui.text_style_height(&egui::TextStyle::Body) * 2. + 17.;
         egui::ScrollArea::vertical()
-            .id_salt(("albums", list))
-            .show_rows(ui, height, groups.len().div_ceil(cols), |ui, range| {
+            .id_salt(("albums", list, artist.map(|a| &a.key)))
+            .show_rows(ui, height, total.div_ceil(cols), |ui, range| {
                 for row in range {
                     ui.horizontal(|ui| {
-                        for (n, g) in groups.iter().enumerate().skip(row * cols).take(cols) {
+                        for index in row * cols..((row + 1) * cols).min(total) {
+                            let n = artist.map_or(index, |a| a.albums[index]);
+                            let g = &groups[n];
                             let (rect, r) = ui.allocate_exact_size(
                                 egui::vec2(edge, height),
                                 egui::Sense::click(),
@@ -228,49 +352,34 @@ impl Grid {
                                 egui::Align::Min,
                                 v.weak_text_color(),
                             );
-                            let play = egui::Rect::from_center_size(
-                                cover.right_bottom() - egui::vec2(23., 23.),
-                                egui::Vec2::splat(32.),
-                            );
-                            if hover > 0. {
-                                let center = play.center() + egui::vec2(0., (1. - hover) * 6.);
-                                let accent = v.selection.stroke.color;
-                                let ink = if accent.intensity() > 0.57 {
-                                    egui::Color32::BLACK
-                                } else {
-                                    egui::Color32::WHITE
-                                };
-                                painter.circle_filled(
-                                    center,
-                                    14. + 2. * hover,
-                                    accent.gamma_multiply(hover),
-                                );
-                                painter.add(egui::Shape::convex_polygon(
-                                    vec![
-                                        center + egui::vec2(-4., -6.),
-                                        center + egui::vec2(6., 0.),
-                                        center + egui::vec2(-4., 6.),
-                                    ],
-                                    ink.gamma_multiply(hover),
-                                    egui::Stroke::NONE,
-                                ));
-                            }
+                            let play = play_badge(&painter, cover, hover, v.selection.stroke.color);
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &g.name)
                             });
                             if r.clicked() {
                                 if r.interact_pointer_pos().is_some_and(|p| play.contains(p)) {
                                     action = Some(Action::Play(g.indices.clone()));
+                                } else if r
+                                    .interact_pointer_pos()
+                                    .is_some_and(|p| p.y >= text.bottom())
+                                {
+                                    open_artist = Some(n);
                                 } else {
                                     self.selected = Some(n);
                                 }
                             }
-                            r.on_hover_text(format!("{} · {}", g.name, g.artist))
-                                .context_menu(|ui| menu(ui, lib, &g.indices, &mut action));
+                            r.on_hover_text(format!(
+                                "{} · {}\nClick the artist name for their discography.",
+                                g.name, g.artist
+                            ))
+                            .context_menu(|ui| menu(ui, lib, &g.indices, &mut action));
                         }
                     });
                 }
             });
+        if let Some(i) = open_artist {
+            self.artist = Some(ArtistPage::new(groups, &groups[i].artist));
+        }
         action
     }
 }
@@ -327,6 +436,55 @@ fn menu(ui: &mut egui::Ui, lib: &Library, indices: &[usize], action: &mut Option
     });
 }
 #[test]
+fn guest_credits_share_a_tile_and_filtered_discography() {
+    let tracks: Vec<_> = [
+        "$uicideboy$; Pouya",
+        "$uicideboy$",
+        "$uicideboy$; Chris Travis",
+        "Other",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, artist)| TrackInfo {
+        album: "Eternal Grey".into(),
+        album_artist: artist.into(),
+        number: Some([3, 1, 2, 1][i]),
+        ..Default::default()
+    })
+    .collect();
+    let paths = vec![PathBuf::new(); tracks.len()];
+    let rows = [0, 1, 2, 3].map(PlaylistRow::Track);
+    let groups = group(&tracks, &rows, &paths);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].artist, "$uicideboy$");
+    assert_eq!(groups[0].indices, [1, 2, 0]);
+    let filtered = group(&tracks, &rows[..1], &paths);
+    assert_eq!(filtered[0].indices, [0]);
+    assert_eq!(ArtistPage::new(&filtered, "$uicideboy$").tracks, 1);
+}
+
+#[test]
+fn shared_album_partners_survive_guest_variations() {
+    let tracks = [
+        "Band; Partner; Guest",
+        "Band; Partner",
+        "Band; Partner; Another",
+    ]
+    .map(|artist| TrackInfo {
+        album: "Joint release".into(),
+        artist: artist.into(),
+        ..Default::default()
+    });
+    let groups = group(
+        &tracks,
+        &[0, 1, 2].map(PlaylistRow::Track),
+        &vec![PathBuf::new(); 3],
+    );
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].artist, "Band; Partner");
+}
+
+#[test]
 fn separate_artists_and_sort_discs() {
     let mut tracks = vec![TrackInfo::default(); 3];
     for t in &mut tracks {
@@ -347,6 +505,9 @@ fn separate_artists_and_sort_discs() {
     );
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].indices, [2, 0]);
+    let page = ArtistPage::new(&groups, " BAND ");
+    assert_eq!(page.albums, [0]);
+    assert_eq!(page.tracks, 2);
 }
 
 #[test]
@@ -369,16 +530,17 @@ fn grid_ten_thousand_albums() {
         false,
     );
     let mut grid = Grid::default();
+    let listening = listening::Listening::default();
     let start = Instant::now();
     let mut harness = Harness::builder().with_size([960., 600.]).build_ui_state(
         |ui, position: &mut Option<f32>| {
-            let id = ui.make_persistent_id(egui::Id::new(("albums", 0usize)));
+            let id = ui.make_persistent_id(egui::Id::new(("albums", 0usize, None::<&String>)));
             let mut state = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
             if let Some(y) = position.take() {
                 state.offset.y = y;
             }
             state.store(ui.ctx(), id);
-            grid.draw(ui, &lib, &view, None);
+            grid.draw(ui, &lib, &view, &listening, None);
         },
         None,
     );
@@ -415,4 +577,34 @@ fn grid_ten_thousand_albums() {
         "Grid setup {first:?}, 60 jumps in us: median {} p95 {} max {}",
         times[30], times[56], times[59]
     );
+}
+pub(crate) fn play_badge(
+    painter: &egui::Painter,
+    cover: egui::Rect,
+    hover: f32,
+    accent: egui::Color32,
+) -> egui::Rect {
+    let play = egui::Rect::from_center_size(
+        cover.right_bottom() - egui::vec2(23., 23.),
+        egui::Vec2::splat(32.),
+    );
+    if hover > 0. {
+        let center = play.center() + egui::vec2(0., (1. - hover) * 6.);
+        let ink = if accent.intensity() > 0.57 {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::WHITE
+        };
+        painter.circle_filled(center, 14. + 2. * hover, accent.gamma_multiply(hover));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                center + egui::vec2(-4., -6.),
+                center + egui::vec2(6., 0.),
+                center + egui::vec2(-4., 6.),
+            ],
+            ink.gamma_multiply(hover),
+            egui::Stroke::NONE,
+        ));
+    }
+    play
 }

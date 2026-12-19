@@ -784,6 +784,20 @@ impl Query {
         })
     }
 
+    /// Reuse the needle across indexed rows. Unindexed paths and compound
+    /// expressions still use the full evaluator, including its negation rules.
+    pub fn prepared_text(&self) -> Option<(memchr::memmem::Finder<'_>, bool)> {
+        let Node::Clause(Clause {
+            field: Field::Any,
+            value,
+            negate,
+        }) = self.root.as_ref()?
+        else {
+            return None;
+        };
+        Some((memchr::memmem::Finder::new(value.as_bytes()), *negate))
+    }
+
     pub fn matches_item(&self, item: &Item) -> bool {
         self.root
             .as_ref()
@@ -880,24 +894,6 @@ impl FacetKind {
             Self::Year => 3,
         }
     }
-
-    fn values(self, track: &TrackInfo) -> Vec<String> {
-        let one = |value: &str| {
-            (!value.trim().is_empty())
-                .then(|| value.trim().to_owned())
-                .into_iter()
-        };
-        match self {
-            Self::Artist => track.artist.split(';').flat_map(one).collect(),
-            Self::Album => one(&track.album).collect(),
-            Self::Genre => track.genre.split([';', '/']).flat_map(one).collect(),
-            Self::Year => track
-                .year
-                .map(|year| year.to_string())
-                .into_iter()
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -942,30 +938,69 @@ pub fn query_has_clause(query: &str, field: &str, value: &str) -> bool {
 /// Most frequent values per facet, counted from indexed playlist metadata.
 pub fn collect_facets(tracks: &[TrackInfo], per_kind: usize) -> Vec<Facet> {
     use std::collections::HashMap;
-    let mut counts: HashMap<(FacetKind, String), usize> = HashMap::new();
-    for track in tracks {
-        for kind in FacetKind::ALL {
-            for value in kind.values(track) {
-                *counts.entry((kind, value)).or_default() += 1;
-            }
+    if per_kind == 0 {
+        return Vec::new();
+    }
+    // Borrow tag slices while counting. Allocate display strings once per
+    // distinct value, and keep years numeric until the final sort.
+    let mut counts: [HashMap<&str, usize>; 3] = Default::default();
+    let mut years = HashMap::new();
+    // Album imports often repeat the same tags across a whole run.
+    // Count each identical run in one pass, preserving duplicate values
+    // within multi-valued fields and non-adjacent occurrences.
+    for run in tracks.chunk_by(|a, b| {
+        a.year == b.year && a.album == b.album && a.artist == b.artist && a.genre == b.genre
+    }) {
+        let track = &run[0];
+        let n = run.len();
+        let [artists, albums, genres] = &mut counts;
+        for value in crate::tagging::split_values(&track.artist) {
+            *artists.entry(value).or_default() += n;
+        }
+        let album = track.album.trim();
+        if !album.is_empty() {
+            *albums.entry(album).or_default() += n;
+        }
+        for value in track
+            .genre
+            .split([';', '/'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            *genres.entry(value).or_default() += n;
+        }
+        if let Some(year) = track.year {
+            *years.entry(year).or_insert(0) += n;
         }
     }
     let mut result = Vec::new();
-    for kind in FacetKind::ALL {
-        let mut group: Vec<Facet> = counts
-            .iter()
-            .filter_map(|((facet, value), &count)| {
-                (*facet == kind).then_some(Facet {
+    for (kind, values) in [FacetKind::Artist, FacetKind::Album, FacetKind::Genre]
+        .into_iter()
+        .zip(counts)
+    {
+        let mut group: Vec<_> = values.into_iter().collect();
+        group.sort_unstable_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
+        result.extend(
+            group
+                .into_iter()
+                .take(per_kind)
+                .map(|(value, count)| Facet {
                     kind,
-                    value: value.clone(),
+                    value: value.to_owned(),
                     count,
-                })
-            })
-            .collect();
-        group.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
-        group.truncate(per_kind);
-        result.extend(group);
+                }),
+        );
     }
+    let mut dates: Vec<_> = years
+        .into_iter()
+        .map(|(year, count)| Facet {
+            kind: FacetKind::Year,
+            value: year.to_string(),
+            count,
+        })
+        .collect();
+    dates.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+    result.extend(dates.into_iter().take(per_kind));
     result
 }
 
@@ -1085,6 +1120,35 @@ mod tests {
             count: 1,
         };
         assert_eq!(quoted.clause(), "artist:\"The Beatles\"");
+    }
+
+    #[test]
+    fn facet_limits_keep_counts_and_lexical_ties_per_kind() {
+        let mut t = track();
+        t.artist = " B ; A ;; B ".into();
+        t.album = " Z / Y ".into();
+        t.genre = "Rock / Jazz; ;Pop".into();
+        t.year = Some(999);
+        let mut u = t.clone();
+        u.year = Some(2001);
+        let tracks = [t, u];
+        assert!(collect_facets(&tracks, 0).is_empty());
+        let facets = collect_facets(&tracks, 1);
+        let values: Vec<_> = facets.iter().map(|f| (f.value.as_str(), f.count)).collect();
+        assert_eq!(values, [("B", 4), ("Z / Y", 2), ("Jazz", 2), ("2001", 1)]);
+    }
+
+    #[test]
+    fn repeated_facets_do_not_depend_on_input_order() {
+        let mut a = track();
+        a.artist = "One; Two".into();
+        a.genre = "A/B".into();
+        a.year = Some(2022);
+        let mut b = a.clone();
+        b.genre = "A".into();
+        let runs = collect_facets(&[a.clone(), a.clone(), b.clone()], usize::MAX);
+        assert_eq!(runs, collect_facets(&[a.clone(), b, a], usize::MAX));
+        assert_eq!(runs.iter().find(|f| f.value == "B").unwrap().count, 2);
     }
 
     #[test]

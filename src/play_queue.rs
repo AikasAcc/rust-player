@@ -38,37 +38,38 @@ impl PlayQueue {
         };
         let mut queue: Self = serde_json::from_slice(&bytes)
             .map_err(|error| LoadError::Invalid(error.to_string()))?;
-        let highest = queue
-            .entries
-            .iter()
-            .map(|entry| entry.id)
-            .max()
-            .unwrap_or(0);
-        if highest == u64::MAX || queue.next_id == u64::MAX {
-            // No larger ID is representable. The IDs are private to this file,
-            // so renumber the saved rows rather than wrapping into duplicates.
-            for (index, entry) in queue.entries.iter_mut().enumerate() {
-                entry.id = index as u64;
+        let mut seen = std::collections::HashSet::with_capacity(queue.entries.len());
+        let mut highest = 0;
+        for entry in &queue.entries {
+            if !seen.insert(entry.id) {
+                queue.renumber();
+                return Ok(queue);
             }
-            queue.next_id = queue.entries.len() as u64;
-        } else {
-            queue.next_id = highest.saturating_add(1).max(queue.next_id);
+            highest = highest.max(entry.id);
+        }
+        queue.next_id = queue.next_id.max(highest.saturating_add(1));
+        if queue.next_id == u64::MAX {
+            queue.renumber();
         }
         Ok(queue)
     }
 
-    fn next_free_id(&self) -> u64 {
-        let mut candidate = self.next_id;
-        while self.entries.iter().any(|entry| entry.id == candidate) {
-            candidate = candidate.checked_add(1).unwrap_or(1);
+    fn renumber(&mut self) {
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            entry.id = index as u64;
         }
-        candidate
+        self.next_id = self.entries.len() as u64;
     }
 
     pub fn push(&mut self, track: TrackId, title: String) {
-        let id = self.next_free_id();
+        // Load establishes a high water mark. Moving or removing rows cannot
+        // invalidate it, so bulk insertion no longer scans every preceding ID.
+        if self.next_id == u64::MAX {
+            self.renumber();
+        }
+        let id = self.next_id;
         self.entries.push_back(Entry { id, track, title });
-        self.next_id = id.checked_add(1).unwrap_or(1);
+        self.next_id += 1;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -145,6 +146,7 @@ impl QueueRow {
 }
 
 enum QueueEdit {
+    Play(TrackId, track_open::Then),
     Remove(QueueRow),
     Move(QueueRow, usize),
 }
@@ -225,9 +227,9 @@ impl Player {
     }
 
     pub(super) fn queue_panel(&mut self, ui: &mut egui::Ui) {
-        let queue = &self.play_queue;
+        let show_art = self.library.queue_artwork;
         let start = self.upcoming_start();
-        let added = queue.entries.len();
+        let added = self.play_queue.entries.len();
         let count = added + self.order.len() - start;
         let repeat = self.library.repeat;
         let mut edit = None;
@@ -268,6 +270,7 @@ impl Player {
             let height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.text_style_height(&egui::TextStyle::Small)
                 + 9.0;
+            let height = if show_art { height.max(36.0) } else { height };
             let added_header = usize::from(added > 0);
             let playlist_header = usize::from(count > added);
             egui::ScrollArea::vertical()
@@ -280,10 +283,10 @@ impl Player {
                     |ui, rows| {
                         for display_index in rows {
                             let section = if display_index == 0 && added_header != 0 {
-                                Some("PLAY NEXT")
+                                Some(format!("Play next  ·  {added}"))
                             } else if display_index == added + added_header && playlist_header != 0
                             {
-                                Some("FROM THE PLAYLIST")
+                                Some(format!("From the playlist  ·  {}", count - added))
                             } else {
                                 None
                             };
@@ -306,7 +309,7 @@ impl Player {
                                 - usize::from(display_index > added + added_header);
                             let (row, position, section_start, section_end, title) =
                                 if index < added {
-                                    let entry = &queue.entries[index];
+                                    let entry = &self.play_queue.entries[index];
                                     (
                                         QueueRow::Added(entry.id),
                                         index,
@@ -347,7 +350,7 @@ impl Player {
                             let (list, track) = match row {
                                 QueueRow::Added(_) => {
                                     let Some(location) =
-                                        self.library.locate(queue.entries[index].track)
+                                        self.library.locate(self.play_queue.entries[index].track)
                                     else {
                                         continue;
                                     };
@@ -368,28 +371,81 @@ impl Player {
                             );
                             let response = ui
                                 .interact(rect, ui.id().with(row), egui::Sense::click_and_drag())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(title);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    format!("Play from queue: {title}"),
+                                )
+                            });
+                            if response.clicked() {
+                                // Preserve the existing order, including shuffle and manual edits.
+                                // Explicit entries are consumed by their unique queue ID.
+                                let (id, then) = match row {
+                                    QueueRow::Added(entry) => (
+                                        self.play_queue.entries[index].track,
+                                        track_open::Then::Queued(entry),
+                                    ),
+                                    QueueRow::Playlist(_) => {
+                                        (self.order[position], track_open::Then::Cursor(position))
+                                    }
+                                };
+                                edit = Some(QueueEdit::Play(id, then));
+                            }
                             let painter =
                                 ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                             let muted = ui.visuals().weak_text_color();
                             let small = egui::TextStyle::Small.resolve(ui.style());
                             let body = egui::TextStyle::Body.resolve(ui.style());
                             if response.hovered() {
-                                painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                                painter.rect_filled(
+                                    rect,
+                                    5.0,
+                                    ui.visuals().widgets.hovered.bg_fill,
+                                );
                             }
-                            painter.hline(
-                                rect.x_range(),
-                                rect.bottom(),
-                                ui.visuals().window_stroke,
-                            );
+                            let grip = if response.hovered() {
+                                ui.visuals().text_color()
+                            } else {
+                                muted.gamma_multiply(0.55)
+                            };
                             for offset in [-3.0, 0.0, 3.0] {
                                 painter.hline(
                                     rect.left() + 3.0..=rect.left() + 10.0,
                                     rect.center().y + offset,
-                                    egui::Stroke::new(1.0_f32, muted),
+                                    egui::Stroke::new(1.0_f32, grip),
                                 );
                             }
-                            let label = rect.left_center() + egui::vec2(20.0, 0.0);
+                            let mut label = rect.left_center() + egui::vec2(20.0, 0.0);
+                            if show_art {
+                                let side = (height - 6.0).min(36.0);
+                                let cover = egui::Rect::from_center_size(
+                                    label + egui::vec2(side * 0.5, 0.0),
+                                    egui::Vec2::splat(side),
+                                );
+                                let path = &self.library.playlists[list].tracks[track];
+                                if let Some(texture) = self.thumbs.get(ui.ctx(), path) {
+                                    egui::Image::new((texture, cover.size()))
+                                        .corner_radius(4)
+                                        .paint_at(ui, cover);
+                                } else {
+                                    painter.rect_filled(
+                                        cover,
+                                        4.0,
+                                        ui.visuals().widgets.inactive.bg_fill,
+                                    );
+                                    painter.text(
+                                        cover.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "♪",
+                                        body.clone(),
+                                        muted,
+                                    );
+                                }
+                                label.x += side + 7.0;
+                            }
                             let mut label_clip = rect;
                             if let Some(duration) = &duration {
                                 painter.text(
@@ -407,21 +463,25 @@ impl Player {
                             } else {
                                 egui::Align2::LEFT_BOTTOM
                             };
-                            label_painter.text(
-                                label,
-                                align,
-                                title,
-                                body,
-                                ui.visuals().text_color(),
-                            );
-                            if !artist.is_empty() {
-                                label_painter.text(
-                                    label,
-                                    egui::Align2::LEFT_TOP,
-                                    artist,
-                                    small,
-                                    muted,
+                            let line = |text: &str, align: egui::Align2, font, color| {
+                                let mut job = egui::text::LayoutJob::simple_singleline(
+                                    text.to_owned(),
+                                    font,
+                                    color,
                                 );
+                                job.wrap.max_width = (label_clip.right() - label.x).max(1.);
+                                job.wrap.max_rows = 1;
+                                job.wrap.break_anywhere = true;
+                                let galley = label_painter.layout_job(job);
+                                label_painter.galley(
+                                    align.anchor_size(label, galley.size()).min,
+                                    galley,
+                                    color,
+                                );
+                            };
+                            line(title, align, body, ui.visuals().text_color());
+                            if !artist.is_empty() {
+                                line(artist, egui::Align2::LEFT_TOP, small, muted);
                             }
                             response.dnd_set_drag_payload(row);
                             if let Some(source) = response.dnd_hover_payload::<QueueRow>()
@@ -441,6 +501,26 @@ impl Player {
                             }
                             response.context_menu(|ui| {
                                 crate::ui::navigation::menu(ui);
+                                if ui
+                                    .add_enabled(
+                                        position > section_start,
+                                        egui::Button::new("Move to top"),
+                                    )
+                                    .clicked()
+                                {
+                                    edit = Some(QueueEdit::Move(row, section_start));
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        position + 1 < section_end,
+                                        egui::Button::new("Move to bottom"),
+                                    )
+                                    .clicked()
+                                {
+                                    edit = Some(QueueEdit::Move(row, section_end - 1));
+                                    ui.close();
+                                }
                                 if ui
                                     .add_enabled(
                                         position > section_start,
@@ -473,6 +553,12 @@ impl Player {
         });
         let Some(edit) = edit else { return };
         let (row, destination) = match edit {
+            QueueEdit::Play(id, then) => {
+                let mut request = track_open::Request::new(track_open::Exhausted::Report);
+                self.add_candidate(&mut request, id, then, "Could not play queued track");
+                self.request_open(request, ui.ctx());
+                return;
+            }
             QueueEdit::Remove(row) => (row, None),
             QueueEdit::Move(row, position) => (row, Some(position)),
         };
@@ -510,6 +596,31 @@ impl Player {
 mod tests {
     use super::{LoadError, PlayQueue, TrackId, drop_target};
     use std::collections::HashMap;
+
+    #[test]
+    fn bulk_queue_keeps_duplicate_tracks_addressable() {
+        let mut q = PlayQueue::default();
+        for i in 0..100_000 {
+            q.push(TrackId(i % 37), String::new());
+        }
+        assert_eq!(q.take(99_999), Some(TrackId(99_999 % 37)));
+        q.push(TrackId(1), String::new());
+        assert_eq!(q.entries.back().unwrap().id, 100_000);
+        assert_eq!(q.len(), 100_000);
+    }
+
+    #[test]
+    fn duplicate_saved_ids_are_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let mut q = PlayQueue::default();
+        q.push(TrackId(1), "One".into());
+        q.push(TrackId(2), "Two".into());
+        q.entries[1].id = q.entries[0].id;
+        std::fs::write(&path, serde_json::to_vec(&q).unwrap()).unwrap();
+        let loaded = PlayQueue::load(&path).unwrap();
+        assert_ne!(loaded.entries[0].id, loaded.entries[1].id);
+    }
 
     #[test]
     fn a_missing_queue_file_is_not_reported_as_corrupt() {

@@ -134,7 +134,15 @@ impl Player {
         else {
             return;
         };
-        match AudioTrack::open(&path, request, playing.sink.get_pos(), volume, paused, ctx) {
+        let pos = playing.sink.get_pos();
+        match crate::audio::PreparedSource::open_stream_quality(
+            &path,
+            request.options,
+            playing.quality,
+            pos,
+        )
+        .and_then(|source| AudioTrack::start(source, request, pos, volume, paused, ctx))
+        {
             Ok(sink) => {
                 self.audio_release = Some(sink.release_gate());
                 playing.sink = sink;

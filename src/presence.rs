@@ -20,6 +20,61 @@ type Pipe = std::os::unix::net::UnixStream;
 
 const PROJECT_URL: &str = "https://github.com/AikasAcc/rust-player";
 
+const PLAYER_ART: &str =
+    "https://raw.githubusercontent.com/AikasAcc/rust-player/main/assets/icon.png";
+
+fn artist_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty()
+        && ![
+            "unknown artist",
+            "unknown",
+            "<unknown>",
+            "various artists",
+            "n/a",
+        ]
+        .iter()
+        .any(|placeholder| name.eq_ignore_ascii_case(placeholder)))
+    .then_some(name)
+}
+
+/// Keep fallback credits local to presence and public cover matching.
+/// Never replace the original tags used for playback or scrobbling.
+pub fn credits<'a>(
+    media: &'a crate::library::Media,
+    indexed: Option<&'a crate::library::TrackInfo>,
+) -> (&'a str, &'a str, &'a str) {
+    let album = if media.album.trim().is_empty() {
+        indexed.map_or("", |t| t.album.trim())
+    } else {
+        media.album.trim()
+    };
+    let raw = media.title.trim();
+    let mut title = raw;
+    let mut artist =
+        artist_name(&media.artist).or_else(|| indexed.and_then(|t| artist_name(&t.artist)));
+    if !media.tagged_title
+        && let Some((prefix, song)) = raw.split_once(" - ")
+        && let Some(prefix) = artist_name(prefix)
+        && !song.trim().is_empty()
+        && prefix.chars().any(char::is_alphabetic)
+        && artist.is_none_or(|a| a.eq_ignore_ascii_case(prefix))
+    {
+        title = song.trim();
+        artist = Some(prefix);
+    }
+    let artist = artist
+        .or_else(|| artist_name(&media.album_artist))
+        .or_else(|| indexed.and_then(|t| artist_name(&t.album_artist)))
+        .unwrap_or_default();
+    (title, artist, album)
+}
+
+pub fn fallback(asset: &str) -> &str {
+    let asset = asset.trim();
+    if asset.is_empty() { PLAYER_ART } else { asset }
+}
+
 pub struct Activity {
     pub title: String,
     pub artist: String,
@@ -81,7 +136,14 @@ fn run(rx: mpsc::Receiver<Update>, status: Arc<Mutex<String>>) {
     let mut connection: Option<(String, Rpc)> = None;
     let mut current = None;
     loop {
-        let mut update = match rx.recv_timeout(Duration::from_secs(15)) {
+        // An inactive session needs no heartbeat. A new play or shutdown
+        // wakes the worker immediately.
+        let received = if current.is_some() {
+            rx.recv_timeout(Duration::from_secs(15))
+        } else {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        let mut update = match received {
             Ok(update) => update,
             Err(mpsc::RecvTimeoutError::Timeout) => match current.take() {
                 Some(update) => update,
@@ -328,10 +390,13 @@ fn payload(track: &Activity, sent_at: SystemTime, artwork: &str) -> Value {
     let mut activity = json!({
         "type": 2,
         "details": text(&track.title),
-        "state": text(if track.artist.is_empty() { "Unknown artist" } else { &track.artist }),
+
         "timestamps": timestamps,
         "buttons": [{"label": "Rust Player on GitHub", "url": PROJECT_URL}],
     });
+    if !track.artist.trim().is_empty() {
+        activity["state"] = json!(text(&track.artist));
+    }
     if !artwork.is_empty() {
         let hover = if track.album.is_empty() {
             &track.title
@@ -392,6 +457,46 @@ fn text(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires an isolated local test pipe and a tagged music fixture"]
+    fn local_cover_ipc_fixture() {
+        let path = std::env::var_os("RP_TEST_SONG").unwrap();
+        let media = crate::library::Media::read(std::path::Path::new(&path));
+        let pixels = crate::cover_image(media.cover.as_deref().unwrap()).unwrap();
+        let jpeg = crate::local_art::jpeg(&pixels).unwrap();
+        assert!(image::load_from_memory(&jpeg).is_ok());
+        let (title, artist, album) = credits(&media, None);
+        assert!(!artist.is_empty() && !title.is_empty());
+        let track = Activity {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            artwork: "https://example.invalid/fixture.jpg".into(),
+            fallback_artwork: PLAYER_ART.into(),
+            elapsed: Duration::ZERO,
+            duration: None,
+        };
+        let name = std::env::var("RP_TEST_PIPE").unwrap();
+        assert!(name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        let pipe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\rust-player-test-{name}"))
+            .unwrap();
+        let mut rpc = Rpc::handshake(pipe, "123456789")
+            .map_err(|e| e.message())
+            .unwrap();
+        let (art, source) = artwork_attempts(&track)[0];
+        assert_eq!(source, "artwork");
+        rpc.set_activity(payload(&track, SystemTime::now(), art))
+            .map_err(|e| e.message())
+            .unwrap();
+        rpc.set_activity(Value::Null)
+            .map_err(|e| e.message())
+            .unwrap();
+    }
 
     #[test]
     fn a_dead_presence_worker_is_visible_in_the_status() {
@@ -482,9 +587,39 @@ mod tests {
     #[test]
     fn missing_tags_still_produce_a_valid_activity() {
         let value = payload(&sample("", "", None), UNIX_EPOCH, "cover");
-        assert_eq!(value["state"], "Unknown artist");
+        assert!(value.get("state").is_none());
         assert_eq!(value["assets"]["large_image"], "cover");
         assert_eq!(value["assets"]["large_text"], "Song");
+    }
+
+    #[test]
+    fn resolves_credits_without_guessing_from_tagged_titles() {
+        use crate::library::{Media, TrackInfo};
+        let mut media = Media {
+            title: "Xavier Wulf - Winter".into(),
+            artist: " Unknown Artist ".into(),
+            ..Default::default()
+        };
+        assert_eq!(credits(&media, None), ("Winter", "Xavier Wulf", ""));
+        media.tagged_title = true;
+        media.album_artist = "Album artist".into();
+        assert_eq!(credits(&media, None).1, "Album artist");
+        let indexed = TrackInfo {
+            artist: "Track artist".into(),
+            album: "Winter EP".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            credits(&media, Some(&indexed)),
+            ("Xavier Wulf - Winter", "Track artist", "Winter EP")
+        );
+        media.title = "01 - Winter".into();
+        media.tagged_title = false;
+        assert_eq!(credits(&media, None).1, "Album artist");
+        media.artist = "Original".into();
+        assert_eq!(credits(&media, Some(&indexed)).1, "Original");
+        assert!(public_artwork_url(fallback(" ")));
+        assert_eq!(fallback(" custom "), "custom");
     }
 
     #[test]
