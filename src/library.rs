@@ -797,6 +797,8 @@ pub struct Library {
     #[serde(default)]
     pub prefer_music_videos: bool,
     #[serde(default)]
+    pub youtube_audio_only: bool,
+    #[serde(default)]
     pub hidden_service_lists: [std::collections::BTreeSet<String>; 3],
     #[serde(default)]
     pub jellyfin_quality: crate::quality::Quality,
@@ -936,6 +938,7 @@ impl Default for Library {
             spotify_shortcuts: Vec::new(),
             youtube_links: Default::default(),
             prefer_music_videos: false,
+            youtube_audio_only: false,
             hidden_service_lists: Default::default(),
             jellyfin_quality: Default::default(),
             favorite_ids: Vec::new(),

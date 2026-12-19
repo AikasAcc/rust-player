@@ -359,7 +359,8 @@ impl Player {
         match self.library.track_path(id) {
             Some(path) => request.candidates.push(Candidate {
                 #[cfg(windows)]
-                youtube_fallback: self.youtube_fallback(id).is_some(),
+                youtube_fallback: !self.library.youtube_audio_only
+                    && self.youtube_fallback(id).is_some(),
                 id,
 
                 path: path.to_path_buf(),

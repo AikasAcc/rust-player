@@ -21,7 +21,7 @@ window.requestSeek=s=>player?.seekTo?.(s,true);
 window.checkPosition=()=>{
  if(!player?.getDuration||ended)return;
  const duration=Math.round(player.getDuration()*1000);
- if(duration>0)document.title=[key,Math.floor(player.getCurrentTime()*2),duration,+(player.getPlayerState()!==1)].join(":");
+ if(duration>0)document.title=[key,Math.round(player.getCurrentTime()*1000),duration,+(player.getPlayerState()!==1)].join(":");
 };
 window.onYouTubeIframeAPIReady=()=>{
  player=new YT.Player("video",{

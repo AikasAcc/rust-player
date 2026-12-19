@@ -599,19 +599,43 @@ impl Player {
                 #[cfg(windows)]
                 {
                     ui.strong("YouTube Music");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Prefer");
-                        for (value, label) in [(false, "Songs"), (true, "Official music videos")] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut self.library.prefer_music_videos,
-                                    value,
-                                    label,
-                                )
-                                .changed();
+                    if ui
+                        .checkbox(
+                            &mut self.library.youtube_audio_only,
+                            "Audio only · local files or Jellyfin",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                        if self.library.youtube_audio_only && self.dialogs.services.embedded.video()
+                        {
+                            let id = self.dialogs.services.embedded.row;
+                            if let Some(id) = id {
+                                self.request_video(id, ui.ctx());
+                            }
+                        } else {
+                            self.cancel_video_request();
                         }
-                    });
-                    ui.weak("Applies to the next track. Local matches and manually selected videos take priority. Videos may differ from the album version.");
+                    }
+                    if self.library.youtube_audio_only {
+                        ui.weak("Video is off. Start the matching audio track from the beginning. If no unique match exists, playback stops.");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Prefer");
+                            for (value, label) in
+                                [(false, "Songs"), (true, "Official music videos")]
+                            {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut self.library.prefer_music_videos,
+                                        value,
+                                        label,
+                                    )
+                                    .changed();
+                            }
+                        });
+                        ui.weak("Applies to the next track. Local matches and manually selected videos take priority. Videos may differ from the album version.");
+                    }
                     ui.separator();
                 }
                 self.online_lyrics_setting(ui);

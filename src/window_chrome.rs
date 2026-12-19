@@ -274,13 +274,21 @@ pub(super) fn buttons(ui: &mut Ui, xp: bool) {
         .into_iter()
         .enumerate()
         {
-            let response = ui
-                .add(
-                    egui::Button::new("")
-                        .frame(false)
-                        .min_size(vec2(29.0, 28.0)),
-                )
-                .on_hover_text(label);
+            let response = ui.add(
+                egui::Button::new("")
+                    .frame(false)
+                    .min_size(vec2(29.0, 28.0)),
+            );
+            // Native video surfaces cover egui overlays below the title bar.
+            let mut hint = egui::Tooltip::for_enabled(&response);
+            hint.popup = hint
+                .popup
+                .align(egui::emath::RectAlign::LEFT)
+                .align_alternatives(&[])
+                .gap(4.0);
+            hint.show(|ui| {
+                ui.label(label);
+            });
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             let painter = ui.painter();

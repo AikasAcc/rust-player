@@ -167,18 +167,21 @@ pub(super) struct Search {
     cache: HashMap<String, String>,
     pending_omv: bool,
     pending: Option<(TrackId, String, mpsc::Receiver<Result<String>>)>,
+    audio_match: Option<mpsc::Receiver<Option<std::path::PathBuf>>>,
     edit: Option<(TrackId, String, String)>,
 }
 impl Search {
     pub(crate) fn cancel(&mut self) {
         self.current = None;
         self.pending = None;
+        self.audio_match = None;
         self.edit = None;
     }
 }
 impl Player {
     pub(crate) fn video_pending(&self) -> bool {
         self.dialogs.services.youtube.pending.is_some()
+            || self.dialogs.services.youtube.audio_match.is_some()
             || self.dialogs.services.youtube.discover.play_pending()
     }
     pub(crate) fn cancel_video_request(&mut self) {
@@ -208,6 +211,10 @@ impl Player {
         self.stop_playback(keep);
     }
     fn play_video(&mut self, id: TrackId, video: String, ctx: &egui::Context) {
+        if self.library.youtube_audio_only {
+            self.request_video(id, ctx);
+            return;
+        }
         if !valid(&video) {
             return;
         }
@@ -258,6 +265,23 @@ impl Player {
         let Some(song) = stream::media(path) else {
             return;
         };
+        if self.library.youtube_audio_only {
+            self.stop();
+            let paths = super::native::audio_paths(&self.library);
+            let indexed = self.indexer.request(paths.clone(), ctx);
+            let (tx, rx) = mpsc::channel();
+            self.dialogs.services.youtube.audio_match = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let found = indexed
+                    .recv()
+                    .ok()
+                    .and_then(|v| super::native::audio_match(paths, v, &song));
+                let _ = tx.send(found);
+                ctx.request_repaint();
+            });
+            return;
+        }
         let source = stream::url(path).to_owned();
         let direct = discover::direct(&source);
         let prefer = self.library.prefer_music_videos
@@ -371,6 +395,31 @@ impl Player {
         show
     }
     pub(crate) fn video_ui(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.dialogs.services.youtube.audio_match.take() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.dialogs.services.youtube.audio_match = Some(rx)
+                }
+                result => {
+                    let matched =
+                        result.ok().flatten().and_then(|path| {
+                            self.library.playlists.iter().enumerate().find_map(
+                                |(list, playlist)| {
+                                    let index = playlist.tracks.iter().position(|p| *p == path)?;
+                                    self.library.track_id((list, index))
+                                },
+                            )
+                        });
+                    if let Some(id) = matched {
+                        self.start(id, ctx);
+                    } else {
+                        self.show_notice(
+                            "Audio only: no unique local or Jellyfin match. Video is off.",
+                        );
+                    }
+                }
+            }
+        }
         if let Some(result) = self.dialogs.services.youtube.discover.take_play() {
             match result {
                 Ok(id) => {
@@ -556,6 +605,9 @@ impl Player {
         else {
             return;
         };
+        let Some(video) = self.dialogs.services.embedded.video_id().map(str::to_owned) else {
+            return;
+        };
         let (tx, rx) = mpsc::channel();
         self.dialogs.services.youtube.lyrics = VideoLyrics {
             pending: Some(rx),
@@ -564,12 +616,28 @@ impl Player {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let artist = song.artist.split(';').next().unwrap_or_default();
-            let _ = tx.send(crate::lyrics::lookup(
-                &song.title,
-                artist,
-                &song.album,
-                song.duration,
-            ));
+            let exact =
+                discover::video_lyrics(&video)
+                    .ok()
+                    .flatten()
+                    .map(|text| crate::lyrics::Found {
+                        text,
+                        source: "YouTube Music",
+                    });
+            let synced =
+                |f: &crate::lyrics::Found| !crate::library::timed_lyrics(&f.text).is_empty();
+            let result = if exact.as_ref().is_some_and(synced) {
+                Ok(exact)
+            } else {
+                let fallback =
+                    crate::lyrics::lookup(&song.title, artist, &song.album, song.duration);
+                match (fallback, exact) {
+                    (Ok(Some(hit)), _) if synced(&hit) => Ok(Some(hit)),
+                    (_, Some(text)) => Ok(Some(text)),
+                    (other, None) => other,
+                }
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -672,8 +740,20 @@ struct VideoLyrics {
     lines: Vec<(std::time::Duration, String)>,
     active: Option<usize>,
     large: bool,
+    source: &'static str,
+    offset_ms: i64,
+    anchor_ms: i64,
 }
 impl VideoLyrics {
+    fn active_at(&self, pos: std::time::Duration) -> Option<usize> {
+        let now = pos.as_millis() as i64 - self.offset_ms;
+        self.lines
+            .partition_point(|(at, _)| at.as_millis() as i64 <= now)
+            .checked_sub(1)
+    }
+    fn seek_time(&self, stamp: std::time::Duration) -> std::time::Duration {
+        std::time::Duration::from_millis((stamp.as_millis() as i64 + self.offset_ms).max(0) as u64)
+    }
     fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -693,16 +773,35 @@ impl VideoLyrics {
                 }
                 Ok(Ok(Some(found))) => {
                     self.lines = crate::library::timed_lyrics(&found.text);
+                    self.source = found.source;
                     self.text = found.text;
                 }
                 _ => self.text = "No lyrics found. Try again later.".into(),
             }
             self.pending = None;
         }
-        let active = self
-            .lines
-            .partition_point(|(at, _)| *at <= pos)
-            .checked_sub(1);
+        if !self.source.is_empty() {
+            ui.scope(|ui| {
+                ui.style_mut().override_font_id = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(self.source);
+                    if !self.lines.is_empty() {
+                        ui.weak("· Synced").on_hover_text(
+                            "Right-click a line to align it with the current video position.",
+                        );
+                        if self.offset_ms != 0
+                            && ui
+                                .small_button(format!("{:+.2} s ×", self.offset_ms as f64 / 1000.))
+                                .on_hover_text("Reset timing")
+                                .clicked()
+                        {
+                            self.offset_ms = 0;
+                        }
+                    }
+                });
+            });
+        }
+        let active = self.active_at(pos);
         let mut seek = None;
         egui::ScrollArea::vertical()
             .id_salt(("video-lyrics", large))
@@ -714,6 +813,9 @@ impl VideoLyrics {
                     ui.label(&self.text);
                 }
                 for (index, (stamp, line)) in self.lines.iter().enumerate() {
+                    if line.is_empty() {
+                        continue;
+                    }
                     let current = Some(index) == active;
                     let text = egui::RichText::new(line);
                     let row = ui
@@ -723,11 +825,25 @@ impl VideoLyrics {
                                 .sense(egui::Sense::click()),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if row.secondary_clicked() {
+                        self.anchor_ms = pos.as_millis() as i64;
+                    }
+                    row.context_menu(|ui| {
+                        ui.style_mut().override_font_id = None;
+                        if ui.button("Sync this line to video position").clicked() {
+                            self.offset_ms = self.anchor_ms - stamp.as_millis() as i64;
+                            ui.close();
+                        }
+                        if self.offset_ms != 0 && ui.button("Reset timing").clicked() {
+                            self.offset_ms = 0;
+                            ui.close();
+                        }
+                    });
                     if current && (self.active != active || self.large != large) {
                         row.scroll_to_me(Some(egui::Align::Center));
                     }
                     if row.clicked() {
-                        seek = Some(*stamp);
+                        seek = Some(self.seek_time(*stamp));
                     }
                 }
             });
@@ -823,6 +939,21 @@ mod tests {
         })
     }
     #[test]
+    fn lyric_offset_keeps_highlight_and_seek_in_sync() {
+        use std::time::Duration;
+        let mut lyrics = VideoLyrics {
+            lines: vec![(Duration::from_secs(3), "First".into())],
+            offset_ms: 1525,
+            ..Default::default()
+        };
+        assert_eq!(lyrics.active_at(Duration::from_millis(4524)), None);
+        let target = lyrics.seek_time(lyrics.lines[0].0);
+        assert_eq!(target, Duration::from_millis(4525));
+        assert_eq!(lyrics.active_at(target), Some(0));
+        lyrics.offset_ms = -4000;
+        assert_eq!(lyrics.seek_time(lyrics.lines[0].0), Duration::ZERO);
+    }
+    #[test]
     fn video_fits_short_and_wide_panels() {
         for (w, h) in [(500., 275.), (1000., 380.), (220., 500.)] {
             let video = video_size(egui::vec2(w, h));
@@ -830,6 +961,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audio_only_never_opens_video_without_a_match() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        p.library.youtube_audio_only = true;
+        let id = p.library.track_id((0, 0)).unwrap();
+        p.start(id, &ctx);
+        assert!(!p.dialogs.services.embedded.video());
+        t.wait_for("audio search", |p| !p.video_pending());
+        assert!(!t.player().dialogs.services.embedded.video());
+        assert!(t.player().transport_id().is_none());
+    }
     #[test]
     fn expanded_video_uses_current_lyrics_and_tags() {
         let mut t = fixture();
@@ -893,6 +1037,34 @@ mod tests {
         t.click("Lyrics");
         assert!(t.has("Search lyrics"));
     }
+    #[test]
+    fn minimizing_keeps_the_video_session_and_restores_its_panel() {
+        let mut t = fixture();
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let id = p.library.track_id((0, 0)).unwrap();
+        p.start(id, &ctx);
+        t.settle();
+        let host = &mut t.player().dialogs.services.embedded;
+        host.playing = true;
+        host.elapsed = std::time::Duration::from_secs(17);
+        let rect = host.video_rect.unwrap();
+        for minimized in [true, false] {
+            t.harness
+                .input_mut()
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(minimized);
+            t.settle();
+            let host = &t.player().dialogs.services.embedded;
+            assert_eq!(host.row, Some(id));
+            assert!(host.playing);
+            assert_eq!(host.elapsed.as_secs(), 17);
+            assert_eq!(host.video_rect, Some(rect));
+        }
+    }
+
     #[test]
     fn fullscreen_keeps_video_and_exits_on_escape_or_stop() {
         let mut t = fixture();

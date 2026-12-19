@@ -45,8 +45,7 @@ fn cursor_in_video(frame: &eframe::Frame, [x, y, w, h]: [i32; 4]) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Embedded {
-    popup: Option<Rc<super::video_window::VideoWindow>>,
-    view: Option<Rc<WebView>>,
+    view: Option<WebView>,
     pub(crate) video_rect: Option<egui::Rect>,
     pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
     bounds: Option<[i32; 4]>,
@@ -78,7 +77,6 @@ impl Embedded {
             return;
         }
         if self.video() != super::youtube::video(&id) {
-            self.popup = None;
             self.view = None;
             self.bounds = None;
             self.video_hovered = false;
@@ -190,9 +188,11 @@ impl Embedded {
                 parts.next(),
             )
             && ms > 0
-            && ticks <= ms / 500
+            // YouTube reports milliseconds, SoundCloud reports half-second ticks.
+            && let Some(position_ms)=ticks.checked_mul(if self.video(){1}else{500})
+            && position_ms<=ms
         {
-            let position = Duration::from_millis(ticks * 500);
+            let position = Duration::from_millis(position_ms);
             let delta = position.saturating_sub(self.elapsed);
             if !self.seek_pending.replace(false)
                 && self.playing
@@ -231,11 +231,15 @@ impl Embedded {
                     let _ = view.evaluate_script(&format!("window.requestVolume?.({level})"));
                 }
                 if self.playing || self.deadline.is_some() {
+                    let period = Duration::from_millis(if self.video() { 125 } else { 500 });
                     if self.check.is_none_or(|t| Instant::now() >= t) {
                         let _ = view.evaluate_script("window.checkPosition?.()");
-                        self.check = Some(Instant::now() + Duration::from_millis(500));
+                        self.check = Some(Instant::now() + period);
                     }
-                    ctx.request_repaint_after(Duration::from_millis(500));
+                    ctx.request_repaint_after(
+                        self.check
+                            .map_or(period, |t| t.saturating_duration_since(Instant::now())),
+                    );
                 }
             }
             self.volume = level;
@@ -292,9 +296,7 @@ impl Embedded {
             if self.pending {
                 view.load_url(&target).map_err(|_| ())?;
             }
-            if !self.popup.as_ref().is_some_and(|p| p.layout(area)) {
-                view.set_bounds(area).map_err(|_| ())?;
-            }
+            view.set_bounds(area).map_err(|_| ())?;
         } else {
             let profile = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?)
                 .join("Rust Player/MediaWidgets");
@@ -349,10 +351,6 @@ impl Embedded {
                 .map_err(|_| ())?;
             if self.video() {
                 self.watch_fullscreen(&view, ctx)?;
-            }
-            let view = Rc::new(view);
-            if self.video() {
-                self.popup = super::video_window::VideoWindow::install(frame, &view, area);
             }
             self.view = Some(view);
         }
@@ -448,7 +446,7 @@ mod tests {
             (12, 0),
         ] {
             host.event
-                .replace(format!("ytabcdefghijk:{ticks}:180000:{state}"));
+                .replace(format!("ytabcdefghijk:{}:180000:{state}", ticks * 500));
             host.poll(&ctx);
         }
         assert_eq!(host.listened, std::time::Duration::from_millis(1500));

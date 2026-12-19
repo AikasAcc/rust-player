@@ -522,6 +522,42 @@ fn replace_synced(list: &mut crate::library::Playlist, tracks: Vec<PathBuf>) {
         .collect();
     list.tracks = tracks;
 }
+#[cfg(windows)]
+pub(super) fn audio_match(
+    paths: Vec<PathBuf>,
+    indexed: Indexed,
+    song: &MediaTrack,
+) -> Option<PathBuf> {
+    let tracks = match indexed {
+        Indexed::Tracks(v) => v,
+        Indexed::Ready(_, view) => view.tracks,
+    };
+    let wanted = key(&song.title, &song.artist);
+    if wanted.0.is_empty() || wanted.1.is_empty() {
+        return None;
+    }
+    let candidates = paths
+        .into_iter()
+        .zip(tracks)
+        .filter(|(path, info)| {
+            !info.missing
+                && key(&info.title, &info.artist) == wanted
+                && (crate::jellyfin::is_entry(path) || (!stream::is_stream(path) && path.is_file()))
+        })
+        .collect();
+    resolve(&MatchIndex::from([(wanted, candidates)]), song)
+}
+
+pub(super) fn audio_paths(library: &Library) -> Vec<PathBuf> {
+    let mut unique = HashSet::new();
+    library
+        .playlists
+        .iter()
+        .flat_map(|p| &p.tracks)
+        .filter(|p| (!stream::is_stream(p) || crate::jellyfin::is_entry(p)) && unique.insert(*p))
+        .cloned()
+        .collect()
+}
 impl crate::Player {
     pub(crate) fn poll_music_services(&mut self, ctx: &eframe::egui::Context) {
         #[cfg(windows)]
@@ -543,17 +579,7 @@ impl crate::Player {
                 revealed = true;
             }
             if let Some(lists) = a.pending.take() {
-                let mut unique = HashSet::new();
-                let paths: Vec<_> = self
-                    .library
-                    .playlists
-                    .iter()
-                    .flat_map(|p| &p.tracks)
-                    .filter(|p| {
-                        (!stream::is_stream(p) || crate::jellyfin::is_entry(p)) && unique.insert(*p)
-                    })
-                    .cloned()
-                    .collect();
+                let paths = audio_paths(&self.library);
                 let rx = self.indexer.request(paths.clone(), ctx);
                 a.run(ctx, move || {
                     prepare(s, lists, paths, rx).map(super::Reply::Imported)
@@ -831,6 +857,33 @@ mod tests {
             });
             assert!(test.player().dialogs.services.embedded.row.is_none());
         }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn audio_only_prefers_local_then_jellyfin_and_rejects_video() {
+        let song = MediaTrack {
+            title: "Night".into(),
+            artist: "A".into(),
+            ..Default::default()
+        };
+        let local = tempfile::NamedTempFile::new().unwrap();
+        let file = local.path().to_path_buf();
+        let server = stream::media_entry("https://jellyfin.invalid/mock/user/1.flac", &song);
+        let remote = stream::media_entry("https://music-service.invalid/2/123", &song);
+        let pick = |paths: Vec<PathBuf>| {
+            let tracks = paths
+                .iter()
+                .map(|_| TrackInfo {
+                    title: "Night".into(),
+                    artist: "A".into(),
+                    ..Default::default()
+                })
+                .collect();
+            audio_match(paths, Indexed::Tracks(tracks), &song)
+        };
+        assert_eq!(pick(vec![server.clone(), file.clone()]), Some(file));
+        assert_eq!(pick(vec![remote.clone(), server.clone()]), Some(server));
+        assert_eq!(pick(vec![remote]), None);
     }
     #[test]
     fn matching_is_conservative() {

@@ -1,5 +1,13 @@
 # Rust Player – Change Log
 
+## v0.12.1
+
+- Minimizing Rust Player on Windows now minimizes the embedded YouTube video with it. No separate video window opens.
+- Restoring the player keeps the same video session and returns the video to its panel. Rust Player does not send a stop or pause command when minimized. Playback depends on YouTube and WebView2.
+- Choose **Settings → Integrations → YouTube Music → Audio only** to disable video. Rust Player starts a matching local file or Jellyfin track from the beginning and continues in its source playlist. If no unique match exists, playback stops with a notice. This mode does not stream YouTube audio.
+- Lyrics now use the playing video's YouTube Music timestamps when available. For other timed lyrics, right-click a line as you hear it and choose **Sync this line to video position**. **Reset timing** clears the adjustment. Changing tracks resets it automatically.
+- Window button hints stay in the title bar, clear of the video panel.
+
 ## v0.12.0
 
 ### Library and playback

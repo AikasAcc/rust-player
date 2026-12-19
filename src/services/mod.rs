@@ -2,8 +2,6 @@
 #[cfg(windows)]
 mod embedded;
 #[cfg(windows)]
-mod video_window;
-#[cfg(windows)]
 mod youtube;
 #[cfg(windows)]
 pub(crate) use youtube::{eligible, music_lyrics};

@@ -302,7 +302,9 @@ fn fetch(
     if current.upgrade().is_none() {
         return Err("Search cancelled.".into());
     }
-    body["context"] = serde_json::json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260101.01.00","hl":"en"}});
+    if body.get("context").is_none() {
+        body["context"] = serde_json::json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260101.01.00","hl":"en"}});
+    }
     let mut req = super::super::agent()
         .post(format!(
             "https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
@@ -483,10 +485,100 @@ pub(crate) fn music_lyrics(
     else {
         return Ok(None);
     };
-    let next = fetch("next", serde_json::json!({"videoId":video}), None, &current)?;
+    lyrics_for_id(&video, &current, false)
+}
+
+pub(super) fn video_lyrics(video: &str) -> Result<Option<String>> {
+    if !valid(video) {
+        return Ok(None);
+    }
+    let owner = Arc::new(());
+    lyrics_for_id(video, &Arc::downgrade(&owner), true)
+}
+
+fn lyrics_for_id(video: &str, current: &Weak<()>, timed: bool) -> Result<Option<String>> {
+    let next = fetch("next", serde_json::json!({"videoId":video}), None, current)?;
     let Some(id)=next.pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs").and_then(Value::as_array).and_then(|tabs|tabs.iter().map(|t|&t["tabRenderer"]).find(|t|t["title"]=="Lyrics")).and_then(|tab|tab["endpoint"]["browseEndpoint"]["browseId"].as_str()) else{return Ok(None)};
-    let data = fetch("browse", serde_json::json!({"browseId":id}), None, &current)?;
+    if timed {
+        // The desktop description shelf usually contains only plain text.
+        let request = serde_json::json!({"browseId":id,"context":{"client":{
+            "clientName":"ANDROID_MUSIC","clientVersion":"8.30.54","androidSdkVersion":34,"hl":"en"
+        }}});
+        if let Ok(data)=fetch("browse",request,None,current)
+            && let Some(lines)=data.pointer("/contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData").and_then(Value::as_array)
+            && let Some(text)=parse_cues(lines){
+                return Ok(Some(text));
+            }
+    }
+    let data = fetch("browse", serde_json::json!({"browseId":id}), None, current)?;
     Ok(data.pointer("/contents/sectionListRenderer/contents/0/musicDescriptionShelfRenderer/description/runs").and_then(Value::as_array).map(|runs|runs.iter().filter_map(|r|r["text"].as_str()).collect()))
+}
+
+fn parse_cues(rows: &[Value]) -> Option<String> {
+    use std::fmt::Write;
+    let mut plain = String::new();
+    let mut timed = String::new();
+    let mut complete = true;
+    let mut previous_end = None;
+    let mut previous_start = None;
+    for row in rows {
+        let line = row["lyricLine"]
+            .as_str()
+            .unwrap_or("")
+            .replace(['\n', '\r'], " ");
+        let line = line.trim();
+        if !line.is_empty() {
+            let _ = writeln!(plain, "{line}");
+        }
+        let timestamp = |key: &str| {
+            let n = &row["cueRange"][key];
+            n.as_u64()
+                .or_else(|| n.as_str()?.parse().ok())
+                .filter(|ms| *ms < 86_400_000)
+        };
+        let Some(start) = timestamp("startTimeMilliseconds") else {
+            if !line.is_empty() {
+                complete = false;
+            }
+            continue;
+        };
+        if previous_start.is_some_and(|last| last > start) {
+            complete = false;
+        }
+        previous_start = Some(start);
+        let mut push = |ms: u64, text: &str| {
+            let _ = writeln!(
+                timed,
+                "[{:02}:{:02}.{:03}]{text}",
+                ms / 60000,
+                (ms / 1000) % 60,
+                ms % 1000
+            );
+        };
+        if let Some(end) = previous_end
+            && end < start
+        {
+            push(end, "");
+        }
+        push(start, line);
+        previous_end = timestamp("endTimeMilliseconds").filter(|end| *end > start);
+    }
+    if plain.is_empty() {
+        return None;
+    }
+    if !complete || timed.is_empty() {
+        return Some(plain);
+    }
+    if let Some(ms) = previous_end {
+        let _ = writeln!(
+            timed,
+            "[{:02}:{:02}.{:03}]",
+            ms / 60000,
+            (ms / 1000) % 60,
+            ms % 1000
+        );
+    }
+    Some(timed)
 }
 
 fn duration(s: &str) -> Option<Duration> {
@@ -1739,6 +1831,32 @@ impl Player {
 mod tests {
     use super::*;
 
+    #[test]
+    fn video_cues_respect_intro_gaps_and_milliseconds() {
+        let rows = serde_json::json!([
+            {"lyricLine":"","cueRange":{"startTimeMilliseconds":"0","endTimeMilliseconds":"81028"}},
+            {"lyricLine":"First","cueRange":{"startTimeMilliseconds":"81028","endTimeMilliseconds":"83150"}},
+            {"lyricLine":"Second","cueRange":{"startTimeMilliseconds":90220,"endTimeMilliseconds":92990}}
+        ]);
+        let parsed = crate::library::timed_lyrics(&parse_cues(rows.as_array().unwrap()).unwrap());
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[1], (Duration::from_millis(81028), "First".into()));
+        assert!(parsed[2].1.is_empty());
+        assert_eq!(parsed[3].0, Duration::from_millis(90220));
+        let plain = serde_json::json!([{"lyricLine":"One"},{"lyricLine":"Two"}]);
+        assert_eq!(parse_cues(plain.as_array().unwrap()).unwrap(), "One\nTwo\n");
+    }
+    #[test]
+    #[ignore = "Live YouTube Music metadata"]
+    fn live_video_cues() {
+        let text = video_lyrics("YQHsXMglC9A").unwrap().unwrap();
+        assert!(!text.trim().is_empty());
+        eprintln!(
+            "Received {} rows and {} timestamps",
+            text.lines().count(),
+            crate::library::timed_lyrics(&text).len()
+        );
+    }
     #[test]
     fn mini_art_can_use_a_larger_google_image() {
         assert_eq!(

@@ -4,9 +4,9 @@
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
-## Rust Player v0.12.0
+## Rust Player v0.12.1
 
-[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.0.md)
+[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.1.md)
 
 On Windows, search YouTube Music from the main search field. The waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
 
@@ -320,7 +320,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.12.0.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.12.1.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 
