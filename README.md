@@ -4,6 +4,8 @@
 
 A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
+[Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
+
 ## Rust Player v0.12.3
 
 [Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.3.md)
