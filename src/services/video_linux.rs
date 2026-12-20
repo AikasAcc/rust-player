@@ -13,7 +13,12 @@ pub(super) struct WebView {
     events: mpsc::Receiver<String>,
 }
 impl WebView {
-    pub(super) fn new(target: &str, volume: u8, ctx: &egui::Context) -> io::Result<Self> {
+    pub(super) fn new(
+        target: &str,
+        volume: u8,
+        ctx: &egui::Context,
+        soundcloud: bool,
+    ) -> io::Result<Self> {
         let mut child = Command::new("/usr/bin/python3")
             .args([
                 "-I",
@@ -25,17 +30,16 @@ impl WebView {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
+        let html = if soundcloud {
+            include_str!("soundcloud.html")
+        } else {
+            include_str!("youtube.html")
+        };
         let mut input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (commands, rx) = mpsc::sync_channel::<String>(32);
         std::thread::spawn(move || {
-            if writeln!(
-                input,
-                "{}",
-                serde_json::to_string(include_str!("youtube.html")).unwrap()
-            )
-            .is_err()
-            {
+            if writeln!(input, "{}", serde_json::to_string(html).unwrap()).is_err() {
                 return;
             }
             for command in rx {
@@ -70,7 +74,7 @@ impl WebView {
             Ok(line) => Ok(Some(line)),
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             Err(_) => Err(
-                "Video window closed. YouTube requires Python 3, PyGObject, GTK 3 and WebKitGTK 4.1.",
+                "Media window closed. Playback requires Python 3, PyGObject, GTK 3 and WebKitGTK 4.1.",
             ),
         }
     }

@@ -1638,6 +1638,57 @@ fn neutral_and_transparent_covers_keep_the_theme_accent() {
 }
 
 #[test]
+fn generate_cover_builds_a_persistent_grid_on_the_clicked_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tracks = Vec::new();
+    for i in 0..18u8 {
+        let folder = dir.path().join(i.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("track.wav");
+        std::fs::write(&path, test_servers::wav(0.1)).unwrap();
+        image::RgbImage::from_pixel(24, 16, image::Rgb([i * 10, 100, 80]))
+            .save(folder.join("cover.png"))
+            .unwrap();
+        tracks.push(path);
+    }
+    let mut t = TestPlayer::with_library(|l| {
+        let mut p = l.playlists[0].clone();
+        p.name = "Grid mix".into();
+        p.tracks = tracks;
+        l.playlists.push(p);
+        l.rebuild_locations();
+    });
+    let mut previous = None;
+    for _ in 0..2 {
+        t.harness.get_by_label("Grid mix").click_secondary();
+        t.settle();
+        t.click("Generate cover");
+        t.wait_for("generated mosaic",|p| matches!(&p.library.playlists[1].cover,playlist_art::Choice::File(path) if Some(path)!=previous.as_ref()));
+        assert_ne!(t.player().status, "Generating playlist cover…");
+        let l = &t.player().library;
+        assert_eq!(l.selected, 0);
+        assert_eq!(l.playlists[0].cover, playlist_art::Choice::Auto);
+        let playlist_art::Choice::File(path) = &l.playlists[1].cover else {
+            panic!()
+        };
+        let grid = image::open(path).unwrap().to_rgb8();
+        assert_eq!(grid.dimensions(), (512, 512));
+        let colors: std::collections::HashSet<_> = (0..4)
+            .map(|i| grid[(i % 2 * 256, i / 2 * 256)][0])
+            .collect();
+        assert_eq!(colors.len(), 4);
+        previous = Some(path.clone());
+    }
+    t.harness.get_by_label("Grid mix").click_secondary();
+    t.settle();
+    t.click("Remove cover");
+    assert_eq!(
+        t.player().library.playlists[1].cover,
+        playlist_art::Choice::Placeholder
+    );
+}
+
+#[test]
 fn playlist_cover_menu_targets_the_clicked_playlist() {
     let mut t = TestPlayer::with_library(|l| {
         let mut p = l.playlists[0].clone();
@@ -1645,8 +1696,8 @@ fn playlist_cover_menu_targets_the_clicked_playlist() {
         l.playlists.push(p);
     });
     for (action, choice) in [
-        ("Remove cover", playlist_art::Choice::Hidden),
-        ("Generate cover", playlist_art::Choice::Auto),
+        ("Remove cover", playlist_art::Choice::Placeholder),
+        ("Generate cover", playlist_art::Choice::Placeholder),
     ] {
         t.harness.get_by_label("Other mix").click_secondary();
         t.settle();

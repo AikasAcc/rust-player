@@ -7,6 +7,8 @@ pub(super) struct List {
     pub id: String,
     pub name: String,
     pub cover: Option<String>,
+    pub public: bool,
+    pub music_ids: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 #[derive(Clone)]
 pub(super) struct Track {
@@ -20,6 +22,7 @@ pub(super) struct Track {
 #[derive(Default)]
 pub(super) struct Page {
     pub lists: Vec<List>,
+    pub non_music: std::collections::HashSet<String>,
     pub songs: Vec<Track>,
     pub more: Option<String>,
 }
@@ -67,7 +70,7 @@ impl Service {
             }
             (SoundCloud, Some("")) => "me/likes/tracks?linked_partitioning=true&limit=50".into(),
             (SoundCloud, Some(i)) => format!("playlists/{i}?show_tracks=true"),
-            (YouTube, None) => "playlists?part=snippet&mine=true&maxResults=50".into(),
+            (YouTube, None) => "playlists?part=snippet,status&mine=true&maxResults=50".into(),
             (YouTube, Some("")) => "videos?part=snippet&myRating=like&maxResults=50".into(),
             (YouTube, Some(i)) => {
                 format!("playlistItems?part=snippet&playlistId={i}&maxResults=50")
@@ -141,6 +144,8 @@ impl Service {
                 let key = id(&row["id"]);
                 if valid(&key) {
                     page.lists.push(List {
+                        public: self == YouTube && row["status"]["privacyStatus"] == "public",
+                        music_ids: None,
                         id: key,
                         cover: if self == Spotify {
                             super::spotify::image(&row["images"])
@@ -155,7 +160,12 @@ impl Service {
                     });
                 }
             } else {
-                page.songs.push(self.song(row));
+                if self != YouTube
+                    || list.is_some_and(|l| !l.id.is_empty())
+                    || row["snippet"]["categoryId"] == "10"
+                {
+                    page.songs.push(self.song(row));
+                }
             }
         }
         page.more = match self {
@@ -235,6 +245,62 @@ impl Client {
             .read_json()
             .map_err(|_| "Unexpected service response.".into())
     }
+    fn filter_music(&self, list: &List, page: &mut Page) -> Result<()> {
+        if let Some(ids) = &list.music_ids {
+            page.songs.retain(|t| ids.contains(&t.id));
+            return Ok(());
+        }
+        let ids = page
+            .songs
+            .iter()
+            .map(|t| t.id.as_str())
+            .filter(|s| valid(s))
+            .collect::<Vec<_>>()
+            .join(",");
+        if ids.is_empty() {
+            page.songs.clear();
+            return Ok(());
+        }
+        let data = self.call(
+            "GET",
+            &format!("videos?part=snippet&id={ids}&fields=items(id,snippet/categoryId)"),
+            V::Null,
+        )?;
+        let rows = data["items"]
+            .as_array()
+            .ok_or("Missing video categories.")?;
+        let music: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|v| v["snippet"]["categoryId"] == "10")
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        page.songs.retain(|t| music.contains(t.id.as_str()));
+        Ok(())
+    }
+    fn contains_music(&self, list: &mut List) -> Result<bool> {
+        if list.public
+            && let Some(ids) = super::youtube::music_playlist(&list.id)
+        {
+            let found = !ids.is_empty();
+            list.music_ids = Some(std::sync::Arc::new(ids));
+            return Ok(found);
+        }
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = self.load(Some(list), cursor)?;
+            if !page.songs.is_empty() {
+                return Ok(true);
+            }
+            let Some(token) = page.more else {
+                return Ok(false);
+            };
+            if !seen.insert(token.clone()) || seen.len() >= 2000 {
+                return Err("Playlist pagination incomplete.".into());
+            }
+            cursor = Some(token);
+        }
+    }
     pub(super) fn catalog(&self) -> Result<Page> {
         let mut page = Page::default();
         let mut cursor = None;
@@ -242,8 +308,13 @@ impl Client {
         let mut ids = std::collections::HashSet::new();
         loop {
             let next = self.load(None, cursor)?;
-            page.lists
-                .extend(next.lists.into_iter().filter(|l| ids.insert(l.id.clone())));
+            for mut list in next.lists.into_iter().filter(|l| ids.insert(l.id.clone())) {
+                if self.service == YouTube && !self.contains_music(&mut list)? {
+                    page.non_music.insert(list.id);
+                } else {
+                    page.lists.push(list)
+                }
+            }
             let Some(token) = next.more else {
                 return Ok(page);
             };
@@ -256,7 +327,14 @@ impl Client {
     pub fn load(&self, list: Option<&List>, next: Option<String>) -> Result<Page> {
         let path = next.unwrap_or_else(|| self.service.endpoint(list));
         let data = self.call("GET", &path, V::Null)?;
-        self.service.parse(list, &data)
+        let mut page = self.service.parse(list, &data)?;
+        if self.service == YouTube
+            && let Some(list) = list
+            && !list.id.is_empty()
+        {
+            self.filter_music(list, &mut page)?;
+        }
+        Ok(page)
     }
     pub fn edit(&self, list: &List, action: Edit, previous: &[String]) -> Result<()> {
         let target = &list.id;
@@ -356,6 +434,47 @@ fn soundcloud_update(data: &V, previous: &[String], key: &str, add: bool) -> Res
         .collect()
 }
 
+#[test]
+fn music_lists_preserve_entries_and_ignore_tutorials() {
+    let data = json!({"items":[{"id":"one","snippet":{"resourceId":{"videoId":"music"}}},{"id":"two","snippet":{"resourceId":{"videoId":"tutorial"}}},{"id":"three","snippet":{"resourceId":{"videoId":"music"}}}]});
+    let list = List {
+        music_ids: Some(std::sync::Arc::new(
+            ["music".to_string()].into_iter().collect(),
+        )),
+        id: "abc".into(),
+        ..Default::default()
+    };
+    let mut page = YouTube.parse(Some(&list), &data).unwrap();
+    Client {
+        service: YouTube,
+        token: String::new(),
+    }
+    .filter_music(&list, &mut page)
+    .unwrap();
+    assert_eq!(
+        page.songs
+            .iter()
+            .map(|t| t.entry.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "three"]
+    );
+    let likes = json!({"items":[{"id":"a","snippet":{"categoryId":"10"}},{"id":"b","snippet":{"categoryId":"20"}}]});
+    assert_eq!(
+        YouTube
+            .parse(Some(&List::default()), &likes)
+            .unwrap()
+            .songs
+            .len(),
+        1
+    );
+    let catalog = YouTube
+        .parse(
+            None,
+            &json!({"items":[{"id":"a"},{"id":"b","status":{"privacyStatus":"public"}}]}),
+        )
+        .unwrap();
+    assert!(!catalog.lists[0].public && catalog.lists[1].public);
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,7 +17,12 @@ use std::{
 pub enum Choice {
     #[default]
     Auto,
-    Hidden,
+    // Menu action, resolved to a file before saving the playlist.
+    #[serde(skip)]
+    Generate,
+    // Keep the old on-disk value for profiles that already removed artwork.
+    #[serde(rename = "Hidden")]
+    Placeholder,
     File(PathBuf),
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -166,6 +171,7 @@ pub struct Cache {
     order: VecDeque<Source>,
 
     pub drop_path: Option<PathBuf>,
+    mosaics: HashMap<crate::TrackId, MosaicJob>,
 }
 impl Cache {
     pub fn clear(&mut self) {
@@ -184,9 +190,6 @@ impl Cache {
         view: Option<&PlaylistView>,
         fav: bool,
     ) -> Option<Accent> {
-        if p.cover == Choice::Hidden {
-            return None;
-        }
         if let Some(key) = source(p, view, fav) {
             match self.get(ctx, key) {
                 Some(Some((_, color))) => return *color,
@@ -254,7 +257,7 @@ impl Cache {
                 failed = matches!(p.cover, Choice::File(_));
             }
         }
-        if !drawn && p.cover != Choice::Hidden {
+        if !drawn {
             placeholder(
                 &ui.painter_at(rect),
                 rect,
@@ -282,16 +285,154 @@ pub fn menu(ui: &mut egui::Ui) -> Option<Choice> {
     }
     if ui.button("Remove cover").clicked() {
         ui.close();
-        return Some(Choice::Hidden);
+        return Some(Choice::Placeholder);
     }
-    if ui.button("Generate cover").clicked() {
+    if ui
+        .button("Generate cover")
+        .on_hover_text("Shuffle 4 covers from this playlist into a 2 × 2 grid")
+        .clicked()
+    {
         ui.close();
-        return Some(Choice::Auto);
+        return Some(Choice::Generate);
     }
     None
 }
+const SIDE: usize = 2;
+const TILE: usize = 512 / SIDE;
+struct MosaicJob {
+    result: mpsc::Receiver<Result<tempfile::NamedTempFile, String>>,
+    _alive: Arc<()>,
+}
+fn mosaic(tiles: &[ColorImage]) -> Option<image::RgbaImage> {
+    if tiles.is_empty() {
+        return None;
+    }
+    let edge = (SIDE * TILE) as u32;
+    Some(image::RgbaImage::from_fn(edge, edge, |x, y| {
+        let (x, y) = (x as usize, y as usize);
+        let row = y / TILE;
+        // Offset repeated rows when the number of images divides the grid width.
+        let shift = if tiles.len() < SIDE * SIDE && SIDE.is_multiple_of(tiles.len()) {
+            row
+        } else {
+            0
+        };
+        let tile = &tiles[(row * SIDE + x / TILE + shift) % tiles.len()];
+        image::Rgba(tile[(x % TILE, y % TILE)].to_srgba_unmultiplied())
+    }))
+}
+fn generate(
+    mut paths: Vec<PathBuf>,
+    dir: PathBuf,
+    alive: std::sync::Weak<()>,
+) -> Result<tempfile::NamedTempFile, String> {
+    use rand::seq::SliceRandom;
+    paths.shuffle(&mut rand::rng());
+    let mut decoder = thumbnails::ThumbnailDecoder::for_playlist(TILE as u32);
+    let mut tiles = Vec::new();
+    let mut seen = HashSet::new();
+    for path in &paths {
+        if alive.strong_count() == 0 {
+            return Err("Cancelled".into());
+        }
+        if seen.insert(path)
+            && let Some(tile) = decoder.read(path)
+            && !tiles.contains(&tile)
+        {
+            tiles.push(tile);
+            if tiles.len() == SIDE * SIDE {
+                break;
+            }
+        }
+    }
+    let image = mosaic(&tiles).ok_or("No usable artwork found in this playlist.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut file = tempfile::Builder::new()
+        .prefix("mix-")
+        .suffix(".png")
+        .tempfile_in(dir)
+        .map_err(|e| e.to_string())?;
+    image
+        .write_to(file.as_file_mut(), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(file)
+}
+const GENERATING_COVER: &str = "Generating playlist cover…";
+
 impl crate::Player {
+    fn clear_finished_cover_notice(&mut self) {
+        if self.playlist_art.mosaics.is_empty() && self.status == GENERATING_COVER {
+            self.status.clear();
+        }
+    }
+
+    pub(crate) fn finish_mosaics(&mut self, ctx: &Context) {
+        if self.playlist_art.mosaics.is_empty() {
+            return;
+        }
+        let mut finished = vec![];
+        self.playlist_art.mosaics.retain(|id, job| {
+            if self.library.locate(*id).is_none() {
+                return false;
+            }
+            match job.result.try_recv() {
+                Ok(result) => finished.push((*id, result)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    finished.push((*id, Err("Cover generation failed.".into())))
+                }
+                Err(mpsc::TryRecvError::Empty) => return true,
+            }
+            false
+        });
+        if !self.playlist_art.mosaics.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.clear_finished_cover_notice();
+        for (id, result) in finished {
+            let Some((index, _)) = self.library.locate(id) else {
+                continue;
+            };
+            match result.and_then(|file| file.keep().map_err(|e| e.to_string())) {
+                Ok((_, path)) => self.change_art(index, Choice::File(path)),
+                Err(e) => self.show_notice(e),
+            }
+        }
+    }
     pub fn change_art(&mut self, index: usize, choice: Choice) {
+        if index >= self.library.playlists.len() {
+            return;
+        };
+        self.playlist_art.mosaics.retain(|id, _| {
+            !self
+                .library
+                .locate(*id)
+                .is_some_and(|(list, _)| list == index)
+        });
+        self.clear_finished_cover_notice();
+        if choice == Choice::Generate {
+            let p = &self.library.playlists[index];
+            let Some(&id) = p.ids.first() else {
+                self.show_notice("Add tracks before generating a cover.");
+                return;
+            };
+            let paths = p.tracks.clone();
+            let dir = self.library_path.with_file_name("playlist-covers");
+            let (send, result) = mpsc::channel();
+            let alive = Arc::new(());
+            let token = Arc::downgrade(&alive);
+            std::thread::spawn(move || {
+                let _ = send.send(generate(paths, dir, token));
+            });
+            self.playlist_art.mosaics.insert(
+                id,
+                MosaicJob {
+                    result,
+                    _alive: alive,
+                },
+            );
+            self.show_notice(GENERATING_COVER);
+            return;
+        }
         if let Some(p) = self.library.playlists.get_mut(index) {
             let refresh = p.cover == choice || matches!(choice, Choice::File(_));
             p.cover = choice;
@@ -618,6 +759,22 @@ mod tests {
         assert!(matches!(cache.get(&ctx, key), Some(None)));
     }
     #[test]
+    fn mosaic_fills_four_squares_and_reuses_scarce_art() {
+        let tiles: Vec<_> = (0..4)
+            .map(|i| ColorImage::filled([256, 256], Color32::from_rgb(i, 20, 30)))
+            .collect();
+        let image = mosaic(&tiles).unwrap();
+        assert_eq!(image.dimensions(), (512, 512));
+        for y in 0..512 {
+            for x in 0..512 {
+                assert_eq!(image[(x, y)][0], (y / 256 * 2 + x / 256) as u8);
+            }
+        }
+        let pair = mosaic(&tiles[..2]).unwrap();
+        assert_ne!(pair[(0, 0)], pair[(0, 256)]);
+        assert!(mosaic(&[]).is_none());
+    }
+    #[test]
     fn distinct_quadrants() {
         let tiles: Vec<_> = [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::WHITE]
             .into_iter()
@@ -629,6 +786,19 @@ mod tests {
         }
         assert_eq!(collage(&tiles[..2]).unwrap(), tiles[0]);
         assert!(collage(&[]).is_none());
+    }
+    #[test]
+    fn removed_art_restores_the_theme_tile() {
+        let p: Playlist =
+            serde_json::from_str(r#"{"name":"Mix","tracks":[],"cover":"Hidden"}"#).unwrap();
+        assert_eq!(p.cover, Choice::Placeholder);
+        assert!(source(&p, None, false).is_none());
+        let mut cache = Cache::default();
+        assert_eq!(
+            cache.accent(&Context::default(), &p, None, false),
+            Some(fallback("Mix", false, cache.theme_accent))
+        );
+        assert_eq!(serde_json::to_string(&p.cover).unwrap(), r#""Hidden""#);
     }
     #[test]
     fn legacy_and_custom() {

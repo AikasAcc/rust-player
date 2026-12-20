@@ -30,7 +30,7 @@ impl Player {
                     );
                 }
             });
-            if self.dialogs.services.embedded.video() {
+            if self.dialogs.services.embedded.row.is_some() {
                 if let Some(track) = self
                     .dialogs
                     .services

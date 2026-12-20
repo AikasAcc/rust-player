@@ -38,6 +38,7 @@ impl Player {
             let mut manage = false;
             let account = &self.dialogs.services.accounts[i];
             if service != Service::YouTube
+                && account.web_lists.is_empty()
                 && account.lists.lists.is_empty()
                 && account.token.is_empty()
                 && account.job.is_none()
@@ -77,6 +78,7 @@ impl Player {
                 }
                 let mut known = HashSet::new();
                 let mut hidden = vec![];
+                let mut other_copies = Vec::new();
                 let mut any = false;
                 ui.indent("lists", |ui| {
                     for &index in indices {
@@ -87,6 +89,10 @@ impl Player {
                         if let Some(link) = &list.service {
                             if !link.id.is_empty() {
                                 known.insert(link.id.as_str());
+                            }
+                            if account.lists.non_music.contains(&link.id) {
+                                other_copies.push(index);
+                                continue;
                             }
                             if link.hidden {
                                 hidden.push(index);
@@ -145,6 +151,16 @@ impl Player {
                             {
                                 ui.hyperlink_to("View on Spotify", url);
                             }
+                            #[cfg(windows)]
+                            if service == Service::Spotify
+                                && let Some(link) = &list.service
+                                && let Some(web) =
+                                    account.web_lists.iter().find(|l| l.id == link.id)
+                                && ui.button("Refresh from Spotify").clicked()
+                            {
+                                online = Some(web.clone());
+                                ui.close();
+                            }
                             if ui.button("Hide playlist").clicked() {
                                 toggle = Some(index);
                                 ui.close();
@@ -171,7 +187,14 @@ impl Player {
                     for list in include_liked
                         .then_some(&liked)
                         .into_iter()
-                        .chain(&account.lists.lists)
+                        .chain(&account.web_lists)
+                        .chain(
+                            account
+                                .lists
+                                .lists
+                                .iter()
+                                .filter(|l| !account.web_lists.iter().any(|w| w.id == l.id)),
+                        )
                     {
                         let list_id = if service == Service::Spotify && list.id.is_empty() {
                             "spotify:liked"
@@ -209,6 +232,20 @@ impl Player {
                         if remote.clicked() {
                             online = Some(list.clone());
                         }
+                    }
+                    if !other_copies.is_empty() {
+                        any = true;
+                        ui.menu_button("Other local copies", |ui| {
+                            for index in other_copies {
+                                if ui.button(&self.library.playlists[index].name).clicked() {
+                                    *selected = index;
+                                    self.album_list.open = false;
+                                    self.album_grid.enabled = false;
+                                    self.dialogs.services.web_open = false;
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                     if !hidden.is_empty() || !hidden_remote.is_empty() {
                         ui.menu_button(
@@ -256,6 +293,12 @@ impl Player {
                                 .clicked();
                         }
                     }
+                    #[cfg(windows)]
+                    if service == Service::Spotify
+                        && self.dialogs.services.spotify_player.scanning()
+                    {
+                        ui.spinner();
+                    }
                     if account.job.is_some() {
                         ui.spinner();
                     }
@@ -302,6 +345,12 @@ impl Player {
             }
             if let Some(list) = online {
                 let account = &mut services.accounts[i];
+                #[cfg(windows)]
+                if service == Service::Spotify && account.web_lists.iter().any(|w| w.id == list.id)
+                {
+                    services.spotify_player.load_playlist(list);
+                    continue;
+                }
                 let api = account.api(service);
                 account.run(ui.ctx(), move || {
                     api.snapshot(list).map(|p| Reply::Snapshots(vec![p]))

@@ -106,7 +106,40 @@ impl Overview {
     }
 }
 impl Player {
+    fn account_embedded(&mut self) {
+        let host = &mut self.dialogs.services.embedded;
+        let Some(id) = host.row else {
+            return;
+        };
+        // The provider clock only advances for actual listening, excluding seeks and ads.
+        let delta = host.listened.saturating_sub(host.activity_pos);
+        host.activity_pos = host.listened;
+        if delta.is_zero() {
+            return;
+        }
+        if self.listening.stats.paused {
+            host.activity_counted = true;
+            return;
+        }
+        self.overview.pending += delta;
+        if host.activity_counted {
+            return;
+        }
+        let Some(path) = self.video_path(id).map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let Some(song) = stream::media(&path) else {
+            return;
+        };
+        if song.title.trim().is_empty() {
+            return;
+        }
+        self.dialogs.services.embedded.activity_counted = true;
+        self.record_activity(path, &song.title, &song.artist);
+    }
+
     pub(crate) fn account_audio(&mut self, flush: bool) {
+        self.account_embedded();
         if let Some(p) = &mut self.playing {
             let now = p.sink.listened();
             if !self.listening.stats.paused {
@@ -294,4 +327,52 @@ fn monthly_totals_are_independent_of_recent_history() {
     assert_eq!(stats.summary("2024-02").plays, 1100);
     assert_eq!(stats.summary("2025").plays, 1);
     assert_eq!(stats.summary("").tracks.len(), 2);
+}
+
+#[test]
+fn service_activity_requires_progress_and_counts_each_play_once() {
+    let mut t = crate::ui_tests::TestPlayer::new();
+    let p = t.player();
+    for (i, key) in [
+        "spotify/web/0VjIjW4GlUZAMYd2vXMi3b",
+        "catalog/video/abcdefghijk",
+        "soundcloud/track/123",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = stream::media_entry(
+            &format!("https://music-service.invalid/{key}"),
+            &stream::MediaTrack {
+                title: format!("Song {i}"),
+                artist: "Test artist".into(),
+                ..Default::default()
+            },
+        );
+        let host = &mut p.dialogs.services.embedded;
+        host.close();
+        host.row = Some(TrackId(rand::random()));
+        host.detached_path = Some(path.clone());
+        host.elapsed = Duration::from_secs(60);
+        p.account_audio(false);
+        assert_eq!(p.listening.history.len(), i);
+        p.dialogs.services.embedded.listened = Duration::from_secs(1);
+        p.account_audio(false);
+        p.dialogs.services.embedded.listened = Duration::from_secs(3);
+        p.account_audio(true);
+        p.account_audio(true);
+        assert_eq!(p.listening.song(&path).unwrap().plays, 1);
+        assert_eq!(p.listening.history[i].title, format!("Song {i}"));
+    }
+    let summary = p.listening.stats.summary("");
+    assert_eq!((summary.millis, summary.plays), (9000, 3));
+    assert_eq!(p.listening.rankings().songs.len(), 3);
+    assert_eq!(p.listening.artists["test artist"].plays, 3);
+    let host = &mut p.dialogs.services.embedded;
+    host.activity_counted = false;
+    host.listened += Duration::from_secs(2);
+    std::sync::Arc::make_mut(&mut p.listening).stats.paused = true;
+    p.account_audio(true);
+    assert_eq!(p.listening.history.len(), 3);
+    assert_eq!(p.listening.stats.summary("").millis, 9000);
 }

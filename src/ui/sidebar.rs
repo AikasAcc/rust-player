@@ -132,6 +132,10 @@ impl Player {
                         self.change_art(list, playlist_art::Choice::File(path));
                     }
                 }
+                if ui.button("Generate cover").clicked() {
+                    self.change_art(list, playlist_art::Choice::Generate);
+                    ui.close();
+                }
                 if custom && ui.button("Reset local cover").clicked() {
                     self.change_art(list, playlist_art::Choice::Auto);
                     ui.close();
@@ -299,7 +303,7 @@ impl Player {
                         }
                         let size = (self.library.playlist_art.size.min(48) as f32)
                             .min((ui.available_width() - 50.).max(0.));
-                        let cover = if size > 0. && list.cover != playlist_art::Choice::Hidden {
+                        let cover = if size > 0. {
                             let (r, resp) = ui.allocate_exact_size(
                                 egui::Vec2::splat(size), egui::Sense::click_and_drag()
                             );

@@ -9,6 +9,19 @@ use std::{
     time::Duration,
 };
 
+/// Service IDs are case-sensitive even on Windows. The same song may have
+/// different artwork or metadata when played from search and from a playlist.
+pub(crate) fn song_identity(path: &Path) -> String {
+    if let Some(url) = path
+        .to_str()
+        .filter(|s| s.starts_with("https://music-service.invalid/"))
+    {
+        let url = url.split('#').next().unwrap_or(url);
+        return url.split("?art=").next().unwrap_or(url).into();
+    }
+    path_key(path)
+}
+
 /// Normalized key used by every path lookup. Components remove separator
 /// differences; Windows additionally ignores letter case.
 pub(crate) fn path_key(path: &Path) -> String {
@@ -64,10 +77,10 @@ fn components_key(path: &Path) -> String {
 // Catalog IDs are case-sensitive. The fragment holds display metadata and
 // artwork, which can differ between a search result and an album row.
 fn favorite_key(path: &Path) -> String {
-    if let Some(s) = path
-        .to_str()
-        .filter(|s| s.starts_with("https://music-service.invalid/catalog/video/"))
-    {
+    if let Some(s) = path.to_str().filter(|s| {
+        s.starts_with("https://music-service.invalid/catalog/video/")
+            || s.starts_with("https://music-service.invalid/soundcloud/track/")
+    }) {
         return s.split('#').next().unwrap_or(s).to_owned();
     }
     path_key(path)
@@ -799,6 +812,10 @@ pub struct Library {
     #[serde(default)]
     pub youtube_audio_only: bool,
     #[serde(default)]
+    pub default_soundcloud_search: bool,
+    #[serde(default)]
+    pub default_spotify_search: bool,
+    #[serde(default)]
     pub hidden_service_lists: [std::collections::BTreeSet<String>; 3],
     #[serde(default)]
     pub jellyfin_quality: crate::quality::Quality,
@@ -879,6 +896,8 @@ pub struct Library {
     /// Seconds two tracks overlap on an automatic change; 0 is off. Tracks
     /// of the same album always follow each other gaplessly.
     pub crossfade_seconds: u8,
+    #[serde(default)]
+    pub match_levels: bool,
     /// Where the sidebar, the queue panel and the controls sit.
     pub layout: crate::layout::Layout,
     /// Free layout of dockable panels; `None` keeps the fixed areas above.
@@ -939,6 +958,8 @@ impl Default for Library {
             youtube_links: Default::default(),
             prefer_music_videos: false,
             youtube_audio_only: false,
+            default_soundcloud_search: false,
+            default_spotify_search: false,
             hidden_service_lists: Default::default(),
             jellyfin_quality: Default::default(),
             favorite_ids: Vec::new(),
@@ -978,6 +999,7 @@ impl Default for Library {
             window_corners: Default::default(),
             waveform_seekbar: false,
             crossfade_seconds: 0,
+            match_levels: false,
             layout: Default::default(),
             dock: None,
             playlists: vec![Playlist {

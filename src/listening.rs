@@ -14,7 +14,7 @@ pub struct Listening {
     #[serde(deserialize_with = "read_songs")]
     pub songs: HashMap<PathBuf, Song>,
     pub artists: HashMap<String, Artist>,
-    /// `path_key` → the spelling stored in `songs`. Finding a song by
+    /// `song_identity` → the spelling stored in `songs`. Finding a song by
     /// comparing every saved path made loading quadratic: about 0.75 s for
     /// 1,500 songs, before the window could appear.
     #[serde(skip)]
@@ -141,7 +141,7 @@ impl Listening {
         let mut keys: HashMap<Box<str>, Box<Path>> = HashMap::with_capacity(self.songs.len());
         let mut clashes: HashMap<Box<str>, Vec<PathBuf>> = HashMap::new();
         for path in self.songs.keys() {
-            match keys.entry(crate::library::path_key(path).into_boxed_str()) {
+            match keys.entry(crate::library::song_identity(path).into_boxed_str()) {
                 Entry::Vacant(entry) => {
                     entry.insert(path.as_path().into());
                 }
@@ -249,7 +249,7 @@ impl Listening {
         }
         let saved = self
             .song_keys
-            .get(crate::library::path_key(path).as_str())?;
+            .get(crate::library::song_identity(path).as_str())?;
         self.songs.get(saved.as_ref())
     }
 
@@ -258,7 +258,7 @@ impl Listening {
     pub fn rename_song(&mut self, old: &Path, new: &Path) -> bool {
         let Some(saved) = self
             .song_keys
-            .remove(crate::library::path_key(old).as_str())
+            .remove(crate::library::song_identity(old).as_str())
         else {
             return false;
         };
@@ -281,7 +281,7 @@ impl Listening {
     /// The saved spelling of `path`, or `path` itself for a new song.
     fn song_key(&mut self, path: &Path) -> PathBuf {
         self.song_keys
-            .entry(crate::library::path_key(path).into_boxed_str())
+            .entry(crate::library::song_identity(path).into_boxed_str())
             .or_insert_with(|| path.into())
             .to_path_buf()
     }

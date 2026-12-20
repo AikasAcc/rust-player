@@ -8,7 +8,8 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2
 
 html = json.loads(sys.stdin.readline())
-window = Gtk.Window(title="Rust Player · YouTube")
+soundcloud = "w.soundcloud.com/player/" in html
+window = Gtk.OffscreenWindow() if soundcloud else Gtk.Window(title="Rust Player · YouTube")
 window.set_default_size(640, 360)
 window.set_size_request(320, 200)
 view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())

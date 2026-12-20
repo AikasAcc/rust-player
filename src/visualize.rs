@@ -34,20 +34,20 @@ const HIGH_HZ: f32 = 16_000.0;
 /// the upper bars from looking empty.
 const TILT_DB_PER_OCTAVE: f32 = 3.0;
 
-/// In-place radix-2 FFT on two FFT_SIZE buffers.
+// Each stage uses a stride through the same unit circle. Initialise on
+// first use so a hidden visualizer does not pay for trigonometry.
+static ROOTS: std::sync::LazyLock<[(f32, f32); FFT_SIZE / 2]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|k| {
+        let angle = -std::f64::consts::TAU / FFT_SIZE as f64;
+        let (sin, cos) = (angle * k as f64).sin_cos();
+        (cos as f32, sin as f32)
+    })
+});
+
+/// In-place radix-2 FFT on full or half sized buffers.
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
-    debug_assert!(n == FFT_SIZE && im.len() == n);
-    // Each stage uses a stride through the same unit circle. Initialise on
-    // first use so a hidden visualizer does not pay for trigonometry.
-    static ROOTS: std::sync::LazyLock<[(f32, f32); FFT_SIZE / 2]> =
-        std::sync::LazyLock::new(|| {
-            std::array::from_fn(|k| {
-                let angle = -std::f64::consts::TAU / FFT_SIZE as f64;
-                let (sin, cos) = (angle * k as f64).sin_cos();
-                (cos as f32, sin as f32)
-            })
-        });
+    debug_assert!((n == FFT_SIZE || n == FFT_SIZE / 2) && im.len() == n);
     let roots = &*ROOTS;
     let mut j = 0;
     for i in 1..n {
@@ -102,8 +102,8 @@ impl Default for Spectrum {
             .collect();
         Self {
             window: vec![0.0; FFT_SIZE],
-            re: vec![0.0; FFT_SIZE],
-            im: vec![0.0; FFT_SIZE],
+            re: vec![0.0; FFT_SIZE / 2],
+            im: vec![0.0; FFT_SIZE / 2],
             hann,
             levels: [0.0; BANDS],
         }
@@ -116,19 +116,38 @@ impl Spectrum {
         self.levels.fill(0.);
     }
 
+    // Pack even and odd real samples into one half-size complex transform.
+    // Reconstruct conjugate pairs in place. The display never uses Nyquist.
+    fn real_fft(&mut self) {
+        let n = FFT_SIZE / 2;
+        for i in 0..n {
+            self.re[i] = self.window[2 * i] * self.hann[2 * i];
+            self.im[i] = self.window[2 * i + 1] * self.hann[2 * i + 1];
+        }
+        fft(&mut self.re, &mut self.im);
+        self.re[0] += self.im[0];
+        self.im[0] = 0.;
+        let roots = &*ROOTS;
+        for k in 1..=n / 2 {
+            let j = n - k;
+            let (wr, wi) = roots[k];
+            let er = (self.re[k] + self.re[j]) * 0.5;
+            let ei = (self.im[k] - self.im[j]) * 0.5;
+            let odd_r = (self.im[k] + self.im[j]) * 0.5;
+            let odd_i = (self.re[j] - self.re[k]) * 0.5;
+            let tr = wr * odd_r - wi * odd_i;
+            let ti = wr * odd_i + wi * odd_r;
+            self.re[k] = er + tr;
+            self.im[k] = ei + ti;
+            self.re[j] = er - tr;
+            self.im[j] = ti - ei;
+        }
+    }
+
     /// Analyses `window` (sampled at `rate`) and moves the bars towards it.
     /// Bars rise at once and fall smoothly over `seconds` since the last call.
     pub fn analyse(&mut self, rate: u32, seconds: f32) {
-        for ((re, im), (sample, weight)) in self
-            .re
-            .iter_mut()
-            .zip(&mut self.im)
-            .zip(self.window.iter().zip(&self.hann))
-        {
-            *re = sample * weight;
-            *im = 0.0;
-        }
-        fft(&mut self.re, &mut self.im);
+        self.real_fft();
         let targets = bands(&self.re, &self.im, rate);
         for (level, target) in self.levels.iter_mut().zip(targets) {
             *level = if target >= *level {
@@ -164,8 +183,9 @@ fn bands(re: &[f32], im: &[f32], rate: u32) -> [f32; BANDS] {
         let first = ((low / bin_hz).floor() as usize).clamp(1, last_bin);
         let end = ((high / bin_hz).ceil() as usize).clamp(first + 1, last_bin + 1);
         let magnitude = (first..end)
-            .map(|bin| re[bin].hypot(im[bin]))
-            .fold(0.0_f32, f32::max);
+            .map(|bin| re[bin] * re[bin] + im[bin] * im[bin])
+            .fold(0.0_f32, f32::max)
+            .sqrt();
         // A full-scale sine reads 0 dB: Hann halves the amplitude, one side of
         // the spectrum holds the other half.
         let amplitude = magnitude * 4.0 / FFT_SIZE as f32;
@@ -447,6 +467,26 @@ mod tests {
         assert!(cancel.load(Relaxed));
     }
 
+    #[test]
+    fn compact_fft_matches_every_positive_bin() {
+        let mut spectrum = Spectrum::default();
+        for (i, s) in spectrum.window.iter_mut().enumerate() {
+            *s = ((i * 317 % 157) as f32 - 70.) / 92.;
+        }
+        let mut re: Vec<_> = spectrum
+            .window
+            .iter()
+            .zip(&spectrum.hann)
+            .map(|(x, w)| x * w)
+            .collect();
+        let mut im = vec![0.; FFT_SIZE];
+        fft(&mut re, &mut im);
+        spectrum.real_fft();
+        for k in 0..FFT_SIZE / 2 {
+            assert!((spectrum.re[k] - re[k]).abs() < 0.0002, "real {k}");
+            assert!((spectrum.im[k] - im[k]).abs() < 0.0002, "imaginary {k}");
+        }
+    }
     #[test]
     fn fft_finds_a_pure_tone() {
         let rate = 44_100;

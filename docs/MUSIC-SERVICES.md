@@ -2,7 +2,35 @@
 
 Open **Add… → Music services…** and select Spotify, SoundCloud or YouTube Music. Use **Import playlists…** to choose a CSV, TSV or JSON export. No developer credentials are needed to import files. Imported lists appear under **Playlists** with names such as **Spotify · Night drive**. Spotify imports reuse matching local snapshots. Edits to that copy stay local.
 
+## Saving the current song and tracking activity
+
+Right-click the cover, title or artist in the bottom playback bar and choose a local playlist. In the track table, including Favorites, right-click a song or selection and use **Add to playlist**. Rust Player copies the entries, skips duplicates and leaves the original playlist intact. Streaming entries still need their provider for playback.
+
+**Activity** records new Spotify, SoundCloud and YouTube Music plays once the playback clock advances. **History**, **Most played songs**, **Most played artists** and **Overview** share the same local tracking preference. Pausing and resuming a song does not add another play. **Overview → Pause local activity tracking** stops recording new plays.
+
+## Artist view
+
+Click an artist picture, name or the body of an artist card to see songs from that profile. Clicking the artist credit under a song opens the primary artist when the provider supplies a profile ID. **Back** returns to the previous search. The round **Play artist** button starts playback separately. YouTube Music uses the first credited channel and SoundCloud uses the uploader profile. A title matching the artist name does not qualify on its own.
+
+## SoundCloud search
+
+Type **sc: artist or title** in the top search field and press Enter to search SoundCloud directly. You can also choose **SoundCloud** above existing results. Choose **YouTube Music** or **SoundCloud** above the results to rerun the same search. New searches use **Settings → General → Default search**, initially YouTube Music. Use **yt:** or **sc:** for a one-time override. A SoundCloud handle such as **AikasAcc**, **@aikasacc** or its full profile URL opens the artist’s public uploads, even when the display name differs. Rust Player combines the profile, the public RSS feed and popular tracks, matching each song by SoundCloud ID. Tracks marked **SoundCloud only** open on SoundCloud and are excluded from automatic playback because embedding is restricted.
+
+Play a result using its cover or add it to a local playlist with **+ Add**. Favorites and playlist edits stay local. Playback uses the SoundCloud widget, with the same WebKitGTK dependencies as YouTube on Linux. No SoundCloud account or API key is needed for this search. The provider receives the query and requests for individual track pages and artwork. Results depend on publicly listed links and RSS entries. Some profiles omit tracks from all of these sources. Site changes, region limits and embedding settings can affect availability.
+
 ## Spotify Free on Windows
+
+### Experimental Web Player
+
+Open **Add… → Music services… → Spotify → Sign in to Web Player**. This opens the regular Spotify site in a dedicated Windows WebView2 profile. Sign in directly with Spotify. Use the email option if third-party sign-in requires another window. Once the player detects your session, the site hides. After sign-in the player reads playlist names from the Spotify library and shows them in the **Spotify** sidebar section. Select a playlist to load its tracks into the regular table. Double-click a song to play it. Opening a playlist saves its track list and artwork references locally, including for private playlists. These copies remain after you sign out. No browser credentials are copied to the library.
+
+Use **Refresh playlists** for the list of playlists, or right-click a saved playlist and choose **Refresh from Spotify** for its songs. Local edits are preserved. Lists that Spotify does not render, including some nested folders, unavailable tracks and empty playlists, may be missing or fail to refresh. You can still paste a link in **Music services… → Spotify**. Right-click a previously imported track with a Spotify ID and choose **Play in Spotify Web Player** to use the web player explicitly.
+
+Choose **Spotify** in search results or enter `sp: The Weeknd` to search directly. Change **Settings → General → Default search** to make Spotify the default. **Songs**, **Artists** and **Albums** use the results rendered by the Spotify site. On a Spotify artist page, switch between **Songs** and **Albums**. The player searches both categories by artist name and checks the primary artist ID. Guest credits, releases with missing IDs and results Spotify does not return may be absent. General searches stop at 500 results. Use **+ Add** to save a song to a local playlist. A small Spotify icon identifies the source.
+
+For songs started from a Rust Player playlist or search results, **Previous**, **Next** and **Shuffle** follow the Rust Player queue. The mini player, taskbar and media keys use the same order. The timeline uses the saved duration while Spotify loads. An early seek is sent once Spotify enables seeking. The Web Player handles volume, mute and play/pause. Spotify controls automatic playback at the end of a song, advertising and playback availability. When the Web Player starts an unrelated song, the display follows its metadata and the queue retains your place. Some actions may be unavailable. Recognized ads appear as **Advertisement**. Use **Show Spotify** if Spotify requests another click or to sign out. **Stop** closes the web player and keeps the browser profile under `%LOCALAPPDATA%/Rust Player/SpotifyWeb`. Starting a local song closes the web player as well. The site can change its buttons or refuse embedded playback. Full playback with a Free account remains unverified. No developer credentials are needed for this mode. Changes in Rust Player are local and do not write to Spotify.
+
+### Playlist import
 
 There are two ways to get playlist metadata into Rust Player.
 
@@ -129,7 +157,7 @@ Use the main search field to browse songs and albums directly in Rust Player. Wi
 
 Expand **YouTube Music** on the left and choose **Connect YouTube Music** or the three dots. For account access, enable YouTube Data API v3 for a Google Desktop OAuth client and select **Sign in with Google OAuth JSON…** to import the downloaded Desktop client file. Manual entry remains available. Sign in with the Google account that owns the playlist. Account credentials are session-only. Public search does not need these credentials.
 
-The sidebar lists playlists returned for your channel. Click one to load or refresh it. In song search, choose **+ Add → YouTube Music** and a playlist name to write the video to your account immediately. A success message appears after YouTube confirms the write. Local playlists remain local. Unmodified local snapshots update after confirmed additions and refresh when reopened. A locally modified snapshot is preserved. YouTube Music-only collections and saved playlists owned by other users may not appear in the channel API.
+The sidebar starts from playlists owned by your channel. For public playlists it checks which tracks YouTube Music lists. Private, unlisted and unavailable Music pages use the YouTube Music category (10) as an approximation. This can miss tracks with a different category. Lists without matching tracks are omitted after refresh. Existing local copies remain accessible in **Other local copies**. Refresh the playlist catalog to reflect external changes. Click one to load or refresh it. In song search, choose **+ Add → YouTube Music** and a playlist name to write the video to your account immediately. A success message appears after YouTube confirms the write. Local playlists remain local. Unmodified local snapshots update after confirmed additions and refresh when reopened. A locally modified snapshot is preserved. YouTube Music-only collections and saved playlists owned by other users may not appear in the channel API.
 
 Last.fm uses the same account settings as local playback and excludes paused time and large jumps. The large lyrics view and the sidebar share the active video's lyrics.
 
@@ -154,3 +182,15 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gstreamer1
 ```
 
 Search and local playback work without these optional video dependencies. Playback depends on available codecs, YouTube embedding permissions and network access.
+
+## Playback levels and transitions
+
+**Settings > Playback > Match loudness automatically** is optional. The player estimates the average power of recent non-silent samples, then adjusts software volume gradually within 10 dB of the starting gain. The master control still mutes the output and gain cannot raise the player above 100%. Leave some headroom for quiet recordings. Windows web players require working process loopback. Bit-perfect output is left alone. This is an approximate live adjustment, separate from tagged ReplayGain.
+
+**Crossfade** uses seconds. Shared output supports overlapping sources on skips and automatic changes, including mixed playlists. Exclusive output uses the decoder's crossfade for compatible local tracks. Buffering, provider controls and audio-device availability determine the actual overlap. Two consecutive Spotify tracks share one web session and fade sequentially. Automatic transitions need a known duration and a next track. Short tracks use a shorter overlap. Repeat-one does not advance to the next track.
+
+## Moving a profile
+
+Choose **Settings > General > Profile backup > Export profile**. Keep the unencrypted ZIP private. It contains paths, server addresses, metadata, history and plugin configuration. Referenced custom fonts, backgrounds, playlist covers, FIR impulses and Rhai scripts travel with the settings. Music, cached artwork, account credentials, pending scrobbles, external programs and native plugin binaries stay on the original device. Missing assets retain their paths. The archive has a 512 MiB uncompressed limit.
+
+Choose **Import profile** and confirm only for a trusted backup. It replaces the profile, including enabled scripts, permissions and network settings. Close the player normally and reopen it. The previous JSON files are saved in a before-import- folder inside the data directory. Imported assets remain in the imported- folder. Account sign-in and local media paths may need updating on another PC.

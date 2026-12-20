@@ -8,6 +8,7 @@ mod loopback;
 mod waveform;
 use crate::{Player, TrackId, stream};
 pub(crate) use discover::music_lyrics;
+pub(super) use discover::music_playlist;
 use eframe::egui;
 use std::{collections::HashMap, path::Path, sync::mpsc};
 
@@ -164,7 +165,7 @@ pub(super) struct Search {
     show_queue: bool,
     lyrics: VideoLyrics,
 
-    discover: discover::Discovery,
+    pub(super) discover: discover::Discovery,
 
     current: Option<std::sync::Arc<()>>,
 
@@ -222,7 +223,34 @@ impl Player {
         if !valid(&video) {
             return;
         }
+        self.play_embedded(id, format!("yt{video}"), ctx);
+    }
+    pub(crate) fn play_embedded(&mut self, id: TrackId, key: String, ctx: &egui::Context) {
+        let transition = self.take_transition(id, key == "spotify");
+        // The next player can belong to a different WebView process tree.
+        #[cfg(windows)]
+        {
+            self.dialogs.services.youtube.tap = None;
+        }
+        // Preserve the WebView2 host across consecutive SoundCloud tracks.
+        // stop_for_video still accounts for the previous song and resets the queue as usual.
+        #[cfg(windows)]
+        let reuse = key.starts_with("sc") && self.dialogs.services.embedded.is_sc();
+        #[cfg(windows)]
+        let warm = reuse.then(|| self.dialogs.services.embedded.take_soundcloud_view());
+        #[cfg(windows)]
+        let session =
+            (key == "spotify").then(|| std::mem::take(&mut self.dialogs.services.spotify_player));
         self.stop_for_video(id);
+        self.dialogs.levels = transition;
+        #[cfg(windows)]
+        if let Some(web) = session {
+            self.dialogs.services.spotify_player = web;
+        }
+        #[cfg(windows)]
+        if let Some(view) = warm {
+            self.dialogs.services.embedded.restore_soundcloud_view(view);
+        }
         if self.library.locate(id).is_some() {
             if let Some(cursor) = self.order.iter().position(|&item| item == id) {
                 self.cursor = cursor;
@@ -241,10 +269,22 @@ impl Player {
             self.plan_discovery(id);
         }
         self.dialogs.services.web_open = false;
-        self.dialogs
-            .services
-            .embedded
-            .play(format!("yt{video}"), id);
+        if key == "spotify" {
+            let host = &mut self.dialogs.services.embedded;
+            host.row = Some(id);
+            host.spotify = true;
+            // Keep the timeline visible while the site initializes its controls.
+            let duration = self
+                .video_path(id)
+                .and_then(stream::media)
+                .and_then(|song| song.duration);
+            self.dialogs.services.embedded.duration = duration.unwrap_or_default();
+        } else {
+            self.dialogs.services.embedded.play(key, id);
+        }
+        self.update_embedded_metadata(id, ctx);
+    }
+    pub(crate) fn update_embedded_metadata(&mut self, id: TrackId, ctx: &egui::Context) {
         self.dialogs.services.embedded.tags =
             self.video_path(id)
                 .and_then(stream::media)
@@ -324,7 +364,10 @@ impl Player {
             ));
             return;
         }
-        if self.playing.is_some() || self.opening() || self.dialogs.services.embedded.row.is_some()
+        if (self.playing.is_some()
+            || self.opening()
+            || self.dialogs.services.embedded.row.is_some())
+            && !self.can_overlap(id)
         {
             self.stop_for_video(id);
         }
@@ -531,7 +574,7 @@ impl Player {
             return;
         }
         host.video_rect = None;
-        if host.video() {
+        if host.row.is_some() {
             let available = ctx.available_rect().width();
             let reserve = if self.dialogs.settings_page.is_some() {
                 480.
@@ -547,7 +590,33 @@ impl Player {
                     let host = &mut self.dialogs.services.embedded;
                     let youtube = &mut self.dialogs.services.youtube;
                     let lyrics = &mut youtube.lyrics;
-                    let size = if cfg!(windows) || cfg!(test) {
+                    #[cfg(windows)]
+                    if host.spotify {
+                        let web = &mut self.dialogs.services.spotify_player;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button(if web.shown {
+                                    "Hide Spotify"
+                                } else {
+                                    "Show Spotify"
+                                })
+                                .clicked()
+                            {
+                                web.shown = !web.shown;
+                            }
+                            web.retry_button(ui);
+                            web.refresh_button(ui);
+                        });
+                        if !web.message.is_empty() {
+                            ui.weak(&web.message);
+                        }
+                    }
+                    let size = if host.spotify {
+                        egui::Vec2::ZERO
+                    } else if host.is_sc() {
+                        ui.weak("SoundCloud");
+                        egui::Vec2::ZERO
+                    } else if cfg!(windows) || cfg!(test) {
                         video_size(ui.available_size())
                     } else {
                         ui.weak("YouTube · separate video window");
@@ -557,7 +626,9 @@ impl Player {
                         egui::vec2(ui.available_width(), size.y),
                         egui::Sense::hover(),
                     );
-                    host.video_rect = Some(egui::Rect::from_center_size(slot.center(), size));
+                    if host.video() {
+                        host.video_rect = Some(egui::Rect::from_center_size(slot.center(), size));
+                    }
                     if expanded {
                         ui.strong("Queue");
                     } else {
@@ -616,9 +687,7 @@ impl Player {
         else {
             return;
         };
-        let Some(video) = self.dialogs.services.embedded.video_id().map(str::to_owned) else {
-            return;
-        };
+        let video = self.dialogs.services.embedded.video_id().map(str::to_owned);
         let (tx, rx) = mpsc::channel();
         self.dialogs.services.youtube.lyrics = VideoLyrics {
             pending: Some(rx),
@@ -627,14 +696,12 @@ impl Player {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let artist = song.artist.split(';').next().unwrap_or_default();
-            let exact =
-                discover::video_lyrics(&video)
-                    .ok()
-                    .flatten()
-                    .map(|text| crate::lyrics::Found {
-                        text,
-                        source: "YouTube Music",
-                    });
+            let exact = video
+                .and_then(|id| discover::video_lyrics(&id).ok().flatten())
+                .map(|text| crate::lyrics::Found {
+                    text,
+                    source: "YouTube Music",
+                });
             let synced =
                 |f: &crate::lyrics::Found| !crate::library::timed_lyrics(&f.text).is_empty();
             let result = if exact.as_ref().is_some_and(synced) {
@@ -654,7 +721,7 @@ impl Player {
     }
     pub(crate) fn video_activity(&self) -> Option<crate::presence::Activity> {
         let host = &self.dialogs.services.embedded;
-        if !host.video() || !host.playing {
+        if !host.playing {
             return None;
         }
         let id = host.row?;
@@ -671,6 +738,10 @@ impl Player {
             elapsed: host.elapsed,
             duration: Some(host.duration),
         })
+    }
+    #[cfg(windows)]
+    pub(crate) fn web_window(&self, out: &mut [f32]) -> Option<u32> {
+        self.dialogs.services.youtube.tap.as_ref()?.read(out)
     }
     #[cfg(windows)]
     pub(crate) fn video_samples(&mut self) -> Option<u32> {
@@ -698,18 +769,23 @@ impl Player {
         #[cfg(windows)]
         {
             let tap = &mut self.dialogs.services.youtube.tap;
-            if (self.library.spectrum || self.library.waveform_seekbar)
-                && host.video()
+            if (self.library.spectrum || self.library.waveform_seekbar || self.library.match_levels)
+                && host.row.is_some()
                 && host.playing
                 && !crate::credentials::sandboxed()
             {
                 if tap.is_none()
-                    && let Some(pid) = host.browser_pid()
+                    && let Some(pid) = host
+                        .browser_pid()
+                        .or_else(|| self.dialogs.services.spotify_player.browser_pid())
                 {
                     *tap = Some(loopback::Tap::new(pid));
                 }
             } else {
                 *tap = None;
+            }
+            if let Some(active) = tap.as_ref() {
+                active.enable_peaks(self.library.waveform_seekbar && host.video());
             }
             let wave = &mut self.dialogs.services.youtube.wave;
             if self.library.waveform_seekbar
@@ -731,7 +807,7 @@ impl Player {
             }
         }
         let last = &mut self.dialogs.services.youtube.last;
-        if let Some(id) = host.row.filter(|_| host.video() && host.playing) {
+        if let Some(id) = host.row.filter(|_| host.playing) {
             let pos = host.elapsed.as_secs();
             if last.is_none_or(|(prev, start, at)| {
                 prev != id || pos.abs_diff(start + at.elapsed().as_secs()) > 2

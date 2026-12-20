@@ -82,10 +82,7 @@ impl Player {
         ui.add_space(5.0);
         ui.horizontal(|ui| {
             let details = self.library.playlist_art.header;
-            if details
-                && playlist.cover != playlist_art::Choice::Hidden
-                && ui.available_width() >= 315.
-            {
+            if details && ui.available_width() >= 315. {
                 let side = if ui.available_width() >= 490. {
                     64.
                 } else {
@@ -230,6 +227,8 @@ impl Player {
         let mut edit = None;
         let mut properties = None;
         let mut find_missing = false;
+        #[cfg(windows)]
+        let mut spotify_play = None;
         let mut link_audio = None;
         let mut video = None;
         let mut folder = None;
@@ -420,6 +419,7 @@ impl Player {
             .max(ui.text_style_height(&egui::TextStyle::Body) + 4.0)
             .max(if show_art { 32.0 } else { 0.0 });
         let mut enqueue_many = None;
+        let mut copy_tracks = None;
         let mut favorite_many = None;
         let mut rate_many: Option<(Vec<usize>, u8)> = None;
         let mut plugin_menu: Option<(usize, String, Vec<usize>)> = None;
@@ -619,10 +619,10 @@ impl Player {
                                 .service
                                 .as_ref()
                                 .is_some_and(|s| s.youtube_fallbacks.contains_key(path)));
-                    let title = if youtube {
+                    let title = if youtube || crate::services::web_track(path) {
                         title
                     } else if crate::services::unavailable(path)
-                        && !(cfg!(windows) && crate::services::widget_track(path).is_some())
+                        && crate::services::widget_track(path).is_none()
                     {
                         Cow::Owned(format!("Unmatched · {title}"))
                     } else if metadata.is_some_and(|t| t.missing) {
@@ -653,6 +653,7 @@ impl Player {
                             selected,
                             header: false,
                             youtube,
+                            soundcloud: crate::services::widget_track(path).is_some(),
                         },
                         Some(path),
                         show_art.then(|| self.thumbs.get(ctx, path)),
@@ -765,6 +766,11 @@ impl Player {
                             ui.close();
                         }
                         if let Some(url) = crate::services::track_link(path) {
+                            #[cfg(windows)]
+                            if ui.button("Play in Spotify Web Player").clicked() {
+                                spotify_play = Some(url.clone());
+                                ui.close();
+                            }
                             ui.hyperlink_to("View on Spotify", url);
                         }
                         if crate::services::unavailable(path)
@@ -779,6 +785,19 @@ impl Player {
                             enqueue_many = Some(targets.clone());
                             ui.close();
                         }
+                        ui.menu_button(format!("Add to playlist{suffix}"), |ui| {
+                            if let Some(dest) =
+                                super::playlist_destination::choose(ui, &self.library, Some(list))
+                            {
+                                copy_tracks = Some((
+                                    dest,
+                                    targets
+                                        .iter()
+                                        .map(|&i| playlist.tracks[i].clone())
+                                        .collect(),
+                                ));
+                            }
+                        });
                         if ui.button(format!("Toggle favorite{suffix}")).clicked() {
                             favorite_many = Some(targets.clone());
                             ui.close();
@@ -976,6 +995,9 @@ impl Player {
         if widths_changed {
             self.save();
         }
+        if let Some((dest, tracks)) = copy_tracks {
+            self.add_selected_songs(dest, tracks, ui.ctx());
+        }
         if let Some(indices) = enqueue_many {
             self.enqueue_tracks(list, &indices);
         }
@@ -1037,6 +1059,10 @@ impl Player {
         }
         if let Some(id) = video {
             self.edit_video(id);
+        }
+        #[cfg(windows)]
+        if let Some(url) = spotify_play {
+            self.dialogs.services.spotify_player.request(&url);
         }
         if let Some((id, old)) = link_audio
             && let Some(file) = rfd::FileDialog::new()

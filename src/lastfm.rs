@@ -438,7 +438,7 @@ impl Player {
     pub(super) fn observe_lastfm(&mut self) {
         {
             let video = &mut self.dialogs.services.embedded;
-            if video.video()
+            if video.row.is_some()
                 && let Some(media) = &video.tags
             {
                 self.lastfm.observe(

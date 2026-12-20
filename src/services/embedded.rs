@@ -15,6 +15,27 @@ use wry::{
     WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     dpi::{PhysicalPosition, PhysicalSize},
 };
+// Hint only. Never suspend the WebView: it may be the active audio source.
+#[cfg(windows)]
+pub(super) fn memory_hint(view: &WebView, background: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_19>() {
+        let level = if background {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: the live child view and this COM call share the UI thread.
+        unsafe {
+            let _ = core.SetMemoryUsageTargetLevel(level);
+        }
+    }
+}
 const SHELL: &str = "https://rust-player.localhost/";
 
 // WebView2 is a native child HWND. egui cannot paint or receive clicks over it.
@@ -113,6 +134,11 @@ fn cursor_in_video(frame: &eframe::Frame, [x, y, w, h]: [i32; 4]) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Embedded {
+    pub(crate) spotify: bool,
+    #[cfg(windows)]
+    pub(crate) spotify_anchor: Option<crate::TrackId>,
+    #[cfg(windows)]
+    pub(crate) spotify_seek: std::cell::Cell<Option<Duration>>,
     view: Option<WebView>,
     pub(crate) video_rect: Option<egui::Rect>,
     pub(super) fullscreen: Rc<std::cell::Cell<bool>>,
@@ -137,11 +163,41 @@ pub(crate) struct Embedded {
     pub(crate) lastfm: crate::lastfm::Listen,
     pub(crate) tags: Option<crate::library::Media>,
     pub(crate) listened: Duration,
+    pub(crate) activity_counted: bool,
+    pub(crate) activity_pos: Duration,
     seek_pending: std::cell::Cell<bool>,
     pub(crate) duration: Duration,
     deadline: Option<Instant>,
 }
 impl Embedded {
+    #[cfg(windows)]
+    pub(super) fn take_soundcloud_view(&mut self) -> (Option<WebView>, Rc<RefCell<String>>) {
+        (self.view.take(), self.event.clone())
+    }
+    #[cfg(windows)]
+    pub(super) fn restore_soundcloud_view(
+        &mut self,
+        (view, event): (Option<WebView>, Rc<RefCell<String>>),
+    ) {
+        self.view = view;
+        self.event = event;
+    }
+    pub(super) fn fade_out(&mut self, volume: f32) {
+        if let Some(view) = &self.view {
+            let level = (volume.clamp(0., 1.) * 100.).round() as u8;
+            if self.volume != level {
+                let _ = view.evaluate_script(&format!("window.requestVolume?.({level})"));
+                self.volume = level;
+            }
+        }
+    }
+    pub(super) fn retire(&self) {
+        #[cfg(windows)]
+        if let Some(v) = &self.view {
+            memory_hint(v, true);
+            let _ = v.set_visible(false);
+        }
+    }
     pub(crate) fn close(&mut self) {
         *self = Self::default();
     }
@@ -179,6 +235,8 @@ impl Embedded {
         self.duration = Duration::ZERO;
         self.elapsed = Duration::ZERO;
         self.listened = Duration::ZERO;
+        self.activity_counted = false;
+        self.activity_pos = Duration::ZERO;
         self.tags = None;
         self.lastfm = Default::default();
         self.seek_pending.set(false);
@@ -201,7 +259,32 @@ impl Embedded {
     pub(crate) fn video_id(&self) -> Option<&str> {
         self.target.strip_prefix(SHELL)?.strip_prefix("yt")
     }
+    #[cfg(windows)]
+    pub(super) fn spotify_progress(
+        &mut self,
+        elapsed: Duration,
+        duration: Duration,
+        playing: bool,
+    ) {
+        let delta = elapsed.saturating_sub(self.elapsed);
+        if !self.seek_pending.replace(false)
+            && self.playing
+            && playing
+            && delta <= Duration::from_secs(2)
+        {
+            self.listened += delta;
+        }
+        self.elapsed = elapsed;
+        self.duration = duration;
+        self.playing = playing;
+    }
     pub(crate) fn seek(&self, pos: Duration) {
+        #[cfg(windows)]
+        if self.spotify {
+            self.seek_pending.set(true);
+            self.spotify_seek.set(Some(pos.min(self.duration)));
+            return;
+        }
         self.seek_pending.set(true);
         if let Some(view) = &self.view {
             let _ = view.evaluate_script(&format!(
@@ -232,12 +315,15 @@ impl Embedded {
             .strip_prefix(SHELL)
             .is_some_and(super::youtube::video)
     }
-    #[cfg(windows)]
     pub(crate) fn is_sc(&self) -> bool {
         self.target.strip_prefix(SHELL).is_some_and(soundcloud)
     }
     pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Option<&'static str> {
         self.row?;
+        // Spotify is polled through spotify_web. It has no widget event channel.
+        if self.spotify {
+            return None;
+        }
         #[cfg(not(windows))]
         if let Some(view) = &mut self.view {
             match view.poll() {
@@ -271,7 +357,10 @@ impl Embedded {
                 });
             }
         }
-        if event.strip_suffix(":end") == self.target.strip_prefix(SHELL) {
+        if let Some(source) = self.target.strip_prefix(SHELL)
+            && !source.is_empty()
+            && event.strip_suffix(":end") == Some(source)
+        {
             self.ended = true;
             self.deadline = None;
             self.playing = false;
@@ -319,13 +408,13 @@ impl Embedded {
     }
     #[cfg(not(windows))]
     pub(crate) fn sync(&mut self, _frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
-        if !self.video() || crate::credentials::sandboxed() {
+        if self.row.is_none() || crate::credentials::sandboxed() {
             return;
         }
         let level = (volume.clamp(0., 1.) * 100.).round() as u8;
         if self.pending {
             self.pending = false;
-            self.view = WebView::new(&self.target, level, ctx).ok();
+            self.view = WebView::new(&self.target, level, ctx, self.is_sc()).ok();
             if self.view.is_none() {
                 self.event.replace("rp-error".into());
                 ctx.request_repaint();
@@ -339,8 +428,11 @@ impl Embedded {
     }
     #[cfg(windows)]
     pub(crate) fn sync(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
+        if self.spotify {
+            return;
+        }
         if self.video() && self.video_rect.is_none() {
-            ctx.request_repaint();
+            ctx.request_repaint_after(Duration::from_millis(150));
             return;
         }
         if self.is_sc() || self.video() {
@@ -352,7 +444,12 @@ impl Embedded {
                     let _ = view.evaluate_script(&format!("window.requestVolume?.({level})"));
                 }
                 if self.playing || self.deadline.is_some() {
-                    let period = Duration::from_millis(if self.video() { 125 } else { 500 });
+                    let period =
+                        Duration::from_millis(if self.video() && ctx.input(|i| i.focused) {
+                            125
+                        } else {
+                            500
+                        });
                     if self.check.is_none_or(|t| Instant::now() >= t) {
                         let _ = view.evaluate_script("window.checkPosition?.()");
                         self.check = Some(Instant::now() + period);
@@ -371,7 +468,7 @@ impl Embedded {
             let k = ctx.pixels_per_point();
             [r.left(), r.top(), r.width(), r.height()].map(|v| (v * k).round() as i32)
         } else {
-            [-500, 0, 400, 152]
+            [-64, 0, 32, 32]
         };
         // A child WebView can retain :hover after the cursor moves back to egui.
         // Check physical client coordinates only while a video is present.
@@ -493,6 +590,9 @@ impl Embedded {
                 .map_err(|_| ())?;
             if self.video() {
                 self.watch_fullscreen(&view, ctx)?;
+            }
+            if self.is_sc() {
+                memory_hint(&view, true);
             }
             self.view = Some(view);
         }

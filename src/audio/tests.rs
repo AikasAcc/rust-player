@@ -73,6 +73,7 @@ fn seek_discards_old_samples_before_rendering_the_new_position() -> Result<(), S
             .map_err(|error| error.to_string())?;
     }
     let mut render = shared::Renderer {
+        previous_gain: None,
         consumer,
         state: Arc::clone(&state),
         channels: 2,
@@ -117,6 +118,7 @@ impl Backend for Null {
         let channels = usize::from(self.format.channels);
         let handle = thread::spawn(move || {
             let mut renderer = shared::Renderer {
+                previous_gain: None,
                 consumer,
                 state: Arc::clone(&state),
                 channels,
@@ -717,4 +719,25 @@ fn probe_output_formats() -> Result<(), String> {
     assert_eq!(state.frames.load(Acquire), u64::from(rate));
     assert_eq!(state.underruns.load(Relaxed), 0);
     Ok(())
+}
+
+#[test]
+fn shared_gain_changes_are_ramped_per_stereo_frame() {
+    let state = Arc::new(RenderState::new(Duration::ZERO, 0., false));
+    state.ready.store(true, Release);
+    let (mut writer, consumer) = RingBuffer::new(8);
+    for _ in 0..8 {
+        writer.push(0.5_f32.to_bits()).unwrap();
+    }
+    let mut render = shared::Renderer {
+        consumer,
+        state,
+        channels: 2,
+        dither: None,
+        rng: 1,
+        previous_gain: Some(1.),
+    };
+    let mut out = [0f32; 8];
+    render.fill(&mut out);
+    assert_eq!(out, [0.375, 0.375, 0.25, 0.25, 0.125, 0.125, 0., 0.]);
 }

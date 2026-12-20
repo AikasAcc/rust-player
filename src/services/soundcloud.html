@@ -1,11 +1,14 @@
 <!doctype html><meta charset="utf-8">
 <iframe id="sc" allow="autoplay" width="100%" height="166"></iframe>
-<script src="https://w.soundcloud.com/player/api.js" onerror="document.title='rp-error'"></script>
+<link rel="preload" as="script" href="https://w.soundcloud.com/player/api.js">
 <script>
 const key=location.pathname.slice(1), audio=/^sc[0-9]{1,20}$/.test(key);
 const source=audio?'https://api.soundcloud.com/tracks/'+key.slice(2):'https://soundcloud.com/'+key;
 const frame=document.getElementById('sc');
-frame.src='https://w.soundcloud.com/player/?auto_play=false&url='+encodeURIComponent(source);
+frame.src='https://w.soundcloud.com/player/?auto_play=false&single_active=false&url='+encodeURIComponent(source);
+</script>
+<script src="https://w.soundcloud.com/player/api.js" onerror="document.title='rp-error'"></script>
+<script>
 const widget=SC.Widget(frame), E=SC.Widget.Events;
 const fail=()=>document.title='rp-error';
 let duration=0, position=0, paused=true, ended=false;

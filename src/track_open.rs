@@ -271,14 +271,13 @@ impl Job {
                 let outcome = open_until_cancelled(
                     &paths,
                     |path| {
-                        if fallback.contains(path) || crate::services::eligible(path) {
+                        if fallback.contains(path) || embedded_path(path) {
                             return true;
                         }
                         relink::exists(path)
                     },
                     |path| {
-                        if crate::services::eligible(path)
-                            || (fallback.contains(path) && !relink::exists(path))
+                        if embedded_path(path) || (fallback.contains(path) && !relink::exists(path))
                         {
                             return Ok(None);
                         }
@@ -492,7 +491,11 @@ impl Player {
                 self.save_queue();
             }
             self.cancel_video_request();
-            self.request_video(candidate.id, ctx);
+            if candidate.youtube_fallback || crate::services::eligible(&candidate.path) {
+                self.request_video(candidate.id, ctx);
+            } else {
+                self.start(candidate.id, ctx);
+            }
             return;
         }
         let (opened, source) = match outcome.opened {
@@ -645,14 +648,30 @@ impl Player {
         play: bool,
         ctx: &egui::Context,
     ) -> Result<(), String> {
+        let overlap = play && restore.is_none() && self.shared_fades() && self.can_overlap(id);
+        let mut output = self.output_request();
+        if overlap && self.playing.is_some() {
+            // Waiting for our own outgoing sink to drop would serialize the fades.
+            output.after = None;
+        }
         let sink = audio::AudioTrack::start(
             source,
-            self.output_request(),
+            output,
             restore.unwrap_or_default(),
-            self.effective_volume(),
+            if overlap { 0. } else { self.effective_volume() },
             true,
             ctx,
         )?;
+        if overlap {
+            self.dialogs.levels = self.take_transition(id, false);
+            sink.set_volume(self.effective_volume());
+        } else {
+            self.dialogs.levels = Default::default();
+            #[cfg(windows)]
+            if self.dialogs.services.spotify_player.active {
+                self.dialogs.services.spotify_player.close();
+            }
+        }
         self.audio_release = Some(sink.release_gate());
         self.audio_retry_after = None;
         if let Some(previous) = &self.playing {
@@ -667,6 +686,12 @@ impl Player {
         }
         Ok(())
     }
+}
+
+fn embedded_path(path: &std::path::Path) -> bool {
+    crate::services::eligible(path)
+        || crate::services::widget_track(path).is_some()
+        || (cfg!(windows) && crate::services::web_track(path))
 }
 
 #[cfg(test)]

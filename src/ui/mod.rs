@@ -15,6 +15,7 @@ pub(crate) mod media_servers;
 mod mini_player;
 pub(crate) mod navigation;
 mod playlist;
+mod playlist_destination;
 mod plugin_actions;
 pub(crate) mod rename_dialog;
 pub(crate) mod rip_dialog;

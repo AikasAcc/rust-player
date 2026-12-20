@@ -16,12 +16,16 @@ struct Window {
     levels: std::collections::VecDeque<u16>,
     peak: u16,
     frames: usize,
+    peaks_enabled: bool,
 }
 type Samples = Mutex<Window>;
 
 impl Window {
     fn push(&mut self, frames: usize, samples: Option<&[i16]>) {
         push(&mut self.samples, frames, samples);
+        if !self.peaks_enabled {
+            return;
+        }
         // Keep only the last second of 50 ms stereo peaks between player ticks.
         let mut offset = 0;
         while offset < frames {
@@ -51,6 +55,7 @@ impl Default for Window {
             levels: std::collections::VecDeque::with_capacity(20),
             peak: 0,
             frames: 0,
+            peaks_enabled: true,
         }
     }
 }
@@ -87,6 +92,16 @@ impl Tap {
     pub(super) fn read(&self, out: &mut [f32]) -> Option<u32> {
         out.copy_from_slice(&self.0.try_lock().ok()?.samples);
         Some(44100)
+    }
+    pub(super) fn enable_peaks(&self, enabled: bool) {
+        if let Ok(mut window) = self.0.try_lock()
+            && window.peaks_enabled != enabled
+        {
+            window.peaks_enabled = enabled;
+            window.frames = 0;
+            window.peak = 0;
+            window.levels.clear();
+        }
     }
     pub(super) fn take_levels(&self) -> Option<Vec<u16>> {
         Some(self.0.try_lock().ok()?.levels.drain(..).collect())
@@ -186,7 +201,7 @@ unsafe fn capture(owner: Weak<Samples>, pid: u32) -> Result<()> {
 }
 fn push(out: &mut [f32], frames: usize, samples: Option<&[i16]>) {
     let count = frames.min(out.len());
-    out.rotate_left(count);
+    out.copy_within(count.., 0);
     let start = out.len() - count;
     for (i, s) in out[start..].iter_mut().enumerate() {
         let j = (frames - count + i) * 2;

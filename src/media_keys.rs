@@ -343,6 +343,42 @@ impl Player {
     }
 
     pub(crate) fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.active {
+            if let Some(id) = self.spotify_queue_row() {
+                match command {
+                    Command::Previous | Command::Next => {
+                        let step = if matches!(command, Command::Previous) {
+                            -1
+                        } else {
+                            1
+                        };
+                        if !self.dialogs.services.spotify_player.status.ad
+                            && let Some(next) = self.adjacent_embed_track(id, step)
+                        {
+                            self.start(next, ctx);
+                        }
+                        return;
+                    }
+                    Command::Shuffle => {
+                        self.toggle_shuffle();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let player = &mut self.dialogs.services.spotify_player;
+            match command {
+                Command::Previous => player.command(-1),
+                Command::Next => player.command(1),
+                Command::PlayPause => player.command(0),
+                Command::Play if !player.status.playing => player.command(0),
+                Command::Pause if player.status.playing => player.command(0),
+                Command::Shuffle => player.command(2),
+                _ => {}
+            }
+            return;
+        }
         if let Some(id) = self.dialogs.services.embedded.row {
             let host = &mut self.dialogs.services.embedded;
             match command {

@@ -55,6 +55,11 @@ impl Player {
             if self.sleep.at_end(playing.id) {
                 return None;
             }
+            // The shared mixer opens two independent sources. Do not also
+            // queue the second file in the gapless decoder.
+            if self.shared_fades() && self.library.repeat != Repeat::One {
+                return None;
+            }
             let crossfade = self.library.crossfade_seconds;
             if !self.library.gapless && crossfade == 0 {
                 return None;
@@ -253,10 +258,14 @@ impl Player {
                     }),
             )
             .on_hover_text(
-                "Overlaps the end of a track with the next one when it changes on its own.                  Tracks of the same album still follow each other without a gap.",
+                "Overlap tracks on automatic changes and skips. Use Shared output for mixed playlists.",
             )
             .changed();
-        changed || fade || old_repeat != self.library.repeat
+        let levels=ui.checkbox(&mut self.library.match_levels,"Match loudness automatically").on_hover_text("Estimates average loudness during playback. Web players need Windows process audio capture. Maximum volume and bit-perfect output are respected.").changed();
+        if self.library.crossfade_seconds > 0 {
+            ui.weak("Web transitions depend on buffering. Spotify to Spotify fades out and back in without overlap.");
+        }
+        changed || fade || levels || old_repeat != self.library.repeat
     }
 }
 

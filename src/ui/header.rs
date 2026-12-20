@@ -202,6 +202,106 @@ impl Player {
         }
         #[cfg(windows)]
         {
+            let spotify = &mut self.dialogs.services.spotify_player;
+            if spotify.active && !self.dialogs.services.embedded.spotify {
+                let [mut left, mut center, mut right] = desk_sections(ui, 62., 190.);
+                left.vertical_centered(|ui| {
+                    ui.add_space(8.);
+                    let s = &spotify.status;
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if s.title.is_empty() {
+                                "Spotify"
+                            } else {
+                                &s.title
+                            })
+                            .strong(),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if spotify.message.is_empty() {
+                                &s.artist
+                            } else {
+                                &spotify.message
+                            })
+                            .weak(),
+                        )
+                        .truncate(),
+                    );
+                });
+                center.spacing_mut().interact_size.y = PLAYBACK_HEIGHT;
+                center.horizontal_centered(|ui| {
+                    ui.add_space(10.);
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    if icon(ui, Icon::Stop, "Close Spotify", true, false) {
+                        spotify.close();
+                    }
+                    if icon(
+                        ui,
+                        Icon::Previous,
+                        "Previous on Spotify",
+                        spotify.status.prev,
+                        false,
+                    ) {
+                        spotify.command(-1);
+                    }
+                    if icon(
+                        ui,
+                        if spotify.status.playing {
+                            Icon::Pause
+                        } else {
+                            Icon::Play
+                        },
+                        "Play / pause on Spotify",
+                        spotify.status.toggle,
+                        false,
+                    ) {
+                        spotify.command(0);
+                    }
+                    if icon(
+                        ui,
+                        Icon::Next,
+                        "Next on Spotify",
+                        spotify.status.next,
+                        false,
+                    ) {
+                        spotify.command(1);
+                    }
+                    if icon(
+                        ui,
+                        Icon::Shuffle,
+                        "Shuffle on Spotify",
+                        spotify.status.can_shuffle,
+                        spotify.status.shuffle,
+                    ) {
+                        spotify.command(2);
+                    }
+                });
+                let volume = right
+                    .horizontal_centered(|ui| {
+                        if ui
+                            .button(if spotify.shown {
+                                "Hide Spotify"
+                            } else {
+                                "Show Spotify"
+                            })
+                            .clicked()
+                        {
+                            spotify.shown = !spotify.shown;
+                        }
+                        desk_volume(ui, &mut self.library.volume, self.library.muted)
+                    })
+                    .inner;
+                if volume.speaker_clicked {
+                    self.toggle_mute();
+                } else if volume.response.changed() {
+                    self.library.muted = false;
+                    self.volume_adjusted();
+                }
+                return;
+            }
             let current =
                 if self.dialogs.services.embedded.row.is_none() && self.dialogs.services.web_open {
                     self.dialogs.services.web.track()
@@ -246,6 +346,11 @@ impl Player {
         let mut artist_filter = None;
         let buttons = self.taskbar_buttons();
         let active = self.transport_id().is_some();
+        #[cfg(windows)]
+        let ad = self.dialogs.services.embedded.spotify
+            && self.dialogs.services.spotify_player.status.ad;
+        #[cfg(not(windows))]
+        let ad = false;
         let favorite = self.current_is_favorite();
         let remote = self
             .dialogs
@@ -254,6 +359,26 @@ impl Player {
             .row
             .and_then(|id| self.video_path(id))
             .and_then(crate::stream::media);
+        #[cfg(windows)]
+        let remote = remote.map(|mut song| {
+            if self.dialogs.services.embedded.spotify
+                && let Some(s) = self.dialogs.services.spotify_player.now()
+            {
+                song.title = s.title.clone();
+                if !s.artist.is_empty() {
+                    song.artist = s.artist.clone();
+                }
+            }
+            song
+        });
+        let remote = if ad {
+            Some(crate::stream::MediaTrack {
+                title: "Advertisement".into(),
+                ..Default::default()
+            })
+        } else {
+            remote
+        };
         // Reserve room for the speaker, volume rail and both view toggles at minimum width.
         // Preserve the full volume rail and reserve space for the optional
         // analyser before expanding the timeline on medium-sized windows.
@@ -293,8 +418,10 @@ impl Player {
             volume_ui = volume_ui.new_child(egui::UiBuilder::new().max_rect(rest));
         }
         let waveform = self.current_waveform(ctx);
+        let mut destination = None;
         track_ui.horizontal_centered(|ui| {
-            let remote_cover = self.video_thumb(ctx);
+            let start = ui.available_rect_before_wrap().min;
+            let remote_cover = if ad { None } else { self.video_thumb(ctx) };
             if let Some(tex) = remote_cover {
                 let side = if ui.available_width() > 200. {
                     46.
@@ -376,7 +503,29 @@ impl Player {
                     }
                 },
             );
+            if !ad && let Some(id) = self.transport_id() {
+                // A hover-only region keeps the artist link and the heart independent.
+                let rect = egui::Rect::from_min_max(
+                    start,
+                    egui::pos2(ui.min_rect().right(), ui.max_rect().bottom()),
+                );
+                let hit = ui.interact(
+                    rect,
+                    ui.id().with(("now-playing-menu", id)),
+                    egui::Sense::hover(),
+                );
+                let open =
+                    ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
+                egui::Popup::context_menu(&hit)
+                    .open_memory(open.then_some(true.into()))
+                    .show(|ui| {
+                        ui.strong("Add to playlist");
+                        ui.separator();
+                        destination = super::playlist_destination::choose(ui, &self.library, None);
+                    });
+            }
             if active
+                && !ad
                 && ui
                     .add(crate::playlist_art::favorite_button(favorite, 16.))
                     .on_hover_text("Toggle favorite (F)")
@@ -385,6 +534,16 @@ impl Player {
                 self.toggle_favorite();
             }
         });
+        if let Some(dest) = destination
+            && let Some(id) = self.transport_id()
+            && let Some(path) = self
+                .library
+                .track_path(id)
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.discovery_favorite_path(id))
+        {
+            self.add_selected_songs(dest, vec![path], ctx);
+        }
         if let Some(artist) = artist_filter {
             self.lyrics_expanded = false;
             self.track_search = search::toggle_clause(&self.track_search, "artist", &artist);
@@ -438,13 +597,7 @@ impl Player {
                 if icon(ui, Icon::Next, "Next track (N)", buttons.next, false) {
                     self.run_transport_command(crate::taskbar::Command::Next, ctx);
                 }
-                if icon(
-                    ui,
-                    Icon::Shuffle,
-                    "Shuffle (Ctrl+S)",
-                    true,
-                    self.library.shuffle,
-                ) {
+                if icon(ui, Icon::Shuffle, "Shuffle (Ctrl+S)", true, buttons.shuffle) {
                     self.toggle_shuffle();
                 }
                 if server_track && compact {
@@ -455,18 +608,34 @@ impl Player {
                 && let Some(id) = host.row
             {
                 if host.duration.is_zero() {
-                    ui.weak(if host.video() {
+                    ui.weak(if host.spotify {
+                        "Spotify"
+                    } else if host.video() {
                         "YouTube · press Play if needed"
                     } else {
                         "Starting SoundCloud…"
                     });
-                } else if let Some(target) = ui
-                    .push_id(("seek", id), |ui| {
-                        seek_bar(ui, host.elapsed, host.duration, waveform.as_deref())
-                    })
-                    .inner
-                {
-                    host.seek(target);
+                } else {
+                    #[cfg(windows)]
+                    let allowed = !host.spotify
+                        || (!ad
+                            && (self.dialogs.services.spotify_player.status.can_seek
+                                || self.dialogs.services.spotify_player.loading_track()));
+                    #[cfg(not(windows))]
+                    let allowed = true;
+                    let response = ui.add_enabled_ui(allowed, |ui| {
+                        ui.push_id(("seek", id), |ui| {
+                            seek_bar(ui, host.elapsed, host.duration, waveform.as_deref())
+                        })
+                        .inner
+                    });
+                    if !allowed {
+                        response.response.on_disabled_hover_text(
+                            "Spotify has disabled seeking for this playback.",
+                        );
+                    } else if let Some(target) = response.inner {
+                        host.seek(target);
+                    }
                 }
             }
             if let Some(playing) = &self.playing {
@@ -638,7 +807,7 @@ impl Player {
         let playing = self.playing.as_ref().filter(|p| !p.sink.is_paused());
         #[cfg(windows)]
         let video =
-            self.dialogs.services.embedded.video() && self.dialogs.services.embedded.playing;
+            self.dialogs.services.embedded.row.is_some() && self.dialogs.services.embedded.playing;
         #[cfg(not(windows))]
         let video = false;
         let active = playing.is_some() || video;
@@ -648,8 +817,15 @@ impl Player {
             }
             return;
         }
-        let interval =
-            Duration::from_secs_f64(1. / if self.library.spectrum_fast { 60. } else { 30. });
+        let interval = Duration::from_secs_f64(
+            1. / if !ctx.input(|i| i.focused) {
+                10.
+            } else if self.library.spectrum_fast {
+                60.
+            } else {
+                30.
+            },
+        );
         if let Some(last) = self.spectrum_at
             && let Some(remaining) = interval.checked_sub(now.duration_since(last))
             && !remaining.is_zero()
@@ -860,7 +1036,7 @@ impl Player {
                     }),
             )
             .on_hover_text(if online {
-                "Search online · Ctrl+K · Enter to search"
+                "Search online · Ctrl+K · sc: SoundCloud · yt: YouTube Music"
             } else {
                 "Filter this playlist · Ctrl+F · Try artist:beatles or rating GREATER 3"
             });

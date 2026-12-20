@@ -126,7 +126,7 @@ impl Account {
                 "This build has no Spotify app registration. Import an account export instead.",
             );
         }
-        ui.weak("Sign-in imports playlists only. Spotify Free cannot stream here. Personal apps require a Premium app owner.");
+        ui.weak("Sign-in imports playlists only. Web Player playback is separate. Personal apps require a Premium app owner.");
     }
 }
 fn image_key(key: &str) -> bool {
@@ -166,6 +166,19 @@ impl super::Link {
 pub(crate) fn track_link(path: &std::path::Path) -> Option<String> {
     super::native::spotify_track(path).map(|id| format!("https://open.spotify.com/track/{id}"))
 }
+// Spotify renders 64px thumbnails in its track table. Prefer the corresponding
+// 640px album image, retaining the supplied key when no larger image exists.
+pub(crate) fn large_image(key: &str) -> Option<String> {
+    if !image_key(key) {
+        return None;
+    }
+    // Covers can also arrive from the now-playing widget at intermediate sizes.
+    if !key.starts_with("ab67616d") || key.starts_with("ab67616d0000b273") {
+        return None;
+    }
+    let tail = &key[16..];
+    Some(format!("ab67616d0000b273{tail}"))
+}
 pub(crate) fn art_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
     let (_, key) = crate::stream::url(path)
         .strip_prefix("https://music-service.invalid/spotify/")?
@@ -173,6 +186,12 @@ pub(crate) fn art_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
     if crate::credentials::sandboxed() || !image_key(key) {
         return None;
     }
+    large_image(key)
+        .as_deref()
+        .and_then(fetch_image)
+        .or_else(|| fetch_image(key))
+}
+fn fetch_image(key: &str) -> Option<Vec<u8>> {
     let mut response = super::agent()
         .get(format!("https://i.scdn.co/image/{key}"))
         .call()
@@ -212,6 +231,20 @@ mod tests {
         assert!(a.job.is_none());
     }
 
+    #[test]
+    #[ignore = "Uses public Spotify artwork over HTTPS"]
+    fn spotify_live_cover_resolution() {
+        let key = "ab67616d0000485119488f7fd8a0539538846f2c";
+        for url in [
+            format!("https://music-service.invalid/spotify/cover?art={key}"),
+            format!("https://music-service.invalid/catalog/image/https://i.scdn.co/image/{key}"),
+        ] {
+            let bytes = crate::services::art_bytes(std::path::Path::new(&url)).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            println!("{url} -> {}", image.width());
+            assert!(image.width() >= 640);
+        }
+    }
     #[test]
     fn thumbnails_accept_only_spotify_cdn_keys() {
         let good = "1".repeat(40);

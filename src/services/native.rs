@@ -29,8 +29,10 @@ fn spotify_id(raw: &str) -> Option<String> {
     Service::Spotify.key(raw).filter(|id| id.len() == 22)
 }
 pub(crate) fn spotify_track(path: &Path) -> Option<String> {
-    let id = stream::url(path)
-        .strip_prefix("https://music-service.invalid/spotify/track/")?
+    let url = stream::url(path);
+    let id = url
+        .strip_prefix("https://music-service.invalid/spotify/track/")
+        .or_else(|| url.strip_prefix("https://music-service.invalid/spotify/web/"))?
         .split('?')
         .next()?;
     if id.len() != 22 {
@@ -390,9 +392,9 @@ fn resolve(index: &MatchIndex, song: &MediaTrack) -> Option<PathBuf> {
     best.cloned()
 }
 pub(super) struct Import {
-    lists: Vec<(String, Vec<PathBuf>, super::Link)>,
-    matched: usize,
-    total: usize,
+    pub(super) lists: Vec<(String, Vec<PathBuf>, super::Link)>,
+    pub(super) matched: usize,
+    pub(super) total: usize,
 }
 pub(super) fn prepare(
     service: Service,
@@ -630,7 +632,8 @@ impl crate::Player {
                             .lists
                             .iter()
                             .find(|l| l.id == link.id)
-                            .and_then(|l| l.cover.clone());
+                            .and_then(|l| l.cover.clone())
+                            .or(link.cover);
                     }
                     link.fingerprint = Some(fingerprint(&tracks));
 
@@ -734,6 +737,14 @@ impl crate::Player {
             self.save();
             if protected {
                 self.show_notice("Local edits kept. Duplicate this playlist before deleting and reimporting the original.");
+                return;
+            }
+            if self.library.playlists[list]
+                .tracks
+                .first()
+                .is_some_and(|p| super::web_track(p))
+            {
+                self.status = format!("{} Spotify tracks", import.total);
                 return;
             }
             self.status = format!(

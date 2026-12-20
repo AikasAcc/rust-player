@@ -1,0 +1,932 @@
+//! Opt-in Windows experiment. Spotify owns the login, audio, ads and queue.
+use eframe::egui;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use wry::{
+    WebContext, WebView, WebViewBuilder,
+    dpi::{PhysicalPosition, PhysicalSize},
+};
+
+mod library;
+const HOME: &str = "https://open.spotify.com";
+const STATE: &str = include_str!("spotify_state.js");
+fn allowed(s: &str) -> bool {
+    url::Url::parse(s).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.port().is_none()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && matches!(
+                u.host_str(),
+                Some(
+                    "open.spotify.com" | "accounts.spotify.com" | "www.spotify.com" | "spotify.com"
+                )
+            )
+    })
+}
+fn path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).ok()?;
+    let (kind, id) = if url.scheme() == "spotify" {
+        url.path().split_once(':')?
+    } else {
+        if !allowed(raw) || url.host_str() != Some("open.spotify.com") {
+            return None;
+        }
+        let mut p = url.path().trim_matches('/');
+        if p.starts_with("intl-") {
+            p = p.split_once('/')?.1
+        }
+        p.split_once('/')?
+    };
+    (matches!(kind, "track" | "album" | "playlist")
+        && id.len() == 22
+        && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then(|| format!("/{kind}/{id}"))
+}
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct Status {
+    #[serde(default)]
+    pub position: u64,
+    #[serde(default)]
+    pub can_seek: bool,
+    #[serde(default)]
+    pub duration: u64,
+    #[serde(default)]
+    pub ad: bool,
+    #[serde(default)]
+    pub current_id: String,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub volume: Option<f32>,
+    signed: bool,
+    login: bool,
+    path: String,
+    #[serde(rename = "canStart")]
+    can_start: bool,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub toggle: bool,
+    pub prev: bool,
+    pub next: bool,
+    pub can_shuffle: bool,
+    pub shuffle: bool,
+}
+#[derive(Default)]
+pub(crate) struct Player {
+    starting: Option<(String, Instant)>,
+    retried: bool,
+    reloaded: bool,
+    failed_target: Option<String>,
+    first_position: Option<u64>,
+    last_volume: Option<f32>,
+    scan: Option<library::Scan>,
+    clear_lists: bool,
+    view: Option<WebView>,
+    pub active: bool,
+    pub requested: bool,
+    pub shown: bool,
+    auto_hide: bool,
+    pub status: Status,
+    pub message: String,
+    pub input: String,
+    pending: Option<(String, Instant)>,
+    poll: Option<Instant>,
+    response: Option<mpsc::Receiver<String>>,
+    bounds: Option<[i32; 4]>,
+}
+impl Player {
+    pub(crate) fn loading_track(&self) -> bool {
+        self.pending.is_some() || self.starting.is_some()
+    }
+    pub(crate) fn now(&self) -> Option<&Status> {
+        let s = &self.status;
+        (self.active
+            && !self.requested
+            && self.pending.is_none()
+            && self.starting.is_none()
+            && !s.ad
+            && !s.title.is_empty()
+            && (s.playing || s.toggle))
+            .then_some(s)
+    }
+    pub fn close(&mut self) {
+        *self = Self::default()
+    }
+    pub fn request(&mut self, link: &str) {
+        let target = if link.trim().is_empty() {
+            None
+        } else if let Some(p) = path(link) {
+            Some(p)
+        } else {
+            self.message = "Paste a Spotify track, album or playlist link.".into();
+            return;
+        };
+        self.last_volume = None;
+        self.starting = None;
+        self.retried = false;
+        self.reloaded = false;
+        self.failed_target = None;
+        self.first_position = None;
+        self.response = None;
+        self.requested = true;
+        self.message.clear();
+        self.shown = target.is_none();
+        self.auto_hide = !self.active || !self.status.signed;
+        self.pending = target.map(|p| (p, Instant::now()));
+    }
+    pub fn request_input(&mut self) {
+        if !self.input.trim().is_empty() {
+            self.request(&self.input.clone());
+        }
+    }
+    pub(crate) fn refresh_button(&mut self, ui: &mut egui::Ui) {
+        if self.status.signed
+            && ui
+                .add_enabled(self.scan.is_none(), egui::Button::new("Refresh playlists"))
+                .clicked()
+        {
+            self.scan = Some(library::Scan::default());
+        }
+    }
+    pub fn setup(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Spotify Web Player · Experimental");
+        ui.weak("No API key. Sign in on Spotify. Spotify controls audio, ads and skip limits. This device remembers your login until you sign out in Spotify.");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(if self.active {
+                    "Show Spotify"
+                } else {
+                    "Sign in to Web Player"
+                })
+                .clicked()
+            {
+                self.request("");
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.input)
+                    .hint_text("Spotify track, album or playlist link")
+                    .desired_width(270.),
+            );
+            if ui
+                .add_enabled(!self.input.trim().is_empty(), egui::Button::new("Play"))
+                .clicked()
+            {
+                self.request_input();
+            }
+        });
+        self.refresh_button(ui);
+        ui.weak("Your Spotify playlist names appear in the sidebar. Opening a playlist saves its track list on this PC.");
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        ui.separator();
+    }
+    pub fn command(&mut self, dir: i8) {
+        if dir == 0 {
+            if let Some(target) = self.failed_target.take() {
+                self.request(&format!("{HOME}{target}"));
+                return;
+            }
+            // An explicit pause takes precedence over any automatic retry.
+            if self.loading_track() && !self.status.playing {
+                return;
+            }
+            self.starting = None;
+            self.pending = None;
+            self.message.clear();
+        }
+        let name = match dir {
+            -1 => "control-button-skip-back",
+            1 => "control-button-skip-forward",
+            2 => "control-button-shuffle",
+            _ => "control-button-playpause",
+        };
+        self.press(name, "");
+    }
+    fn press(&mut self, name: &str, expected: &str) {
+        // Only fixed button names and validated alphanumeric Spotify IDs enter this script.
+        let script = format!(
+            r#"if(location.origin==='https://open.spotify.com' && ('{expected}'==='' || location.pathname==='{expected}')){{
+ const root='{expected}' ? document.querySelector('[data-testid="action-bar-row"]') : document;
+ const b=root?.querySelector('[data-testid="{name}"]');
+ const pause=/^(pause|pausieren)\b/i.test(b?.getAttribute("aria-label")||"");
+ if(b && !b.disabled && b.getAttribute('aria-disabled')!=='true' && (!'{expected}' || (!pause && b.getClientRects().length>0))) b.click();
+ }}"#
+        );
+        if let Some(view) = &self.view {
+            let _ = view.evaluate_script(&script);
+        }
+        self.poll = None;
+    }
+    pub(super) fn create(frame: &eframe::Frame, url: &str) -> Option<WebView> {
+        let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Rust Player/SpotifyWeb");
+        std::fs::create_dir_all(&dir).ok()?;
+        let mut context = WebContext::new(Some(dir));
+        WebViewBuilder::new_with_web_context(&mut context)
+            .with_focused(false)
+            .with_visible(false)
+            .with_devtools(false)
+            .with_navigation_handler(|s| allowed(&s))
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_url(url)
+            .build_as_child(frame)
+            .ok()
+    }
+    fn update(&mut self, s: Status) {
+        if s.login && !self.status.login {
+            self.scan = None;
+            self.clear_lists = true;
+            self.shown = true;
+            self.auto_hide = true;
+            self.message = "Sign in to Spotify to continue.".into();
+        }
+        if s.signed && self.auto_hide {
+            self.scan = Some(library::Scan::default());
+            self.shown = false;
+            self.auto_hide = false;
+            self.message.clear();
+            if let Some((p, t)) = &mut self.pending {
+                *t = Instant::now();
+                if !s.path.ends_with(p.as_str())
+                    && let Some(view) = &self.view
+                {
+                    let _ = view.load_url(&format!("{HOME}{p}"));
+                }
+            }
+        }
+        if let Some((p, _)) = &self.pending
+            && s.signed
+            && !s.ad
+            && s.can_start
+            && (s.path == *p || (s.path.starts_with("/intl-") && s.path.ends_with(p.as_str())))
+            && path(&format!("{HOME}{}", s.path)).as_ref() == Some(p)
+        {
+            let safe = if s
+                .path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-".contains(&b))
+            {
+                Some(s.path.as_str())
+            } else {
+                None
+            };
+            if let Some(expected) = safe {
+                let already_playing = s.playing
+                    && !s.current_id.is_empty()
+                    && p.strip_prefix("/track/") == Some(s.current_id.as_str());
+                if !already_playing {
+                    self.press("play-button", expected);
+                }
+                self.starting = expected
+                    .rsplit_once("/track/")
+                    .map(|(_, id)| (id.into(), Instant::now()));
+                self.pending = None;
+                self.message = "Starting Spotify…".into();
+            }
+        }
+        if s.playing
+            && self
+                .failed_target
+                .as_deref()
+                .and_then(|p| p.strip_prefix("/track/"))
+                == Some(&s.current_id)
+            && s.position > 0
+        {
+            self.failed_target = None;
+            self.message.clear();
+        }
+        if s.playing && self.starting.is_none() && self.message == "Starting Spotify…" {
+            self.message.clear();
+        }
+        self.status = s;
+    }
+    pub(super) fn browser_pid(&self) -> Option<u32> {
+        use wry::WebViewExtWindows;
+        let mut pid = 0;
+        // The WebView is alive on its owning UI thread during this call.
+        unsafe {
+            self.view
+                .as_ref()?
+                .webview()
+                .BrowserProcessId(&mut pid)
+                .ok()?
+        };
+        (pid != 0).then_some(pid)
+    }
+    pub(super) fn apply_volume(&mut self, level: f32) {
+        let level = level.clamp(0., 1.);
+        if self.last_volume == Some(level) {
+            return;
+        }
+        if let Some(v) = &self.view {
+            let _ = v.evaluate_script(&format!(
+                "{}({level})",
+                include_str!("spotify_volume.js").trim()
+            ));
+            self.last_volume = Some(level);
+        }
+    }
+    fn sync_start(&mut self, s: &Status, host: &super::embedded::Embedded) {
+        if s.ad || s.login {
+            if let Some((_, t)) = self.starting.as_mut() {
+                *t = Instant::now();
+            }
+            if let Some((_, t)) = self.pending.as_mut() {
+                *t = Instant::now();
+            }
+            self.first_position = None;
+            return;
+        }
+        let Some((id, t)) = &self.starting else {
+            return;
+        };
+        let same = s.current_id == *id
+            || (s.current_id.is_empty()
+                && !s.title.is_empty()
+                && host
+                    .tags
+                    .as_ref()
+                    .is_some_and(|tag| tag.title.trim().eq_ignore_ascii_case(s.title.trim())));
+        // Some players publish the media title after the playback clock.
+        let no_metadata = s.current_id.is_empty() && s.title.is_empty();
+        if (same || no_metadata) && s.playing {
+            let first = *self.first_position.get_or_insert(s.position);
+            if s.position > first {
+                self.starting = None;
+                self.first_position = None;
+                self.message.clear();
+            } else if s.position < first {
+                self.first_position = Some(s.position);
+            }
+            return;
+        }
+        self.first_position = None;
+        // A previous song can still report playing while the target page loads.
+        if !self.retried
+            && s.signed
+            && s.can_start
+            && t.elapsed() >= Duration::from_millis(1200)
+            && path(&format!("{HOME}{}", s.path)).as_deref() == Some(&format!("/track/{id}"))
+            && s.path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-".contains(&b))
+        {
+            self.retried = true;
+            self.press("play-button", &s.path);
+        }
+    }
+
+    fn check_start_timeout(&mut self) {
+        if self.status.ad || self.status.login {
+            return;
+        }
+        let target = if let Some((id, t)) = &self.starting {
+            if t.elapsed() < Duration::from_secs(6) {
+                return;
+            }
+            format!("/track/{id}")
+        } else if let Some((target, t)) = &self.pending {
+            if t.elapsed() < Duration::from_secs(9) {
+                return;
+            }
+            target.clone()
+        } else {
+            return;
+        };
+        self.starting = None;
+        self.pending = None;
+        self.first_position = None;
+        self.response = None;
+        self.poll = None;
+        if !self.shown && !self.reloaded && target.starts_with("/track/") {
+            self.reloaded = true;
+            self.retried = false;
+            self.last_volume = None;
+            self.message = "Retrying Spotify…".into();
+            self.pending = Some((target.clone(), Instant::now()));
+            if let Some(view) = &self.view {
+                let _ = view.load_url(&format!("{HOME}{target}"));
+            }
+        } else {
+            self.failed_target = Some(target);
+            self.message =
+                "Spotify did not start. Retry or open Show Spotify to check playback.".into();
+        }
+    }
+    pub(super) fn retry_button(&mut self, ui: &mut egui::Ui) {
+        if self.failed_target.is_some() && ui.small_button("Retry").clicked() {
+            self.command(0);
+        }
+    }
+    pub(super) fn sync(
+        &mut self,
+        frame: &eframe::Frame,
+        ctx: &egui::Context,
+        volume: f32,
+        host: &mut super::embedded::Embedded,
+    ) {
+        if self.requested {
+            self.requested = false;
+            let dest = self
+                .pending
+                .as_ref()
+                .map_or_else(|| HOME.to_owned(), |(p, _)| format!("{HOME}{p}"));
+            self.response = None;
+            self.poll = None;
+            self.status = Status::default();
+            if let Some(v) = &self.view {
+                let already_open = v
+                    .url()
+                    .ok()
+                    .is_some_and(|url| path(&url) == self.pending.as_ref().map(|(p, _)| p.clone()));
+                if self.pending.is_some() && !already_open && v.load_url(&dest).is_err() {
+                    self.message = "Could not load Spotify.".into();
+                }
+            } else if !crate::credentials::sandboxed() {
+                self.view = Self::create(frame, &dest);
+            }
+            self.active = self.view.is_some();
+            if !self.active {
+                self.message = "Spotify Web Player could not start. Check WebView2.".into();
+                self.shown = false;
+                if host.spotify {
+                    host.close();
+                }
+            }
+        }
+        if !self.active {
+            return;
+        }
+        if let Some(rx) = &self.response
+            && let Ok(json) = rx.try_recv()
+        {
+            self.response = None;
+            if let Ok(s) = serde_json::from_str::<Status>(&json) {
+                if s.volume.is_some_and(|v| (v - volume).abs() > 0.001) {
+                    self.last_volume = None;
+                }
+                self.apply_volume(volume);
+                self.sync_start(&s, host);
+                if host.spotify && self.pending.is_none() && self.starting.is_none() {
+                    let playing = s.playing && !s.ad;
+                    host.spotify_progress(
+                        Duration::from_millis(s.position),
+                        if s.duration > 0 {
+                            Duration::from_millis(s.duration)
+                        } else {
+                            host.duration
+                        },
+                        playing,
+                    );
+                }
+                self.update(s)
+            }
+        }
+        self.check_start_timeout();
+        self.apply_volume(volume);
+        let Some(v) = &self.view else { return };
+        if !self.status.ad
+            && self.status.can_seek
+            && self.pending.is_none()
+            && self.starting.is_none()
+            && self.status.duration > 0
+            && let Some(position) = host.spotify_seek.take()
+        {
+            let ratio =
+                (position.as_secs_f64() * 1000. / self.status.duration as f64).clamp(0., 1.);
+            let _ = v.evaluate_script(&format!(
+                "{}({ratio})",
+                include_str!("spotify_seek.js").trim()
+            ));
+        }
+        let interval =
+            Duration::from_millis(if self.pending.is_some() || self.starting.is_some() {
+                90
+            } else if host.spotify {
+                300
+            } else {
+                650
+            });
+        if self.poll.is_none_or(|t| {
+            t.elapsed() >= interval
+                && (self.response.is_none() || t.elapsed() > Duration::from_secs(2))
+        }) {
+            let (tx, rx) = mpsc::channel();
+            let wake = ctx.clone();
+            if v.url()
+                .is_ok_and(|url| url.starts_with("https://open.spotify.com/"))
+                && v.evaluate_script_with_callback(STATE, move |json| {
+                    let _ = tx.send(json);
+                    wake.request_repaint();
+                })
+                .is_ok()
+            {
+                self.response = Some(rx);
+            }
+            self.poll = Some(Instant::now());
+        }
+        ctx.request_repaint_after(interval);
+        let mut area = None;
+        if self.shown {
+            let mut open = true;
+            egui::Window::new("Spotify · Web Player")
+                .open(&mut open)
+                .collapsible(false)
+                .default_size([900., 540.])
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Hide Spotify").clicked() {
+                            self.shown = false;
+                        }
+                        ui.weak(
+                            v.url()
+                                .ok()
+                                .and_then(|u| {
+                                    url::Url::parse(&u).ok()?.host_str().map(str::to_owned)
+                                })
+                                .unwrap_or_default(),
+                        );
+                    });
+                    let r = ui
+                        .allocate_space(ui.available_size())
+                        .1
+                        .intersect(ui.clip_rect());
+                    if r.is_positive() {
+                        area = Some(
+                            [r.left(), r.top(), r.width(), r.height()]
+                                .map(|n| (n * ctx.pixels_per_point()).round() as i32),
+                        );
+                    }
+                });
+            self.shown &= open;
+        }
+        // Keep a desktop viewport so the responsive player retains its volume slider.
+        // The WebView is a child, clipped by the Rust Player window.
+        let background = area.is_none();
+        let area = area.or(Some([-1400, 0, 1200, 780]));
+        if area != self.bounds {
+            super::embedded::memory_hint(v, background);
+            if let Some([x, y, w, h]) = area {
+                let _ = v.set_bounds(wry::Rect {
+                    position: PhysicalPosition::new(x, y).into(),
+                    size: PhysicalSize::new(w as u32, h as u32).into(),
+                });
+            }
+            let _ = v.set_visible(true);
+            self.bounds = area;
+        }
+    }
+}
+impl crate::Player {
+    pub(crate) fn follow_spotify(&mut self, ctx: &egui::Context) {
+        let web = &self.dialogs.services.spotify_player;
+        let s = &web.status;
+        if !web.active
+            || web.requested
+            || web.pending.is_some()
+            || web.starting.is_some()
+            || !s.signed
+            || !s.playing
+            || s.ad
+            || s.title.is_empty()
+            || s.current_id.len() != 22
+            || !s.current_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return;
+        }
+        let current = self.dialogs.services.embedded.row;
+        let matches = |id| {
+            self.video_path(id)
+                .and_then(super::native::spotify_track)
+                .as_ref()
+                == Some(&s.current_id)
+        };
+        if current.is_some_and(matches) {
+            return;
+        }
+        let anchor = self.spotify_queue_row();
+        let found = anchor.or(current).and_then(|id| {
+            [1, -1]
+                .into_iter()
+                .filter_map(|step| self.adjacent_embed_track(id, step))
+                .find(|&next| matches(next))
+        });
+        let id = found.unwrap_or_else(|| crate::TrackId(rand::random()));
+        let detached = found.is_none().then(|| {
+            let mut url = format!("https://music-service.invalid/spotify/web/{}", s.current_id);
+            if let Some(hash) = s
+                .image
+                .strip_prefix("https://i.scdn.co/image/")
+                .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                url.push_str("?art=");
+                url.push_str(hash);
+            }
+            crate::stream::media_entry(
+                &url,
+                &crate::stream::MediaTrack {
+                    title: s.title.clone(),
+                    artist: s.artist.clone(),
+                    duration: (s.duration > 0).then(|| Duration::from_millis(s.duration)),
+                    ..Default::default()
+                },
+            )
+        });
+        let position = Duration::from_millis(s.position);
+        let duration = Duration::from_millis(s.duration);
+        self.account_audio(true);
+        let host = &mut self.dialogs.services.embedded;
+        host.close();
+        host.spotify = true;
+        host.row = Some(id);
+        host.detached_path = detached;
+        host.spotify_anchor = found.or(anchor);
+        host.spotify_progress(position, duration, true);
+        if let Some(cursor) = self.order.iter().position(|item| *item == id) {
+            self.cursor = cursor;
+        }
+        self.update_embedded_metadata(id, ctx);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn links() {
+        let id = "0VjIjW4GlUZAMYd2vXMi3b";
+        assert_eq!(
+            path(&format!("{HOME}/intl-de/track/{id}?si=xyz")),
+            Some(format!("/track/{id}"))
+        );
+        assert_eq!(
+            path(&format!("spotify:playlist:{id}")),
+            Some(format!("/playlist/{id}"))
+        );
+        for bad in [
+            "https://open.spotify.com.evil.test",
+            "http://accounts.spotify.com",
+            "https://open.spotify.com@evil.test",
+            "file:///tmp/test",
+        ] {
+            assert!(!allowed(bad))
+        }
+        assert!(path(&format!("{HOME}/track/{id}'")).is_none());
+    }
+    #[test]
+    fn hide_only_after_login() {
+        let mut p = Player::default();
+        p.request("");
+        p.update(Status {
+            login: true,
+            ..Default::default()
+        });
+        assert!(p.shown);
+        p.update(Status {
+            signed: true,
+            ..Default::default()
+        });
+        assert!(!p.shown);
+        p.shown = true;
+        p.update(Status {
+            signed: true,
+            ..Default::default()
+        });
+        assert!(p.shown);
+    }
+
+    #[test]
+    fn spotify_progress_excludes_skipped_time_and_pauses() {
+        let mut host = crate::services::embedded::Embedded::default();
+        host.spotify = true;
+        let duration = Duration::from_secs(300);
+        let sec = Duration::from_secs;
+        host.spotify_progress(sec(1), duration, true);
+        host.spotify_progress(sec(2), duration, true);
+        host.seek(sec(3));
+        assert_eq!(host.spotify_seek.get(), Some(sec(3)));
+        host.spotify_progress(sec(3), duration, true);
+        host.spotify_progress(sec(180), duration, true);
+        host.spotify_progress(sec(181), duration, false);
+        host.spotify_progress(sec(182), duration, true);
+        assert_eq!(host.listened, sec(1));
+    }
+
+    #[test]
+    fn spotify_follows_actual_song_and_ignores_ads() {
+        let mut test = crate::ui_tests::TestPlayer::with_library(|_| {});
+        let ctx = test.harness.ctx.clone();
+        let p = test.player();
+        let web = &mut p.dialogs.services.spotify_player;
+        web.active = true;
+        web.status = Status {
+            signed: true,
+            playing: true,
+            title: "Actual".into(),
+            artist: "Test artist".into(),
+            current_id: "0VjIjW4GlUZAMYd2vXMi3b".into(),
+            duration: 200000,
+            ..Default::default()
+        };
+        p.follow_spotify(&ctx);
+        let id = p.dialogs.services.embedded.row.unwrap();
+        assert_eq!(
+            crate::stream::media(p.video_path(id).unwrap())
+                .unwrap()
+                .title,
+            "Actual"
+        );
+        p.follow_spotify(&ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(id));
+        let status = &mut p.dialogs.services.spotify_player.status;
+        status.current_id = "A".repeat(22);
+        status.ad = true;
+        p.follow_spotify(&ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(id));
+        p.dialogs.services.spotify_player.status.ad = false;
+        p.follow_spotify(&ctx);
+        assert_ne!(p.dialogs.services.embedded.row, Some(id));
+    }
+    #[test]
+    fn spotify_delayed_metadata_does_not_replace_the_requested_song() {
+        let mut web = Player {
+            active: true,
+            starting: Some(("A".repeat(22), Instant::now())),
+            ..Default::default()
+        };
+        let mut host = super::super::embedded::Embedded::default();
+        host.tags = Some(crate::library::Media {
+            title: "Mount Sinai".into(),
+            ..Default::default()
+        });
+        let mut s = Status {
+            playing: true,
+            signed: true,
+            title: "Old".into(),
+            current_id: "B".repeat(22),
+            ..Default::default()
+        };
+        web.sync_start(&s, &host);
+        assert!(web.loading_track());
+        s.current_id.clear();
+        s.title = "Mount Sinai".into();
+        web.sync_start(&s, &host);
+        assert!(web.loading_track());
+        s.position = 250;
+        web.sync_start(&s, &host);
+        web.update(s);
+        assert!(!web.loading_track());
+        assert_eq!(web.now().unwrap().title, "Mount Sinai");
+    }
+    #[test]
+    fn stalled_start_retries_once_and_never_resumes_an_abandoned_request() {
+        let mut web = Player::default();
+        let host = super::super::embedded::Embedded::default();
+        let id = "A".repeat(22);
+        let target = format!("/track/{id}");
+        let mut s = Status {
+            signed: true,
+            can_start: true,
+            path: target.clone(),
+            playing: true,
+            current_id: "B".repeat(22),
+            ..Default::default()
+        };
+        web.starting = Some((id.clone(), Instant::now() - Duration::from_secs(2)));
+        web.sync_start(&s, &host);
+        assert!(web.retried);
+        s.current_id = id.clone();
+        web.sync_start(&s, &host);
+        web.starting = Some((id.clone(), Instant::now() - Duration::from_secs(7)));
+        web.sync_start(&s, &host);
+        web.check_start_timeout();
+        assert_eq!(web.pending.as_ref().unwrap().0, target);
+        assert!(web.reloaded);
+        web.pending.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(10);
+        web.check_start_timeout();
+        assert_eq!(web.failed_target.as_deref(), Some(target.as_str()));
+        web.request(&format!("{HOME}/track/{}", "C".repeat(22)));
+        assert!(web.failed_target.is_none());
+        assert!(!web.reloaded);
+        web.update(s);
+        assert!(web.pending.as_ref().unwrap().0.ends_with("CCC"));
+    }
+    #[test]
+    fn spotify_explicit_pause_and_ads_cancel_or_defer_retries() {
+        let mut web = Player::default();
+        let host = super::super::embedded::Embedded::default();
+        web.starting = Some(("A".repeat(22), Instant::now() - Duration::from_secs(10)));
+        web.sync_start(
+            &Status {
+                ad: true,
+                ..Default::default()
+            },
+            &host,
+        );
+        web.check_start_timeout();
+        assert!(!web.reloaded);
+        web.status.playing = true;
+        web.command(0);
+        assert!(!web.loading_track());
+    }
+    #[test]
+    fn spotify_skip_and_shuffle_follow_the_native_order() {
+        use crate::taskbar::Command;
+        let mut t = crate::ui_tests::TestPlayer::with_library(|l| {
+            l.shuffle = false;
+            for n in 0..4 {
+                l.playlists[0].tracks.push(crate::stream::media_entry(
+                    &format!("https://music-service.invalid/spotify/web/{n:022}"),
+                    &crate::stream::MediaTrack {
+                        title: format!("Track {n}"),
+                        duration: Some(Duration::from_secs(175)),
+                        ..Default::default()
+                    },
+                ));
+            }
+            l.rebuild_locations();
+        });
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        p.dialogs.services.spotify_player.active = true;
+        let first = p.library.track_id((0, 0)).unwrap();
+        p.start(first, &ctx);
+        assert_eq!(
+            p.dialogs.services.embedded.duration,
+            Duration::from_secs(175)
+        );
+        let next = p.adjacent_embed_track(first, 1).unwrap();
+        p.run_transport_command(Command::Next, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(next));
+        p.run_transport_command(Command::Previous, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(first));
+        p.run_transport_command(Command::Shuffle, &ctx);
+        assert!(p.taskbar_buttons().shuffle);
+        let order = p.order.clone();
+        for &id in order.iter().skip(1) {
+            p.run_transport_command(Command::Next, &ctx);
+            assert_eq!(p.dialogs.services.embedded.row, Some(id));
+            assert_eq!(p.order, order);
+        }
+        assert!(!p.taskbar_buttons().next);
+        p.run_transport_command(Command::Next, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, order.last().copied());
+        let web = &mut p.dialogs.services.spotify_player;
+        web.requested = false;
+        web.pending = None;
+        web.status = Status {
+            playing: true,
+            signed: true,
+            current_id: "Z".repeat(22),
+            title: "Another song".into(),
+            ..Default::default()
+        };
+        p.follow_spotify(&ctx);
+        assert_ne!(p.dialogs.services.embedded.row, order.last().copied());
+        assert_eq!(p.spotify_queue_row(), order.last().copied());
+        p.run_transport_command(Command::Previous, &ctx);
+        assert_eq!(p.dialogs.services.embedded.row, Some(order[2]));
+    }
+    #[test]
+    fn spotify_transport_yields_to_local_tracks() {
+        let mut test = crate::ui_tests::TestPlayer::with_library(|l| {
+            let list = &mut l.playlists[0];
+            list.tracks.push(crate::stream::media_entry(
+                "https://music-service.invalid/spotify/track/0VjIjW4GlUZAMYd2vXMi3b",
+                &crate::stream::MediaTrack {
+                    title: "Test".into(),
+                    ..Default::default()
+                },
+            ));
+            list.tracks.push("local.mp3".into());
+            l.rebuild_locations();
+        });
+        let ctx = test.harness.ctx.clone();
+        let p = test.player();
+        let remote = p.library.track_id((0, 0)).unwrap();
+        let local = p.library.track_id((0, 1)).unwrap();
+        let web = &mut p.dialogs.services.spotify_player;
+        web.active = true;
+        web.status = Status {
+            signed: true,
+            playing: true,
+            toggle: true,
+            next: true,
+            ..Default::default()
+        };
+        let buttons = p.taskbar_buttons();
+        assert!(buttons.can_play && buttons.playing && buttons.next && !buttons.previous);
+        p.start(remote, &ctx);
+        assert!(p.dialogs.services.spotify_player.requested);
+        assert!(!p.dialogs.services.spotify_player.shown);
+        p.start(local, &ctx);
+        assert!(!p.dialogs.services.spotify_player.active);
+        assert!(!p.dialogs.services.spotify_player.requested);
+    }
+}

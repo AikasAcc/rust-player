@@ -1,5 +1,6 @@
 //! Native playlist imports and optional account editing.
 mod embedded;
+pub(crate) mod levels;
 mod youtube;
 pub(crate) use youtube::{eligible, music_lyrics};
 
@@ -11,14 +12,32 @@ mod sidebar;
 pub(crate) use sidebar::grouped;
 mod spotify;
 pub(crate) use spotify::track_link;
+pub(crate) fn web_track(p: &std::path::Path) -> bool {
+    crate::stream::url(p).starts_with("https://music-service.invalid/spotify/web/")
+}
+// media_entry has five tag fields after #upnp|. The optional artwork follows the track number.
+fn saved_art(path: &std::path::Path) -> Option<&str> {
+    path.to_str()?
+        .split_once("#upnp|")?
+        .1
+        .split('|')
+        .nth(5)
+        .filter(|s| !s.is_empty())
+}
 pub(crate) fn art_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
     if let Some(source) =
         crate::stream::url(path).strip_prefix("https://music-service.invalid/catalog/")
     {
         return youtube::catalog_cover(source);
     }
+    if widget_track(path).is_some() {
+        let url = saved_art(path)?;
+        return youtube::catalog_cover(&format!("image/{url}"));
+    }
     spotify::art_bytes(path)
 }
+#[cfg(windows)]
+mod spotify_web;
 #[cfg(windows)]
 mod web;
 pub(crate) use native::unavailable;
@@ -187,6 +206,8 @@ pub(crate) struct Services {
     web_service: Service,
     #[cfg(windows)]
     pub web: web::Web,
+    #[cfg(windows)]
+    pub(crate) spotify_player: spotify_web::Player,
     pub embedded: embedded::Embedded,
     youtube: youtube::Search,
 
@@ -211,6 +232,7 @@ struct Account {
     job: Option<mpsc::Receiver<Result<Reply>>>,
     cancel: Option<Arc<AtomicBool>>,
     lists: Page,
+    web_lists: Vec<List>,
     selected: Option<List>,
     tracks: Page,
     input: String,
@@ -248,6 +270,18 @@ impl Services {
     }
     pub(crate) fn sync_widgets(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
         self.embedded.sync(frame, ctx, volume);
+        #[cfg(windows)]
+        self.youtube.discover.sync_spotify(frame, ctx);
+        #[cfg(windows)]
+        {
+            self.spotify_player
+                .sync(frame, ctx, volume, &mut self.embedded);
+            self.spotify_player.sync_library(
+                frame,
+                ctx,
+                &mut self.accounts[Service::Spotify as usize],
+            );
+        }
         #[cfg(windows)]
         self.importer
             .sync(frame, ctx, &mut self.accounts[Service::SoundCloud as usize]);
@@ -290,7 +324,9 @@ impl Services {
                 ui.push_id(self.tab as usize, |ui| {
                     #[cfg(windows)]
                     {
-                        if self.tab == Service::SoundCloud {
+                        if self.tab == Service::Spotify {
+                            self.spotify_player.setup(ui);
+                        } else if self.tab == Service::SoundCloud {
                             self.importer
                                 .show(ui, &mut self.accounts[self.tab as usize]);
                         } else if self.tab == Service::YouTube
@@ -460,6 +496,17 @@ impl Account {
             Ok(Reply::VideoAdded(result)) => {
                 self.message = match result {
                     Ok((list, path)) => {
+                        if let Some(ids) = self
+                            .lists
+                            .lists
+                            .iter_mut()
+                            .find(|l| l.id == list.id)
+                            .and_then(|l| l.music_ids.as_mut())
+                            && let Some(id) = crate::stream::url(&path)
+                                .strip_prefix("https://music-service.invalid/catalog/video/")
+                        {
+                            std::sync::Arc::make_mut(ids).insert(id.to_owned());
+                        }
                         self.confirmed_video = Some((list.id, path));
                         format!("Added to YouTube Music · {}", list.name)
                     }
@@ -699,7 +746,7 @@ if s==Service::Spotify{"Playback uses matching local or Jellyfin audio. Right-cl
                 .show(ui, |ui| {
                     let liked = List {
                         name: if s == Service::YouTube {
-                            "Liked videos"
+                            "Liked music"
                         } else if s == Service::Spotify {
                             "Liked Songs"
                         } else {

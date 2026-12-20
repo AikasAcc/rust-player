@@ -1,4 +1,7 @@
 //! Explicit online searches. Keep the playing result set alive across new searches.
+mod soundcloud;
+#[cfg(windows)]
+mod spotify;
 use super::{Player, Result, TrackId, egui, stream, valid, words};
 use rand::seq::SliceRandom;
 
@@ -19,6 +22,7 @@ pub(super) fn direct(url: &str) -> Option<String> {
 #[derive(Clone)]
 
 struct Hit {
+    artist_key: Option<String>,
     id: TrackId,
     path: PathBuf,
     cover: Option<PathBuf>,
@@ -41,7 +45,14 @@ type Rows = Arc<Vec<Hit>>;
 
 type Pending<T> = Option<(Arc<()>, mpsc::Receiver<Result<T>>)>;
 #[derive(Default)]
-pub(super) struct Discovery {
+pub(in crate::services) struct Discovery {
+    #[cfg(windows)]
+    sp_job: Option<spotify::Job>,
+    spotify: bool,
+    sp_artists: bool,
+    sp_albums: bool,
+    sp_record_parent: Option<(Section, Option<Section>)>,
+    sp_play: bool,
     // Positions in the immutable search results, independent of display order.
     pub(super) shuffle_order: Vec<usize>,
     artist_id: Option<String>,
@@ -53,8 +64,12 @@ pub(super) struct Discovery {
     song_grid: bool,
     size: usize,
 
+    soundcloud: bool,
+    sc_profile: Option<soundcloud::Profile>,
+    external: Vec<soundcloud::External>,
     query: String,
     section: Section,
+    before_artist: Option<Section>,
     next: Option<String>,
     seen_tokens: std::collections::HashSet<String>,
     seen_tracks: std::collections::HashSet<String>,
@@ -90,6 +105,7 @@ fn insert<'a>(rows: &'a mut Vec<Hit>, key: &str, song: stream::MediaTrack) -> Op
     let path = stream::media_entry(&format!("{PREFIX}{key}"), &song);
     let cover = key.starts_with("video/").then(|| path.clone());
     rows.push(Hit {
+        artist_key: None,
         id: TrackId(rand::random()),
         path,
         song,
@@ -105,6 +121,10 @@ enum Section {
     #[default]
     Songs,
     Albums,
+    Artist {
+        key: String,
+        name: String,
+    },
     Record {
         key: String,
         title: String,
@@ -113,6 +133,8 @@ enum Section {
     },
 }
 struct Page {
+    sc_profile: Option<soundcloud::Profile>,
+    external: Vec<soundcloud::External>,
     artist_id: Option<String>,
     hits: Vec<Hit>,
 
@@ -333,8 +355,63 @@ fn fetch(
         .map_err(|_| "Unreadable YouTube Music response.")?;
     Ok(data)
 }
+// Only public playlist IDs go to this anonymous Music endpoint. Account
+// tokens and private IDs stay with the authenticated Google Data API.
+pub(in crate::services) fn music_playlist(id: &str) -> Option<std::collections::HashSet<String>> {
+    let owner = Arc::new(());
+    let current = Arc::downgrade(&owner);
+    let mut ids = std::collections::HashSet::new();
+    let mut body = serde_json::json!({"browseId":format!("VL{id}")});
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let data = fetch("browse", body, None, &current).ok()?;
+        let rows=if seen.is_empty(){
+            data.pointer("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents")?.as_array()?.iter().find_map(|r|r.pointer("/musicPlaylistShelfRenderer/contents"))?
+        }else{
+            data["onResponseReceivedActions"].as_array()?.iter().find_map(|r|r.pointer("/appendContinuationItemsAction/continuationItems"))?
+        }.as_array()?;
+        let mut next = None;
+        for row in rows {
+            if let Some(token) = row
+                .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+                .and_then(Value::as_str)
+            {
+                next = Some(token);
+            } else if let Some(id) = row
+                .pointer("/musicResponsiveListItemRenderer/playlistItemData/videoId")
+                .and_then(Value::as_str)
+                .filter(|s| valid(s))
+            {
+                ids.insert(id.to_owned());
+            } else if row.get("continuationItemRenderer").is_some() {
+                return None;
+            }
+        }
+        let Some(token) = next else { return Some(ids) };
+        if seen.len() >= 100 || !seen.insert(token.to_owned()) {
+            return None;
+        }
+        body = serde_json::json!({"continuation":token});
+    }
+}
+#[test]
+#[ignore = "live YouTube Music playlist"]
+fn live_music_playlist() {
+    let ids = music_playlist("PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj").unwrap();
+    println!("YouTube Music IDs: {}", ids.len());
+    assert!(ids.len() > 100);
+}
 fn page(q: &str, section: &Section, cursor: Option<&str>, current: &Weak<()>) -> Result<Page> {
     let mut body = serde_json::json!({});
+    if let Section::Artist { key, .. } = section {
+        return Ok(Page {
+            hits: artist_songs(key, current)?,
+            external: vec![],
+            sc_profile: None,
+            next: None,
+            artist_id: None,
+        });
+    }
     let endpoint = if let Section::Record { key, .. } = section {
         body["browseId"] = key.clone().into();
         "browse"
@@ -378,6 +455,7 @@ fn page(q: &str, section: &Section, cursor: Option<&str>, current: &Weak<()>) ->
                     .unwrap_or_default()
             };
             match section {
+                Section::Artist { .. } => unreachable!(),
                 Section::Songs => add_song(&mut rows, r),
                 Section::Albums => {
                     let Some(key) = r["navigationEndpoint"]["browseEndpoint"]["browseId"]
@@ -434,6 +512,7 @@ fn page(q: &str, section: &Section, cursor: Option<&str>, current: &Weak<()>) ->
                         number: None,
                     };
                     if let Some(hit) = insert(&mut rows, &format!("video/{id}"), song) {
+                        hit.artist_key = primary_artist(r).map(str::to_owned);
                         hit.cover = cover.clone();
                     }
                 }
@@ -446,6 +525,8 @@ fn page(q: &str, section: &Section, cursor: Option<&str>, current: &Weak<()>) ->
         None
     };
     Ok(Page {
+        sc_profile: None,
+        external: Vec::new(),
         hits: rows,
         next,
         artist_id,
@@ -602,6 +683,8 @@ fn duration(s: &str) -> Option<Duration> {
 pub(super) fn artwork_url(s: &str) -> bool {
     s.len() < 1500
         && [
+            "https://i1.sndcdn.com/",
+            "https://i.scdn.co/image/",
             "https://lh3.googleusercontent.com/",
             "https://yt3.googleusercontent.com/",
             "https://i.ytimg.com/",
@@ -659,10 +742,11 @@ fn add_song(rows: &mut Vec<Hit>, item: &Value) {
         duration: length,
         number: None,
     };
-    if let Some(hit) = insert(rows, &format!("video/{video}"), song)
-        && let Some(cover) = thumbnail(item)
-    {
-        hit.cover = Some(cover);
+    if let Some(hit) = insert(rows, &format!("video/{video}"), song) {
+        hit.artist_key = primary_artist(item).map(str::to_owned);
+        if let Some(cover) = thumbnail(item) {
+            hit.cover = Some(cover);
+        }
     }
 }
 fn thumbnail(item: &Value) -> Option<PathBuf> {
@@ -704,6 +788,11 @@ fn large_url(url: &str) -> String {
     sized_url(url, 768)
 }
 pub(super) fn sized_url(url: &str, edge: u32) -> String {
+    if let Some(key) = url.strip_prefix("https://i.scdn.co/image/")
+        && let Some(big) = crate::services::spotify::large_image(key)
+    {
+        return format!("https://i.scdn.co/image/{big}");
+    }
     if url.starts_with("https://i.ytimg.com/") {
         return url.replace("/mqdefault.jpg", "/hqdefault.jpg");
     }
@@ -861,12 +950,51 @@ impl Discovery {
         self.play_request = None;
         Some(result.and_then(|rows| {
             let id = rows.first().ok_or("No matching playable songs found.")?.id;
-            self.playing = Arc::new(rows);
+            self.playing = if self.spotify && self.rows.first().is_some_and(|r| r.id == id) {
+                self.rows.clone()
+            } else {
+                Arc::new(rows)
+            };
             self.shuffle_order.clear();
             Ok(id)
         }))
     }
+    fn open_artist(&mut self, ctx: &egui::Context, key: String, name: String) {
+        if matches!(&self.section,Section::Artist{key:id,..} if id==&key) {
+            return;
+        }
+        self.sp_albums = false;
+        self.before_artist = Some(self.section.clone());
+        let section = Section::Artist {
+            key: key.clone(),
+            name,
+        };
+        if self.soundcloud && self.sc_profile.as_ref().is_some_and(|p| p.slug == key) {
+            self.section = section;
+            self.play_request = None;
+            return;
+        }
+        let existing: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| r.artist_key.as_deref() == Some(&key))
+            .cloned()
+            .collect();
+        if self.artist_id.as_ref() != Some(&key) {
+            self.portrait = None;
+            self.portrait_request = None;
+        }
+        self.load(ctx, section, false);
+        if self.spotify {
+            return;
+        }
+        // Keep verified rows visible while the rest of the profile loads.
+        self.seen_tracks
+            .extend(existing.iter().map(|r| stream::url(&r.path).to_owned()));
+        self.rows = Arc::new(existing);
+    }
     fn submit(&mut self, ctx: &egui::Context) {
+        self.sp_artists = false;
         self.artist_id = None;
         self.portrait = None;
         self.portrait_request = None;
@@ -876,11 +1004,19 @@ impl Discovery {
     }
     fn load(&mut self, ctx: &egui::Context, section: Section, more: bool) {
         self.open = true;
+        self.sp_record_parent = None;
+        if !matches!(section, Section::Artist { .. }) {
+            self.sp_albums = false;
+            self.before_artist = None;
+        }
         self.paused = false;
         if !more || self.rows.is_empty() {
             self.message.clear();
         }
         if !more {
+            self.sc_profile = None;
+            self.external.clear();
+            self.play_request = None;
             self.rows = Rows::default();
 
             self.next = None;
@@ -888,6 +1024,26 @@ impl Discovery {
             self.seen_tracks.clear();
             self.empty_pages = 0;
         }
+        #[cfg(windows)]
+        {
+            self.sp_job = None;
+            self.sp_play = false;
+            if self.spotify {
+                self.pending = None;
+                self.artist_id = None;
+                self.portrait_request = None;
+                self.portrait = None;
+                self.sp_job = Some(spotify::Job::new(
+                    &self.submitted,
+                    &section,
+                    self.sp_artists && matches!(section, Section::Albums),
+                    self.sp_albums,
+                ));
+                self.section = section;
+                return;
+            }
+        }
+        let sc = self.soundcloud;
         let cursor = self.next.clone();
         self.section = section.clone();
         let q = self.submitted.clone();
@@ -900,16 +1056,32 @@ impl Discovery {
             if cursor.is_some() {
                 std::thread::sleep(Duration::from_millis(300));
             }
-            let result = page(&q, &section, cursor.as_deref(), &current);
+            let result = if sc {
+                if let Section::Artist { key, .. } = &section {
+                    soundcloud::search(key, cursor.as_deref(), &current, true)
+                } else {
+                    soundcloud::page(&q, cursor.as_deref(), &current)
+                }
+            } else {
+                page(&q, &section, cursor.as_deref(), &current)
+            };
 
             let _ = tx.send(result);
             wake.request_repaint();
         });
     }
     fn append_page(&mut self, page: Page) {
+        if let Some(profile) = page.sc_profile {
+            self.sc_profile = Some(profile);
+        }
         if page.artist_id.is_some() {
             self.artist_id = page.artist_id;
         }
+        self.external.extend(
+            page.external
+                .into_iter()
+                .filter(|row| self.seen_tracks.insert(row.source.clone())),
+        );
         let follow = Arc::ptr_eq(&self.playing, &self.rows);
 
         let rows = Arc::make_mut(&mut self.rows);
@@ -937,7 +1109,7 @@ impl Discovery {
         if self.empty_pages >= 3 {
             self.paused = true;
         }
-        if self.rows.is_empty() && self.next.is_none() {
+        if self.rows.is_empty() && self.external.is_empty() && self.next.is_none() {
             self.message = "No matches. Try Artist - Title.".into();
         }
     }
@@ -990,7 +1162,10 @@ impl Discovery {
         if self.open
             && !self.paused
             && self.next.is_some()
-            && matches!(self.section, Section::Songs | Section::Albums)
+            && matches!(
+                self.section,
+                Section::Songs | Section::Albums | Section::Artist { .. }
+            )
         {
             self.load(ctx, self.section.clone(), true);
         }
@@ -1014,7 +1189,16 @@ fn artist_photo(name: &str, id: &str, current: &Weak<()>) -> Result<Option<PathB
         .and_then(thumbnail))
 }
 
-fn artist_card(ui: &mut egui::Ui, name: &str, photo: Option<egui::TextureId>) -> bool {
+enum ArtistAction {
+    Open,
+    Play,
+}
+fn artist_card(
+    ui: &mut egui::Ui,
+    name: &str,
+    photo: Option<egui::TextureId>,
+    focused: bool,
+) -> Option<ArtistAction> {
     let width = ui.available_width().clamp(150., 452.);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 88.), egui::Sense::hover());
     let v = ui.visuals();
@@ -1075,10 +1259,29 @@ fn artist_card(ui: &mut egui::Ui, name: &str, photo: Option<egui::TextureId>) ->
             ui.spacing_mut().item_spacing.y = 2.;
             ui.add(egui::Label::new(egui::RichText::new(name).size(19.).strong()).truncate())
                 .on_hover_text(name);
-            ui.label(egui::RichText::new("Artist").color(muted).size(13.));
+            ui.label(
+                egui::RichText::new(if focused { "Artist · Songs" } else { "Artist" })
+                    .color(muted)
+                    .size(13.),
+            );
         },
     );
-    button.clicked()
+    if button.clicked() {
+        return Some(ArtistAction::Play);
+    }
+    if focused {
+        return None;
+    }
+    let body = ui
+        .interact(
+            egui::Rect::from_min_max(rect.min, egui::pos2(button.rect.left(), rect.bottom())),
+            ui.id().with("open-artist"),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show songs by this artist");
+    body.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open artist"));
+    body.clicked().then_some(ArtistAction::Open)
 }
 
 impl Player {
@@ -1162,7 +1365,29 @@ impl Player {
         if submit && !d.query.trim().is_empty() {
             self.lyrics_expanded = false;
             self.dialogs.services.web_open = false;
-            if d.query.trim() == d.submitted && !d.rows.is_empty() {
+            let scoped = d.query.trim().split_once(':').and_then(|(prefix, text)| {
+                let source = match prefix.to_ascii_lowercase().as_str() {
+                    "sc" | "soundcloud" => (true, false),
+                    "yt" | "ytm" => (false, false),
+                    "sp" | "spotify" if cfg!(windows) => (false, true),
+                    _ => return None,
+                };
+                (!text.trim().is_empty()).then(|| (source, text.trim().to_owned()))
+            });
+            let previous = (d.soundcloud, d.spotify);
+            if let Some((source, q)) = scoped {
+                (d.soundcloud, d.spotify) = source;
+                d.query = q;
+            } else if !d.open || (!d.spotify && d.query.trim() != d.submitted) {
+                d.spotify = cfg!(windows) && self.library.default_spotify_search;
+                d.soundcloud = !d.spotify && self.library.default_soundcloud_search;
+            }
+            d.sp_artists = false;
+            if previous == (d.soundcloud, d.spotify)
+                && d.query.trim() == d.submitted
+                && !d.rows.is_empty()
+                && matches!(d.section, Section::Songs)
+            {
                 d.open = true;
             } else {
                 d.submit(ui.ctx());
@@ -1183,35 +1408,53 @@ impl Player {
         let mut remote_add = None;
         let mut artist = None;
         let mut open = true;
+        let focused = matches!(d.section, Section::Artist { .. });
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("‹ Back")
-                        .on_hover_text("Return to library · Esc")
+                        .on_hover_text(if focused{"Return to search results"}else{"Return to library · Esc"})
                         .clicked()
                     {
                         open = false;
                     }
-                    if ui
-                        .selectable_label(matches!(d.section, Section::Songs), "Songs")
-                        .clicked()
-                    {
-                        d.load(ctx, Section::Songs, false);
+                    for (sc,sp,label) in [(false,false,"YouTube Music"),(true,false,"SoundCloud"),(false,true,"Spotify")]{
+                        if sp && !cfg!(windows){continue;}
+                        let active=(d.soundcloud,d.spotify)==(sc,sp);
+                        if ui.selectable_label(active,label).clicked() && !active{
+                            d.soundcloud=sc;d.spotify=sp;d.sp_artists=false;d.artist_id=None;
+                            d.portrait_request=None;d.portrait=None;
+                            d.load(ctx,Section::Songs,false);
+                        }
                     }
-                    if ui
-                        .selectable_label(!matches!(d.section, Section::Songs), "Albums")
-                        .clicked()
-                    {
-                        d.load(ctx, Section::Albums, false);
+                    if d.spotify && focused {
+                        ui.separator();
+                        for (albums,label) in [(false,"Songs"),(true,"Albums")] {
+                            if ui.selectable_label(d.sp_albums==albums,label).clicked() && d.sp_albums!=albums {
+                                d.sp_albums=albums;
+                                d.load(ctx,d.section.clone(),false);
+                            }
+                        }
+                    } else if !d.soundcloud && !focused {
+                        ui.separator();
+                        if ui.selectable_label(matches!(d.section,Section::Songs),"Songs").clicked(){
+                            d.sp_artists=false;d.load(ctx,Section::Songs,false);
+                        }
+                        if d.spotify && ui.selectable_label(d.sp_artists,"Artists").clicked(){
+                            d.sp_artists=true;d.load(ctx,Section::Albums,false);
+                        }
+                        if ui.selectable_label(!d.sp_artists&&!matches!(d.section,Section::Songs),"Albums").clicked(){
+                            d.sp_artists=false;d.load(ctx,Section::Albums,false);
+                        }
                     }
-                    if !d.rows.is_empty() {
-                        ui.weak(d.rows.len().to_string());
+                    if !d.rows.is_empty() || !d.external.is_empty() {
+                        ui.weak((d.rows.len() + d.external.len()).to_string());
                     }
                     if !d.rows.is_empty()
                         && d.pending.is_some()
-                        && matches!(d.section, Section::Songs | Section::Albums)
+                        && matches!(d.section, Section::Songs | Section::Albums | Section::Artist{..})
                     {
                         ui.spinner();
                         if ui.small_button("Pause loading").clicked() {
@@ -1230,8 +1473,24 @@ impl Player {
                 });
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    if !matches!(d.section, Section::Record { .. })
-                        && let Some(id) = d.artist_id.clone()
+                    if let Some(profile) = &d.sc_profile {
+                        let photo = profile.avatar.as_deref().and_then(|path| {
+                            d.covers
+                                .get_or_insert_with(|| {
+                                    crate::thumbnails::Cache::with_workers(ctx, 384, 48, 4)
+                                })
+                                .get(ctx, path)
+                        });
+                        match artist_card(ui,&profile.name,photo,focused){
+                            Some(ArtistAction::Play) if !d.rows.is_empty()=>play=Some(0),
+                            Some(ArtistAction::Open)=>artist=Some((profile.slug.clone(),profile.name.clone())),
+                            _=>{}
+                        }
+                    } else if !matches!(d.section, Section::Record { .. })
+                        && let Some((id,name))=match &d.section{
+                            Section::Artist{key,name}=>Some((key.clone(),name.clone())),
+                            _=>d.artist_id.clone().map(|id|(id,d.submitted.clone())),
+                        }
                     {
                         let photo = d.portrait.as_deref().and_then(|path| {
                             d.covers
@@ -1240,8 +1499,17 @@ impl Player {
                                 })
                                 .get(ctx, path)
                         });
-                        if artist_card(ui, &d.submitted, photo) {
-                            d.request_play(ctx, move |current| artist_songs(&id, current));
+                        match artist_card(ui,&name,photo,focused){
+                            Some(ArtistAction::Open)=>artist=Some((id,name)),
+                            Some(ArtistAction::Play) if focused && d.spotify && d.sp_albums=>{
+                                d.sp_albums=false;
+                                d.load(ctx,d.section.clone(),false);
+                                d.sp_play=true;
+                            }
+                            Some(ArtistAction::Play) if focused && !d.rows.is_empty()=>play=Some(0),
+                            Some(ArtistAction::Play) if d.spotify=>{artist=Some((id,name));play_album=true;},
+                            Some(ArtistAction::Play) if !d.soundcloud=>d.request_play(ctx,move|current|artist_songs(&id,current)),
+                            _=>{}
                         }
                     } else {
                         ui.add(
@@ -1261,10 +1529,33 @@ impl Player {
                     }
                 });
                 ui.add_space(10.);
+                if !d.external.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("soundcloud-links")
+                        .max_height(72.)
+                        .show(ui, |ui| {
+                            for row in &d.external {
+                                ui.horizontal(|ui| {
+                                    ui.weak("SoundCloud only");
+                                    ui.add(
+                                        egui::Hyperlink::from_label_and_url(&row.title, &row.url)
+                                            .open_in_new_tab(true),
+                                    )
+                                    .on_hover_text("Embedding is restricted. Open on SoundCloud.");
+                                });
+                            }
+                        });
+                }
+                #[cfg(windows)]
+                if d.sp_job.is_some() && d.rows.is_empty(){ui.spinner();ui.weak("Searching Spotify…");return;}
                 if d.pending.is_some() && d.rows.is_empty() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Searching YouTube Music…");
+                        ui.label(if d.soundcloud {
+                            "Searching SoundCloud…"
+                        } else {
+                            "Searching YouTube Music…"
+                        });
                     });
                     if d.rows.is_empty() {
                         return;
@@ -1279,7 +1570,7 @@ impl Player {
                 let covers = d
                     .covers
                     .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 384, 48, 4));
-                let albums = matches!(d.section, Section::Albums);
+                let albums = d.sp_albums || matches!(d.section, Section::Albums);
                 let grid = if albums {
                     &mut d.album_list
                 } else {
@@ -1430,6 +1721,33 @@ impl Player {
                                 if art.clicked() {
                                     play = Some(idx);
                                 }
+                                let mut destinations = |ui: &mut egui::Ui| {
+                                    ui.set_min_width(170.);
+                                    ui.strong("Add to playlist");
+                                    egui::ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                                        let mut count = 0;
+                                        if let Some(video) = direct(source) {
+                                            count += youtube_destinations(ui, account, video, &mut remote_add);
+                                        }
+                                        for (i,p) in self.library.playlists.iter().enumerate() {
+                                            if p.smart_query.is_some() || p.album_list || p.service.is_some()
+                                                || p.watch_folder.is_some() || Some(i) == self.library.jellyfin
+                                                || Some(i) == self.library.favorites {
+                                                continue;
+                                            }
+                                            count += 1;
+                                            let saved = p.tracks.iter().any(|t| stream::url(t) == source);
+                                            let label = if saved { format!("Already in {}",p.name) }
+                                                else { format!("Add to {}",p.name) };
+                                            if ui.add_enabled(!saved, egui::Button::new(label)).clicked() {
+                                                add = Some((idx,i));
+                                                ui.close();
+                                            }
+                                        }
+                                        if count == 0 { ui.label("Create a regular playlist first."); }
+                                    });
+                                };
+                                if !albums { art.context_menu(&mut destinations); }
                                 let mut right = row.right();
                                 if !albums {
                                     let add_width = if show_grid { 26. } else { 56. };
@@ -1453,62 +1771,7 @@ impl Player {
                                                 egui::Align::Center,
                                             )),
                                         |ui| {
-                                            ui.menu_button(
-                                                if show_grid { "+" } else { "+ Add" },
-                                                |ui| {
-                                                    let mut count = 0;
-                                                    egui::ScrollArea::vertical()
-                                                        .max_height(250.)
-                                                        .show(ui, |ui| {
-                                                            if let Some(video) = direct(source) {
-                                                                count += youtube_destinations(
-                                                                    ui,
-                                                                    account,
-                                                                    video,
-                                                                    &mut remote_add,
-                                                                );
-                                                            }
-                                                            for (i, p) in self
-                                                                .library
-                                                                .playlists
-                                                                .iter()
-                                                                .enumerate()
-                                                            {
-                                                                if p.smart_query.is_some()
-                                                                    || p.album_list
-                                                                    || p.service.is_some()
-                                                                    || p.watch_folder.is_some()
-                                                                    || Some(i)
-                                                                        == self.library.jellyfin
-                                                                    || Some(i)
-                                                                        == self.library.favorites
-                                                                {
-                                                                    continue;
-                                                                }
-                                                                count += 1;
-                                                                let saved =
-                                                                    p.tracks.iter().any(|t| {
-                                                                        stream::url(t) == source
-                                                                    });
-                                                                if ui
-                                                                    .add_enabled(
-                                                                        !saved,
-                                                                        egui::Button::new(&p.name),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    add = Some((idx, i));
-                                                                    ui.close();
-                                                                }
-                                                            }
-                                                            if count == 0 {
-                                                                ui.label(
-                                                            "Create a regular playlist first.",
-                                                        );
-                                                            }
-                                                        });
-                                                },
-                                            );
+                                            ui.menu_button(if show_grid { "+" } else { "+ Add" }, &mut destinations).response.on_hover_text("Add to playlist");
                                         },
                                     );
                                     if !show_grid && row.width() > 285. {
@@ -1566,7 +1829,7 @@ impl Player {
                                         .layout(egui::Layout::top_down(egui::Align::Min)),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.y = 1.;
-                                        if ui
+                                        let title_response = ui
                                             .add(
                                                 egui::Label::new(
                                                     egui::RichText::new(&r.song.title).strong(),
@@ -1575,9 +1838,9 @@ impl Player {
                                                 .sense(egui::Sense::click()),
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(&r.song.title)
-                                            .clicked()
-                                        {
+                                            .on_hover_text(&r.song.title);
+                                        if !albums { title_response.context_menu(&mut destinations); }
+                                        if title_response.clicked() {
                                             play = Some(idx);
                                         }
                                         let detail = if albums && show_grid {
@@ -1617,7 +1880,10 @@ impl Player {
                                             if albums {
                                                 play = Some(idx);
                                             } else {
-                                                artist = Some(r.song.artist.clone());
+                                                if let Some(key)=r.artist_key.clone(){
+                                                    let name=r.song.artist.split(';').next().unwrap_or_default().trim().to_owned();
+                                                    artist=Some((key,name));
+                                                }else{d.message="No artist profile available for this track.".into();}
                                             }
                                         }
                                     },
@@ -1626,9 +1892,20 @@ impl Player {
                         }
                     });
             });
-        if let Some(a) = artist {
-            d.query = a;
-            d.submit(ctx);
+        if let Some((key, name)) = artist {
+            d.open_artist(ctx, key, name);
+            d.sp_play = d.spotify && play_album;
+            return;
+        }
+        if !open && let Some((profile, previous)) = d.sp_record_parent.take() {
+            d.sp_albums = true;
+            d.before_artist = previous;
+            d.load(ctx, profile, false);
+            return;
+        }
+        if !open && let Some(previous) = d.before_artist.take() {
+            d.load(ctx, previous, false);
+            return;
         }
         if !open && matches!(d.section, Section::Record { .. }) {
             d.load(ctx, Section::Albums, false);
@@ -1641,13 +1918,25 @@ impl Player {
         if let Some(idx) = play {
             let Some(r) = d.rows.get(idx) else { return };
             if let Some(key) = stream::url(&r.path).strip_prefix(&format!("{PREFIX}album/")) {
+                if d.spotify && d.sp_artists && !d.sp_albums {
+                    d.open_artist(ctx, key.into(), r.song.title.clone());
+                    d.sp_play = play_album;
+                    return;
+                }
                 let section = Section::Record {
                     key: key.into(),
                     title: r.song.title.clone(),
                     artist: r.song.artist.clone(),
                     cover: r.cover.clone(),
                 };
-                if play_album {
+                if d.spotify {
+                    let parent = d
+                        .sp_albums
+                        .then(|| (d.section.clone(), d.before_artist.clone()));
+                    d.load(ctx, section, false);
+                    d.sp_record_parent = parent;
+                    d.sp_play = play_album;
+                } else if play_album {
                     d.request_play(ctx, move |current| {
                         page("", &section, None, current).map(|p| p.hits)
                     });
@@ -1685,6 +1974,8 @@ impl Player {
         }
     }
     pub(super) fn youtube_queue(&mut self, ui: &mut egui::Ui, id: TrackId) -> Option<TrackId> {
+        #[cfg(windows)]
+        let id = self.spotify_queue_row().unwrap_or(id);
         let library_order = self.order_id() == Some(id);
         let d = &mut self.dialogs.services.youtube.discover;
         let start = if library_order {
@@ -1798,8 +2089,24 @@ impl Player {
         selected
     }
     pub(crate) fn video_art(&self, id: TrackId) -> Option<String> {
+        #[cfg(windows)]
+        if self.dialogs.services.embedded.row == Some(id)
+            && self.dialogs.services.embedded.spotify
+            && let Some(s) = self.dialogs.services.spotify_player.now()
+            && let Some(key) = s.image.strip_prefix("https://i.scdn.co/image/")
+            && key.len() == 40
+            && key.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(sized_url(&s.image, 640));
+        }
         let path = self.video_path(id)?;
-        if let Some(url) = path.to_str()?.split('|').nth(6).filter(|s| artwork_url(s)) {
+        if let Some((_, key)) = stream::url(path).split_once("?art=")
+            && key.len() == 40
+            && key.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(sized_url(&format!("https://i.scdn.co/image/{key}"), 640));
+        }
+        if let Some(url) = crate::services::saved_art(path).filter(|s| artwork_url(s)) {
             return Some(sized_url(url, 384));
         }
         if let Some(url) = self
@@ -2015,6 +2322,71 @@ mod tests {
         assert_eq!(p.adjacent_embed_track(first, 1), None);
     }
     #[test]
+    fn default_search_persists_and_is_youtube_for_existing_libraries() {
+        let mut t = crate::ui_tests::TestPlayer::new();
+        let p = t.player();
+        assert!(!p.library.default_soundcloud_search);
+        p.dialogs.settings_page = Some(crate::settings::Page::General);
+        t.settle();
+        assert!(t.has("Default search"));
+        t.click("SoundCloud");
+        let p = t.player();
+        assert!(p.library.default_soundcloud_search);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("library.json");
+        p.library.save(&file).unwrap();
+        assert!(
+            crate::library::Library::load(&file)
+                .unwrap()
+                .default_soundcloud_search
+        );
+    }
+    #[test]
+    fn soundcloud_discovery_transport_and_favorite() {
+        let mut t = crate::ui_tests::TestPlayer::with_library(|_| {});
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let rows: Vec<_> = [123, 456]
+            .into_iter()
+            .map(|n| {
+                let song = stream::MediaTrack {
+                    title: format!("Track {n}"),
+                    artist: "Test".into(),
+                    ..Default::default()
+                };
+                Hit {
+                    artist_key: None,
+                    id: TrackId(rand::random()),
+                    path: stream::media_entry(
+                        &format!("https://music-service.invalid/soundcloud/track/{n}"),
+                        &song,
+                    ),
+                    cover: Some(PathBuf::from(format!(
+                        "{PREFIX}image/https://i1.sndcdn.com/artworks-X-t500x500.jpg"
+                    ))),
+                    song,
+                }
+            })
+            .collect();
+        let first = rows[0].id;
+        let next = rows[1].id;
+        p.dialogs.services.youtube.discover.playing = Arc::new(rows);
+        p.start(first, &ctx);
+        assert!(p.dialogs.services.embedded.is_sc());
+        assert_eq!(p.transport_id(), Some(first));
+        t.settle();
+        t.click("Add to favorites");
+        let p = t.player();
+        assert!(p.current_is_favorite());
+        assert!(p.library.is_favorite(p.video_path(first).unwrap()));
+        p.run_transport_command(crate::taskbar::Command::Next, &ctx);
+        assert_eq!(p.transport_id(), Some(next));
+        p.run_transport_command(crate::taskbar::Command::Previous, &ctx);
+        assert_eq!(p.transport_id(), Some(first));
+        p.toggle_favorite();
+        assert!(!p.current_is_favorite());
+    }
+    #[test]
     fn discovery_play_and_save() {
         let mut t = crate::ui_tests::TestPlayer::with_library(|_| {});
         let ctx = t.harness.ctx.clone();
@@ -2154,6 +2526,8 @@ mod tests {
                 );
             }
             Page {
+                sc_profile: None,
+                external: Vec::new(),
                 artist_id: None,
                 hits,
 
@@ -2193,6 +2567,49 @@ mod tests {
         assert!(d.rows.len() > 20, "{}", d.message);
     }
     #[test]
+    fn artist_card_filters_by_channel_without_starting_playback() {
+        let mut t = crate::ui_tests::TestPlayer::new();
+        let d = &mut t.player().dialogs.services.youtube.discover;
+        d.open = true;
+        d.submitted = "Insomnia".into();
+        d.artist_id = Some("UCselected".into());
+        let mut rows = vec![];
+        for (video, title, name, key) in [
+            ("abcdefghijk", "Real upload", "Insomnia", "UCselected"),
+            ("12345678901", "Insomnia", "Other", "UCother"),
+            ("00000000000", "Same name", "Insomnia", "UCnamesake"),
+        ] {
+            insert(
+                &mut rows,
+                &format!("video/{video}"),
+                stream::MediaTrack {
+                    title: title.into(),
+                    artist: name.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .artist_key = Some(key.into());
+        }
+        let selected = rows[0].id;
+        d.rows = Arc::new(rows);
+        t.settle();
+        t.click("Open artist");
+        let p = t.player();
+        assert_eq!(p.transport_id(), None);
+        let d = &p.dialogs.services.youtube.discover;
+        assert!(matches!(d.section, Section::Artist { .. }));
+        assert_eq!(d.rows.len(), 1);
+        assert_eq!(d.rows[0].id, selected);
+        t.click("Play artist");
+        assert_eq!(t.player().transport_id(), Some(selected));
+        t.click("‹ Back");
+        assert!(matches!(
+            t.player().dialogs.services.youtube.discover.section,
+            Section::Songs
+        ));
+    }
+    #[test]
     fn artist_play_requires_first_credit() {
         let artist =
             |id: &str| serde_json::json!({"navigationEndpoint":{"browseEndpoint":{"browseId":id}}});
@@ -2208,7 +2625,21 @@ mod tests {
         let q = "$uicideboy$";
         let first = page(q, &Section::Songs, None, &w).unwrap();
         let id = first.artist_id.unwrap();
-        let rows = artist_songs(&id, &w).unwrap();
+        let rows = page(
+            q,
+            &Section::Artist {
+                key: id.clone(),
+                name: q.into(),
+            },
+            None,
+            &w,
+        )
+        .unwrap()
+        .hits;
+        assert!(
+            rows.iter()
+                .all(|row| row.artist_key.as_deref() == Some(&id))
+        );
         assert!(artist_photo(q, &id, &w).unwrap().is_some());
         eprintln!("Artist queue: {} tracks", rows.len());
 

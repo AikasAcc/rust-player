@@ -239,6 +239,25 @@ impl Player {
         let mut changed = false;
         match page {
             Page::General => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Default search");
+                    let mut source = if cfg!(windows) && self.library.default_spotify_search {
+                        2
+                    } else {
+                        usize::from(self.library.default_soundcloud_search)
+                    };
+                    let old = source;
+                    ui.selectable_value(&mut source, 0, "YouTube Music");
+                    ui.selectable_value(&mut source, 1, "SoundCloud");
+                    #[cfg(windows)]
+                    ui.selectable_value(&mut source, 2, "Spotify");
+                    if source != old {
+                        self.library.default_spotify_search = source == 2;
+                        self.library.default_soundcloud_search = source == 1;
+                        changed = true;
+                    }
+                });
+                ui.separator();
                 changed |= ui
                     .checkbox(&mut self.library.media_keys, "Use keyboard media keys")
                     .changed();
@@ -277,6 +296,8 @@ impl Player {
                 if !self.file_assoc_status.is_empty() {
                     ui.label(&self.file_assoc_status);
                 }
+                ui.separator();
+                self.profile_ui(ui);
                 ui.separator();
                 ui.heading("Updates");
                 changed |= ui

@@ -47,6 +47,7 @@ mod playlist_art;
 mod playlist_io;
 mod plugins;
 mod presence;
+mod profile;
 mod quality;
 mod relink;
 mod remote;
@@ -1057,6 +1058,8 @@ struct StreamEntry {
 
 #[derive(Default)]
 struct Dialogs {
+    levels: services::levels::Levels,
+    profile: profile::Transfer,
     services: services::Services,
     jellyfin: jellyfin::Browser,
     playlist_dialog: Option<PlaylistDialog>,
@@ -1633,7 +1636,10 @@ impl Player {
 
     fn effective_volume(&self) -> f32 {
         if !self.library.muted {
-            self.library.volume * self.sleep.multiplier(self.playing.as_ref())
+            (self.library.volume
+                * self.sleep.multiplier(self.playing.as_ref())
+                * self.dialogs.levels.gain())
+            .min(1.0)
         } else {
             Default::default()
         }
@@ -2163,17 +2169,16 @@ impl Player {
         else {
             return;
         };
+        let title = playing.media.title.clone();
+        let artist = playing.media.artist.clone();
+        self.record_activity(path, &title, &artist);
+    }
+
+    fn record_activity(&mut self, path: PathBuf, title: &str, artist: &str) {
         self.overview.invalidate();
-        std::sync::Arc::make_mut(&mut self.listening).stats.record(
-            listening::now(),
-            &playing.media.title,
-            &playing.media.artist,
-        );
-        std::sync::Arc::make_mut(&mut self.listening).record(
-            path,
-            &playing.media.title,
-            &playing.media.artist,
-        );
+        let log = std::sync::Arc::make_mut(&mut self.listening);
+        log.stats.record(listening::now(), title, artist);
+        log.record(path, title, artist);
         self.listening_ranks = None;
         self.save_listening();
         if self.smart_queries().any(|query| query.uses_stats()) {
@@ -3549,6 +3554,19 @@ impl Player {
 
     /// Playback entry point. Locations are derived and may move, the ID is not.
     fn start(&mut self, id: TrackId, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.active
+            || self.video_path(id).is_some_and(services::web_track)
+        {
+            if let Some(link) = self.video_path(id).and_then(services::track_link) {
+                self.play_embedded(id, "spotify".into(), ctx);
+                self.dialogs.services.spotify_player.request(&link);
+                return;
+            }
+            if !self.can_overlap(id) {
+                self.dialogs.services.spotify_player.close();
+            }
+        }
         {
             self.cancel_video_request();
             if self
@@ -3561,21 +3579,18 @@ impl Player {
                 return;
             }
         }
-        if self.library.track_path(id).is_some_and(|p| {
-            services::unavailable(p) && !(cfg!(windows) && services::widget_track(p).is_some())
-        }) {
+        if self
+            .library
+            .track_path(id)
+            .is_some_and(|p| services::unavailable(p) && services::widget_track(p).is_none())
+        {
             self.show_notice(
                 "No playable audio. Right-click the track and choose Link local audio file…",
             );
             return;
         }
-        #[cfg(windows)]
-        if let Some(key) = self.library.track_path(id).and_then(services::widget_track) {
-            if self.playing.is_some() || self.open_job.is_some() {
-                self.stop();
-            }
-            self.dialogs.services.embedded.play(key, id);
-            ctx.request_repaint();
+        if let Some(key) = self.video_path(id).and_then(services::widget_track) {
+            self.play_embedded(id, key, ctx);
             return;
         }
         let mut request = track_open::Request::new(track_open::Exhausted::Report);
@@ -3744,11 +3759,14 @@ impl Player {
         self.stop_playback(false);
     }
     fn stop_playback(&mut self, keep_order: bool) {
-        {
-            self.cancel_video_request();
-            self.dialogs.services.embedded.close();
+        self.dialogs.levels = Default::default();
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.active {
+            self.dialogs.services.spotify_player.close();
         }
         self.account_audio(true);
+        self.cancel_video_request();
+        self.dialogs.services.embedded.close();
         self.sleep.clear_track();
         self.clear_open_notice();
         self.open_job = None;
@@ -3770,10 +3788,31 @@ impl Player {
         }
     }
 
+    #[cfg(windows)]
+    fn spotify_queue_row(&self) -> Option<TrackId> {
+        let host = &self.dialogs.services.embedded;
+        let id = host.spotify_anchor.or(host.row).filter(|_| host.spotify)?;
+        (self.order_id() == Some(id)
+            || self.library.locate(id).is_some()
+            || self.discovery_neighbor(id, 0).is_some())
+        .then_some(id)
+    }
     fn toggle_shuffle(&mut self) {
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.active && self.spotify_queue_row().is_none() {
+            if self.dialogs.services.spotify_player.status.can_shuffle {
+                self.dialogs.services.spotify_player.command(2);
+            }
+            return;
+        }
         self.library.shuffle = !self.library.shuffle;
-        if let Some(id) = self.dialogs.services.embedded.row
-            && self.dialogs.services.embedded.video()
+        #[cfg(windows)]
+        let anchor = self
+            .spotify_queue_row()
+            .or(self.dialogs.services.embedded.row);
+        #[cfg(not(windows))]
+        let anchor = self.dialogs.services.embedded.row;
+        if let Some(id) = anchor
             && self.library.locate(id).is_none()
         {
             self.plan_discovery(id);
@@ -3850,6 +3889,26 @@ impl Player {
         self.playing.as_ref().map(|p| p.id)
     }
     fn taskbar_buttons(&self) -> taskbar::Buttons {
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.active {
+            let state = &self.dialogs.services.spotify_player.status;
+            if let Some(id) = self.spotify_queue_row() {
+                return taskbar::Buttons {
+                    previous: !state.ad && self.adjacent_embed_track(id, -1).is_some(),
+                    next: !state.ad && self.adjacent_embed_track(id, 1).is_some(),
+                    can_play: state.toggle,
+                    playing: state.playing,
+                    shuffle: self.library.shuffle,
+                };
+            }
+            return taskbar::Buttons {
+                previous: state.prev,
+                next: state.next,
+                can_play: state.toggle,
+                playing: state.playing,
+                shuffle: state.shuffle,
+            };
+        }
         if let Some(id) = self.dialogs.services.embedded.row {
             return taskbar::Buttons {
                 previous: self.adjacent_embed_track(id, -1).is_some(),
@@ -4028,15 +4087,27 @@ impl eframe::App for Player {
             .as_ref()
             .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
         self.frame(ctx);
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.requested {
+            if !self.dialogs.services.spotify_player.active
+                && !self.dialogs.services.embedded.spotify
+            {
+                self.stop();
+                self.dialogs.services.web_open = false;
+            }
+            self.dialogs.services.open = false;
+        }
         self.dialogs.services.sync_widgets(
             _frame,
             ctx,
             if self.library.muted {
                 0.
             } else {
-                self.library.volume
+                (self.library.volume * self.dialogs.levels.gain()).min(1.)
             },
         );
+        #[cfg(windows)]
+        self.follow_spotify(ctx);
         #[cfg(windows)]
         if let Some(chrome) = &mut self.window_chrome {
             chrome.apply_corners(self.library.window_corners);
@@ -4149,6 +4220,7 @@ impl Player {
         self.announce_open(ctx);
         self.finish_media_job(ctx);
         self.finish_artwork(ctx);
+        self.finish_mosaics(ctx);
         self.finish_lyrics();
         self.finish_relink(ctx);
         self.recheck_missing_on_focus(ctx);
@@ -4208,12 +4280,14 @@ impl Player {
         if self.dialogs.services.embedded.ended
             && let Some(id) = self.dialogs.services.embedded.row
         {
+            self.account_audio(true);
             self.dialogs.services.embedded.close();
             if let Some(next) = self.adjacent_embed_track(id, 1) {
                 self.start(next, ctx);
             }
         }
         self.sync_video_state();
+        self.tick_levels(ctx);
         if self.fullscreen_video(ctx) {
             self.observe_lastfm();
             self.flush_volume(ctx);
@@ -4256,7 +4330,7 @@ impl Player {
             self.dock_area(ctx);
         } else {
             let requested_sort = self.sidebar(ctx);
-            let video = self.dialogs.services.embedded.video();
+            let video = self.dialogs.services.embedded.row.is_some();
             if !video {
                 self.inspector(ctx);
             }
@@ -4287,7 +4361,7 @@ impl Player {
         // draw the spectrum even when their settings are enabled.
         let visible = self.spectrum_pass == ctx.cumulative_pass_nr();
         if let Some(playing) = &self.playing {
-            playing.sink.set_tap(visible);
+            playing.sink.set_tap(visible || self.library.match_levels);
         }
         if !visible && self.spectrum_at.take().is_some() {
             self.spectrum.clear();
@@ -4337,7 +4411,11 @@ impl Player {
                 crate::diagnostics::append_shutdown(&error);
             }
         }
-        if self.library.auto_install_enabled()
+        if let Some(stage) = self.dialogs.profile.ready.take() {
+            if let Err(e) = profile::install(stage) {
+                crate::diagnostics::append_shutdown(&format!("Profile import failed: {e}"));
+            }
+        } else if self.library.auto_install_enabled()
             && !credentials::sandboxed()
             && matches!(self.updater, update::State::Ready(_))
             && let Err(error) = self.updater.install(false)
@@ -4490,6 +4568,7 @@ pub(crate) struct RowFlags {
     pub selected: bool,
     pub header: bool,
     pub youtube: bool,
+    pub soundcloud: bool,
 }
 
 /// Elide to the column width before clipping the result to the scroll viewport.
@@ -4635,6 +4714,7 @@ fn playlist_columns(
     artist: Option<(&str, bool)>,
 ) -> (egui::Response, bool) {
     use egui::{Align, Rect, Sense, pos2, vec2};
+    let spotify = tooltip.is_some_and(services::web_track);
     let mut artist_clicked = false;
     let sense = if flags.header {
         Sense::hover()
@@ -4650,7 +4730,11 @@ fn playlist_columns(
                 "{} {}{}",
                 text[1],
                 text[2],
-                if flags.youtube {
+                if spotify {
+                    " · Spotify"
+                } else if flags.soundcloud {
+                    " · SoundCloud"
+                } else if flags.youtube {
                     " · YouTube Music"
                 } else {
                     ""
@@ -4760,7 +4844,7 @@ fn playlist_columns(
             x
         };
         let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(clip.right() - 7.0, rect.bottom()));
-        if column == 2 && (artist.is_some() || flags.youtube) {
+        if column == 2 && (artist.is_some() || spotify || flags.youtube || flags.soundcloud) {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let max_link = if artist.is_some() {
                 (cell.width() * 0.45).max(12.)
@@ -4772,7 +4856,8 @@ fn playlist_columns(
                 pos2(cell.right(), cell.bottom()),
             );
             let title_cell = Rect::from_min_max(cell.min, pos2(link_rect.left(), cell.bottom()));
-            let badge = flags.youtube && music_source_icon(title_cell, 0.).is_some();
+            let badge = (spotify || flags.youtube || flags.soundcloud)
+                && music_source_icon(title_cell, 0.).is_some();
             let mut title_job =
                 egui::text::LayoutJob::simple_singleline(content.to_owned(), font.clone(), color);
             title_job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -4785,22 +4870,59 @@ fn playlist_columns(
                 let center = icon.center();
                 let p = painter.with_clip_rect(title_cell);
                 let accent = ui.visuals().selection.stroke.color;
-                let ink = if accent.intensity() > 0.57 {
-                    egui::Color32::BLACK
+                if spotify {
+                    let ink = if accent.intensity() > 0.57 {
+                        egui::Color32::BLACK
+                    } else {
+                        egui::Color32::WHITE
+                    };
+                    p.circle_filled(center, 7., accent);
+                    for i in 0..3 {
+                        let y = i as f32 * 2.35 - 2.1;
+                        let w = 4.4 - i as f32 * 0.55;
+                        p.add(egui::Shape::line(
+                            vec![
+                                center + vec2(-w, y),
+                                center + vec2(-1., y - 0.55),
+                                center + vec2(1.7, y - 0.3),
+                                center + vec2(w, y + 0.65),
+                            ],
+                            egui::Stroke::new(1.4 - i as f32 * 0.16, ink),
+                        ));
+                    }
+                } else if flags.soundcloud {
+                    for (i, h) in [1.4, 2.4, 3.8, 3.1].iter().enumerate() {
+                        let x = center.x - 6.5 + i as f32 * 1.7;
+                        p.line_segment(
+                            [pos2(x, center.y + 4. - 2. * h), pos2(x, center.y + 4.)],
+                            egui::Stroke::new(1.15_f32, accent),
+                        );
+                    }
+                    p.circle_filled(center + vec2(1.65, -0.35), 3.65, accent);
+                    p.circle_filled(center + vec2(4.85, 1.65), 2.35, accent);
+                    p.rect_filled(
+                        Rect::from_min_max(center + vec2(-0.9, 0.), center + vec2(5., 4.)),
+                        0.,
+                        accent,
+                    );
                 } else {
-                    egui::Color32::WHITE
-                };
-                p.circle_filled(center, 7., accent);
-                p.circle_stroke(center, 4.7, egui::Stroke::new(0.85_f32, ink));
-                p.add(egui::Shape::convex_polygon(
-                    vec![
-                        center + vec2(-1.45, -2.55),
-                        center + vec2(2.6, 0.),
-                        center + vec2(-1.45, 2.55),
-                    ],
-                    ink,
-                    egui::Stroke::NONE,
-                ));
+                    let ink = if accent.intensity() > 0.57 {
+                        egui::Color32::BLACK
+                    } else {
+                        egui::Color32::WHITE
+                    };
+                    p.circle_filled(center, 7., accent);
+                    p.circle_stroke(center, 4.7, egui::Stroke::new(0.85_f32, ink));
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            center + vec2(-1.45, -2.55),
+                            center + vec2(2.6, 0.),
+                            center + vec2(-1.45, 2.55),
+                        ],
+                        ink,
+                        egui::Stroke::NONE,
+                    ));
+                }
             }
             ui.painter()
                 .with_clip_rect(cell)
@@ -4834,7 +4956,11 @@ fn playlist_columns(
             color,
         );
     }
-    let response = if flags.youtube {
+    let response = if spotify {
+        response.on_hover_text("Spotify")
+    } else if flags.soundcloud {
+        response.on_hover_text("SoundCloud")
+    } else if flags.youtube {
         response.on_hover_text("YouTube Music")
     } else if let Some(path) = tooltip {
         response.on_hover_ui(|ui| {

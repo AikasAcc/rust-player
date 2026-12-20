@@ -132,6 +132,12 @@ pub(crate) struct ThumbnailDecoder {
 }
 
 impl ThumbnailDecoder {
+    pub(crate) fn for_playlist(edge: u32) -> Self {
+        Self {
+            edge: Some(edge),
+            last: None,
+        }
+    }
     pub(crate) fn read(&mut self, path: &Path) -> Option<ColorImage> {
         if crate::services::unavailable(path) {
             return self.decode(crate::services::art_bytes(path)?);

@@ -146,6 +146,7 @@ impl Backend for Shared {
             channels: usize::from(self.config.channels),
             dither,
             rng: 0xd6e8feb8,
+            previous_gain: None,
         };
         let stream = match self.sample {
             SampleFormat::F32 => self.stream::<f32>(renderer),
@@ -168,6 +169,7 @@ pub(super) struct Renderer {
     pub channels: usize,
     pub dither: Option<f64>,
     pub rng: u32,
+    pub previous_gain: Option<f64>,
 }
 
 impl Renderer {
@@ -178,6 +180,7 @@ impl Renderer {
             if let Ok(chunk) = self.consumer.read_chunk(pending) {
                 chunk.commit_all();
             }
+            self.previous_gain = None;
             self.state.drain.store(false, Release);
         }
         let audible = self.state.ready.load(Acquire) && !self.state.paused.load(Relaxed);
@@ -192,16 +195,31 @@ impl Renderer {
         let gain = f64::from(f32::from_bits(self.state.volume.load(Relaxed)));
         if let Ok(chunk) = self.consumer.read_chunk(count) {
             let (head, tail) = chunk.as_slices();
-            for (slot, sample) in output.iter_mut().zip(head.iter().chain(tail)) {
-                let scaled = f64::from(f32::from_bits(*sample)) * gain;
-                let value = if let Some(lsb) = self.dither
-                    && gain != 0.0
-                {
-                    (scaled / lsb + random(&mut self.rng) - random(&mut self.rng)).round() * lsb
+            // Ramp control updates over the block, keeping every channel in phase.
+            let start = self.previous_gain.unwrap_or(gain);
+            let frames = count / self.channels;
+            let step = (gain - start) / frames.max(1) as f64;
+            let mut input = head.iter().chain(tail);
+            for (i, frame) in output[..count].chunks_exact_mut(self.channels).enumerate() {
+                let gain = if i + 1 == frames {
+                    gain
                 } else {
-                    scaled
+                    start + step * (i + 1) as f64
                 };
-                *slot = T::from_sample(value.clamp(-1.0, 1.0 - f64::EPSILON));
+                for (slot, sample) in frame.iter_mut().zip(input.by_ref()) {
+                    let scaled = f64::from(f32::from_bits(*sample)) * gain;
+                    let value = if let Some(lsb) = self.dither
+                        && gain != 0.0
+                    {
+                        (scaled / lsb + random(&mut self.rng) - random(&mut self.rng)).round() * lsb
+                    } else {
+                        scaled
+                    };
+                    *slot = T::from_sample(value.clamp(-1.0, 1.0 - f64::EPSILON));
+                }
+            }
+            if count > 0 {
+                self.previous_gain = Some(gain);
             }
             chunk.commit_all();
         }
