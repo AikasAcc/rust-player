@@ -2,15 +2,15 @@
 
 <img width="1120" height="680" alt="rdho4z0c" src="https://github.com/user-attachments/assets/a4c5e6c5-23f9-4809-bd4a-c54181b7818f" />
 
-A standalone Windows x64 audio player written in Rust with egui, Symphonia, and WASAPI. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
+A desktop audio player for Windows x64 and Linux x86_64, built with Rust, egui and Symphonia. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
 [Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
 
-## Rust Player v0.12.3
+## Rust Player v0.13.0
 
-[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.12.3.md)
+[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.13.0.md)
 
-Search YouTube Music from the main search field. On Linux, see [video playback setup](docs/MUSIC-SERVICES.md#linux-video-playback). On Windows, the waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
+Search YouTube Music or SoundCloud from the main search field. Windows users can also connect the Spotify Web Player. On Linux, see [video playback setup](docs/MUSIC-SERVICES.md#linux-video-playback). On Windows, the waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
 
 Open **Add… → Media servers… → Jellyfin** to browse and play music from your own server over a local network or Tailscale. See the [Jellyfin setup guide](docs/JELLYFIN.md) for addresses, session storage and direct playback.
 
@@ -322,7 +322,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.12.3.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.13.0.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 

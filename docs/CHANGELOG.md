@@ -1,5 +1,19 @@
 # Rust Player – Change Log
 
+## v0.13.0
+
+## Music and playlists
+
+- Search SoundCloud by artist, handle or title. Open an artist card to browse that profile’s uploads.
+- On Windows, connect the Spotify Web Player to browse playlists and control playback from Rust Player. Availability depends on Spotify, your account and region.
+- Right-click the currently playing track to save it to a local playlist. Streaming plays now appear in Listening activity.
+- Improved crossfades for mixed playlists and reduced background work during web playback.
+
+## Covers and profiles
+
+- Right-click a playlist and choose **Generate cover** for a randomized 2×2 collage. The progress message clears when generation ends. **Remove cover** restores the themed placeholder.
+- Export and import a profile ZIP to transfer settings, themes, playlists and listening history. Keep the archive private.
+
 ## v0.12.3
 
 ### YouTube Music
