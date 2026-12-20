@@ -1,32 +1,31 @@
 # Rust Player
 
-<img width="1120" height="680" alt="kgbvl3fa" src="https://github.com/user-attachments/assets/cb4b5b35-5f88-4e4d-a18d-97f132c6c76a" />
+A desktop music player for **Windows x64** and **Linux x86_64**. Play local files and Jellyfin libraries, search music services, and keep songs from different sources in one queue.
 
-A desktop audio player for Windows x64 and Linux x86_64, built with Rust, egui and Symphonia. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
+[Latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [What's new in v0.13.0](docs/RELEASE-NOTES-0.13.0.md) · [Audio settings](#audio-output) · [Themes](#themes) · [Troubleshooting](#known-limits-and-troubleshooting)
 
-[Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
+<img width="1120" alt="Rust Player desktop interface" src="https://github.com/user-attachments/assets/cb4b5b35-5f88-4e4d-a18d-97f132c6c76a" />
 
-## Rust Player v0.13.0
+## Downloads
 
-[Download the latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [Release notes](docs/RELEASE-NOTES-0.13.0.md)
+| Platform | v0.13.0 | Getting started |
+| --- | --- | --- |
+| Windows 10 and 11 | [Portable ZIP](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-Windows-x64.zip) | Extract the archive and run `rust-player.exe`. |
+| Linux x86_64 (preview) | [AppImage](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-linux-x86_64.AppImage) · [tar.gz](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-linux-x86_64.tar.gz) | Make the AppImage executable or unpack the archive. See [Linux setup](#linux-preview). |
 
-Search YouTube Music or SoundCloud from the main search field. Windows users can also connect the Spotify Web Player. On Linux, see [video playback setup](docs/MUSIC-SERVICES.md#linux-video-playback). On Windows, the waveform builds as you listen when **Settings → Appearance → Player → Show the waveform in the seekbar** is enabled. See [Music services](docs/MUSIC-SERVICES.md) for playlist imports and account options.
+The [release page](https://github.com/AikasAcc/rust-player/releases/tag/v0.13.0) includes SHA-256 checksums. The Windows executable is unsigned and may trigger SmartScreen. [Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
 
-Open **Add… → Media servers… → Jellyfin** to browse and play music from your own server over a local network or Tailscale. See the [Jellyfin setup guide](docs/JELLYFIN.md) for addresses, session storage and direct playback.
+## Start listening
 
-See the [development notes](docs/0.12-PREVIEW.md) for artist pages, playlist filters, theme controls and the Linux AppImage. On Windows the player saves the main window position, normal size and maximized state in the local profile on clean exit. Move the window to the preferred display once and close it there. Older builds do not save these coordinates.
+- **Local music** — Drop files or folders into a playlist. Use **Ctrl+F** to filter it, or browse by album and artist.
+- **Jellyfin** — Open **Add → Media servers → Jellyfin** to connect over your network or Tailscale. [Connection guide](docs/JELLYFIN.md)
+- **YouTube Music and SoundCloud** — Search with **Ctrl+K**. Try `yt:` or `sc:` to switch sources. Linux users need [additional playback packages](docs/MUSIC-SERVICES.md#linux-video-playback).
+- **Spotify on Windows** — Open **Add → Music services → Spotify → Sign in to Web Player** to browse playlists. Availability depends on Spotify and your account. [Music services guide](docs/MUSIC-SERVICES.md)
+- **Playlists** — Right-click the currently playing song to add it to a local playlist. Choose **Generate cover** from a playlist's menu for a randomized 2×2 collage.
+- **Profiles** — Use **Export profile** and **Import profile** to move settings, themes, playlists and listening history. Keep profile archives private.
 
-## Previous release · v0.11.1
+## Updates
 
-[Library](docs/screenshots/library-0.11.png) · [Album grid](docs/screenshots/albums-0.11.png) · [Appearance settings](docs/screenshots/appearance-0.11.png)
-
-See the [v0.11.1 release notes](docs/RELEASE-NOTES-0.11.1.md) for Linux startup compatibility and ALSA settings. The [v0.11.0 overview](docs/RELEASE-NOTES-0.11.0.md) covers playlist artwork, listening charts, the album grid and more.
-
-## Quick start
-
-Rust Player targets Windows 10 and 11 on x64. Download the Windows ZIP from [GitHub Releases](https://github.com/AikasAcc/rust-player/releases), extract it, and run `rust-player.exe`. The executable is unsigned, so Windows SmartScreen or antivirus software may flag it. The release includes a SHA-256 checksum for verifying the ZIP.
-
-- Playlist tiles without artwork now vary by playlist name within the active theme. Favorites keeps its heart. Your images and album collages are unchanged.
 - Click **Update** next to the logo to download, verify and restart. The small **×** dismisses that version only. Restore it or hide the button for all versions under **Settings → General → Updates**.
 - Automatic updates are enabled by default when startup checks are enabled. The player downloads stable releases in the background, checks SHA-256 and installs a completed update on exit without reopening. Turn automatic updates off to keep manual installation. Hiding the button does not disable automatic updates.
 
@@ -35,6 +34,8 @@ updates and install a verified release in a writable folder. A temporary copy
 of the player replaces the executable after exit and is removed on restart.
 If an older build reports a missing updater, manually replace the closed player
 with this build once.
+
+## Build from source
 
 To build from source, run `cargo build --release --locked` with Rust 1.100.0 as
 pinned in `rust-toolchain.toml`. Use `cargo run --locked` for a development run.
