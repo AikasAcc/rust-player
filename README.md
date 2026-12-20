@@ -1,6 +1,6 @@
 # Rust Player
 
-<img width="1120" height="680" alt="rdho4z0c" src="https://github.com/user-attachments/assets/a4c5e6c5-23f9-4809-bd4a-c54181b7818f" />
+<img width="1120" height="680" alt="kgbvl3fa" src="https://github.com/user-attachments/assets/cb4b5b35-5f88-4e4d-a18d-97f132c6c76a" />
 
 A desktop audio player for Windows x64 and Linux x86_64, built with Rust, egui and Symphonia. It supports local music libraries, editable playlists, album artwork, synchronized lyrics, themes, and script plugins.
 
