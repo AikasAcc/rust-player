@@ -503,6 +503,20 @@ impl Theme {
             if self.high_contrast { 0.26 } else { 0.13 },
         ));
         visuals.window_stroke.width = 1.0;
+        // Use the theme palette for dividers and icon states too.
+        visuals.widgets.noninteractive.bg_stroke.color = color(blend(
+            self.background,
+            self.text,
+            if self.high_contrast { 0.32 } else { 0.15 },
+        ));
+        visuals.widgets.inactive.fg_stroke.color = color(blend(
+            self.text,
+            self.surface,
+            if self.high_contrast { 0. } else { 0.14 },
+        ));
+        visuals.widgets.hovered.fg_stroke.color = text;
+        visuals.widgets.active.fg_stroke.color = text;
+        visuals.widgets.active.bg_stroke.color = accent;
         visuals.widgets.noninteractive.bg_fill = background;
         visuals.widgets.noninteractive.fg_stroke.color = text;
         visuals.widgets.noninteractive.corner_radius =

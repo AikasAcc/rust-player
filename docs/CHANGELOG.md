@@ -1,5 +1,19 @@
 # Rust Player – Change Log
 
+## v0.13.1
+
+### Playback
+
+- **Match loudness automatically** now remembers a correction for each song across restarts. On first play, it measures five seconds of audible music, then eases into a fixed level. Use **Clear learned levels** to start over.
+- Spotify gets up to 4 dB of extra compensation at low volume. You can adjust **Spotify level** independently. The master volume stays unchanged.
+
+### Spotify and display
+
+- On Windows, connect Spotify from the sidebar and refresh playlists without importing a file. The sidebar shows progress while scanning. Playback and library access depend on the Spotify Web Player.
+- The Spotify playback timer now advances between status updates.
+- Spectrum animations adapt to the display refresh rate. Enable **Limit to 30 FPS** to reduce power use.
+- Refined the header, track details and theme colors.
+
 ## v0.13.0
 
 ## Music and playlists

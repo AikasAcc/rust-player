@@ -160,6 +160,8 @@ pub(crate) struct Embedded {
     pub(crate) detached_path: Option<std::path::PathBuf>,
     pub(crate) playing: bool,
     pub(crate) elapsed: Duration,
+    #[cfg(windows)]
+    position_anchor: Option<(crate::TrackId, Instant)>,
     pub(crate) lastfm: crate::lastfm::Listen,
     pub(crate) tags: Option<crate::library::Media>,
     pub(crate) listened: Duration,
@@ -234,6 +236,10 @@ impl Embedded {
         self.playing = false;
         self.duration = Duration::ZERO;
         self.elapsed = Duration::ZERO;
+        #[cfg(windows)]
+        {
+            self.position_anchor = None;
+        }
         self.listened = Duration::ZERO;
         self.activity_counted = false;
         self.activity_pos = Duration::ZERO;
@@ -256,6 +262,11 @@ impl Embedded {
         }
         (pid != 0).then_some(pid)
     }
+    pub(super) fn widget_id(&self) -> Option<&str> {
+        self.target
+            .strip_prefix(SHELL)
+            .filter(|s| soundcloud(s) || super::youtube::video(s))
+    }
     pub(crate) fn video_id(&self) -> Option<&str> {
         self.target.strip_prefix(SHELL)?.strip_prefix("yt")
     }
@@ -267,16 +278,35 @@ impl Embedded {
         playing: bool,
     ) {
         let delta = elapsed.saturating_sub(self.elapsed);
-        if !self.seek_pending.replace(false)
-            && self.playing
-            && playing
-            && delta <= Duration::from_secs(2)
+        let seeking = self.seek_pending.replace(false);
+        if !playing {
+            self.position_anchor = None;
+        } else if !self.playing
+            || elapsed != self.elapsed
+            || seeking
+            || self.position_anchor.map(|(id, _)| id) != self.row
         {
+            self.position_anchor = self.row.map(|id| (id, Instant::now()));
+        }
+        if !seeking && self.playing && playing && delta <= Duration::from_secs(2) {
             self.listened += delta;
         }
         self.elapsed = elapsed;
         self.duration = duration;
         self.playing = playing;
+    }
+    // Interpolate for display only. Never count predicted time as listening.
+    pub(crate) fn display_position(&self) -> Duration {
+        #[cfg(windows)]
+        if self.spotify
+            && self.playing
+            && !self.duration.is_zero()
+            && let Some((id, at)) = self.position_anchor
+            && self.row == Some(id)
+        {
+            return (self.elapsed + at.elapsed().min(Duration::from_secs(6))).min(self.duration);
+        }
+        self.elapsed
     }
     pub(crate) fn seek(&self, pos: Duration) {
         #[cfg(windows)]
@@ -671,6 +701,27 @@ impl Embedded {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn spotify_clock_interpolates_repeated_reports_without_counting_them() {
+        use super::*;
+        let id = crate::TrackId(8);
+        let mut host = Embedded {
+            spotify: true,
+            row: Some(id),
+            ..Default::default()
+        };
+        let t = Duration::from_secs;
+        host.spotify_progress(t(10), t(90), true);
+        host.position_anchor = Some((id, Instant::now() - t(4)));
+        host.spotify_progress(t(10), t(90), true);
+        assert_eq!(host.display_position().as_secs(), 14);
+        assert_eq!(host.listened, Duration::ZERO);
+        host.spotify_progress(t(2), t(90), true);
+        assert_eq!(host.display_position().as_secs(), 2);
+        host.spotify_progress(t(3), t(90), false);
+        assert_eq!(host.display_position(), t(3));
+    }
     #[test]
     fn video_scrobble_time_excludes_pauses_and_seeks() {
         let mut t = crate::ui_tests::TestPlayer::new();

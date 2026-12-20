@@ -625,7 +625,12 @@ impl Player {
                     let allowed = true;
                     let response = ui.add_enabled_ui(allowed, |ui| {
                         ui.push_id(("seek", id), |ui| {
-                            seek_bar(ui, host.elapsed, host.duration, waveform.as_deref())
+                            seek_bar(
+                                ui,
+                                host.display_position(),
+                                host.duration,
+                                waveform.as_deref(),
+                            )
                         })
                         .inner
                     });
@@ -696,9 +701,12 @@ impl Player {
                 ui.add_space(8.0);
                 let width = (ui.available_width() - 8.0)
                     .min(self.library.spectrum_width.clamp(60, 220) as f32);
-                let (rect, _) =
+                let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
                 self.spectrum_view(ui, rect);
+                if response.hovered() && self.spectrum.fps > 0. {
+                    response.on_hover_text(format!("Spectrum · {:.0} FPS", self.spectrum.fps));
+                }
             }
         });
     }
@@ -751,7 +759,7 @@ impl Player {
         if matches!(self.library.spectrum_mode, Mode::Line | Mode::Oscilloscope) {
             let wave = self.library.spectrum_mode == Mode::Oscilloscope;
             let source: &[f32] = if wave {
-                &self.spectrum.window
+                &self.spectrum.trace
             } else {
                 &self.spectrum.levels
             };
@@ -817,15 +825,13 @@ impl Player {
             }
             return;
         }
-        let interval = Duration::from_secs_f64(
-            1. / if !ctx.input(|i| i.focused) {
-                10.
-            } else if self.library.spectrum_fast {
-                60.
-            } else {
-                30.
-            },
-        );
+        // Let the renderer's swap interval pace the foreground window, including
+        // after moving it to a monitor with a different refresh rate.
+        let interval = if self.library.spectrum_limit_30 {
+            Duration::from_secs_f64(1. / 30.)
+        } else {
+            Duration::ZERO
+        };
         if let Some(last) = self.spectrum_at
             && let Some(remaining) = interval.checked_sub(now.duration_since(last))
             && !remaining.is_zero()
@@ -837,11 +843,13 @@ impl Player {
             .spectrum_at
             .replace(now)
             .map_or(0.0, |at| (now - at).as_secs_f32().min(0.25));
+        self.spectrum.record_frame(seconds);
         let rate = playing.and_then(|p| p.sink.audible_window(&mut self.spectrum.window));
         #[cfg(windows)]
         let rate = rate.or_else(|| self.video_samples());
         match rate {
             Some(_) if self.library.spectrum_mode == visualize::Mode::Oscilloscope => {
+                self.spectrum.animate_trace(seconds);
                 self.spectrum.levels.fill(0.)
             }
             Some(rate) => self.spectrum.analyse(
@@ -854,11 +862,16 @@ impl Player {
             ),
             None => {
                 self.spectrum.window.fill(0.);
+                self.spectrum.animate_trace(seconds);
                 self.spectrum.fall(seconds)
             }
         }
         if active || !self.spectrum.is_silent() {
-            ctx.request_repaint_after(interval);
+            if interval.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(interval);
+            }
         }
     }
 

@@ -561,38 +561,43 @@ pub(super) fn audio_paths(library: &Library) -> Vec<PathBuf> {
 }
 impl crate::Player {
     pub(crate) fn poll_music_services(&mut self, ctx: &eframe::egui::Context) {
-        let yt = &mut self.dialogs.services.accounts[Service::YouTube as usize];
-        if let Some((id, path)) = yt.confirmed_video.take()
-            && let Some((index, list)) =
-                self.library
-                    .playlists
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(_, p)| {
-                        p.service.as_ref().is_some_and(|s| {
-                            s.service == Service::YouTube && s.id == id && !id.is_empty()
+        for provider in [Service::YouTube, Service::Spotify] {
+            let account = &mut self.dialogs.services.accounts[provider as usize];
+            if let Some((id, path)) = account.confirmed_video.take()
+                && let Some((index, list)) =
+                    self.library
+                        .playlists
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(_, p)| {
+                            p.service.as_ref().is_some_and(|s| {
+                                s.service == provider && s.id == id && !id.is_empty()
+                            })
                         })
-                    })
-            && let Some(link) = &mut list.service
-        {
-            if link.fingerprint == Some(fingerprint(&list.tracks)) {
-                list.tracks.push(path);
-                link.fingerprint = Some(fingerprint(&list.tracks));
-                self.library.rebuild_locations();
-                self.views.remove(&index);
-                self.indexing.remove(&index);
-                self.library_generation += 1;
-                self.request_index(index, ctx);
-                self.save();
-            } else {
-                yt.notice = Some("Saved to YouTube Music. Local changes kept.".into());
+                && let Some(link) = &mut list.service
+            {
+                if link.fingerprint == Some(fingerprint(&list.tracks)) {
+                    list.tracks.push(path);
+                    link.fingerprint = Some(fingerprint(&list.tracks));
+                    self.library.rebuild_locations();
+                    self.views.remove(&index);
+                    self.indexing.remove(&index);
+                    self.library_generation += 1;
+                    self.request_index(index, ctx);
+                    self.save();
+                } else {
+                    account.notice = Some(format!(
+                        "Saved to {}. Local changes kept.",
+                        provider.details().0
+                    ));
+                }
             }
-        }
-        if let Some(message) = self.dialogs.services.accounts[Service::YouTube as usize]
-            .notice
-            .take()
-        {
-            self.show_notice(message);
+            if let Some(message) = self.dialogs.services.accounts[provider as usize]
+                .notice
+                .take()
+            {
+                self.show_notice(message);
+            }
         }
         let services = &mut self.dialogs.services;
         let mut revealed = false;
@@ -981,30 +986,32 @@ mod tests {
     }
 
     #[test]
-    fn youtube_confirmed_add_updates_only_unmodified_snapshots() {
-        let mut t = crate::ui_tests::TestPlayer::new();
-        let ctx = t.harness.ctx.clone();
-        let p = t.player();
-        let playlist = &mut p.library.playlists[0];
-        playlist.service = Some(super::super::Link {
-            service: Service::YouTube,
-            id: "PL1".into(),
-            fingerprint: Some(fingerprint(&playlist.tracks)),
-            hidden: false,
-            cover: None,
-            youtube_fallbacks: Default::default(),
-        });
-        let before = playlist.tracks.len();
-        let confirm = |p: &mut crate::Player| {
-            p.dialogs.services.accounts[Service::YouTube as usize].confirmed_video =
-                Some(("PL1".into(), "new.mp3".into()));
-            p.poll_music_services(&ctx);
-        };
-        confirm(p);
-        assert_eq!(p.library.playlists[0].tracks.len(), before + 1);
-        p.library.playlists[0].tracks.push("local.mp3".into());
-        confirm(p);
-        assert_eq!(p.library.playlists[0].tracks.len(), before + 2);
+    fn confirmed_add_updates_only_unmodified_snapshots() {
+        for provider in [Service::YouTube, Service::Spotify] {
+            let mut t = crate::ui_tests::TestPlayer::new();
+            let ctx = t.harness.ctx.clone();
+            let p = t.player();
+            let playlist = &mut p.library.playlists[0];
+            playlist.service = Some(super::super::Link {
+                service: provider,
+                id: "PL1".into(),
+                fingerprint: Some(fingerprint(&playlist.tracks)),
+                hidden: false,
+                cover: None,
+                youtube_fallbacks: Default::default(),
+            });
+            let before = playlist.tracks.len();
+            let confirm = |p: &mut crate::Player| {
+                p.dialogs.services.accounts[provider as usize].confirmed_video =
+                    Some(("PL1".into(), "new.mp3".into()));
+                p.poll_music_services(&ctx);
+            };
+            confirm(p);
+            assert_eq!(p.library.playlists[0].tracks.len(), before + 1);
+            p.library.playlists[0].tracks.push("local.mp3".into());
+            confirm(p);
+            assert_eq!(p.library.playlists[0].tracks.len(), before + 2);
+        }
     }
     #[test]
     fn sync_keeps_duplicate_ids_and_detects_local_edits() {

@@ -2,7 +2,7 @@
 //!
 //! The spectrum reads the samples that are audible right now from a small tap
 //! the decoder fills (see `audio::AudioTrack::audible_window`) and runs a
-//! 2048-point FFT on the UI thread, about 30 times a second while it is shown.
+//! 2048-point FFT on the UI thread, at the rendering cadence while it is shown.
 //! Waveforms decode the whole track once on a worker thread and keep the peaks
 //! in a small file per track, so a track that was seen before draws at once.
 
@@ -90,6 +90,10 @@ pub struct Spectrum {
     hann: Vec<f32>,
     /// Bar heights between 0 and 1.
     pub levels: [f32; BANDS],
+    pub trace: [f32; FFT_SIZE],
+    pub fps: f32,
+    frames: u32,
+    span: f32,
 }
 
 impl Default for Spectrum {
@@ -106,6 +110,10 @@ impl Default for Spectrum {
             im: vec![0.0; FFT_SIZE / 2],
             hann,
             levels: [0.0; BANDS],
+            trace: [0.; FFT_SIZE],
+            fps: 0.,
+            frames: 0,
+            span: 0.,
         }
     }
 }
@@ -114,6 +122,28 @@ impl Spectrum {
     pub fn clear(&mut self) {
         self.window.fill(0.);
         self.levels.fill(0.);
+        self.trace.fill(0.);
+        self.frames = 0;
+        self.span = 0.;
+        self.fps = 0.;
+    }
+    pub fn record_frame(&mut self, dt: f32) {
+        if dt <= 0. {
+            return;
+        }
+        self.frames += 1;
+        self.span += dt;
+        if self.span >= 1. {
+            self.fps = self.frames as f32 / self.span;
+            self.frames = 0;
+            self.span = 0.;
+        }
+    }
+    pub fn animate_trace(&mut self, dt: f32) {
+        let a = 1. - (-dt / 0.008).exp();
+        for (shown, sample) in self.trace.iter_mut().zip(&self.window) {
+            *shown += a * (sample - *shown);
+        }
     }
 
     // Pack even and odd real samples into one half-size complex transform.
@@ -149,9 +179,11 @@ impl Spectrum {
     pub fn analyse(&mut self, rate: u32, seconds: f32) {
         self.real_fft();
         let targets = bands(&self.re, &self.im, rate);
+        // Capture packets arrive more slowly than a high-refresh display.
+        let attack = 1. - (-seconds / 0.009).exp();
         for (level, target) in self.levels.iter_mut().zip(targets) {
             *level = if target >= *level {
-                target
+                *level + (target - *level) * attack
             } else {
                 (*level - FALL_PER_SECOND * seconds).max(target)
             };
@@ -501,6 +533,21 @@ mod tests {
         assert!(loudest.abs_diff(expected) <= 1, "{loudest} vs {expected}");
     }
 
+    #[test]
+    fn spectrum_interpolates_between_audio_packets_at_240_hz() {
+        let mut s = Spectrum::default();
+        for _ in 0..250 {
+            s.record_frame(1. / 240.);
+        }
+        assert!((s.fps - 240.).abs() < 1.);
+        s.window.fill(1.);
+        s.animate_trace(1. / 240.);
+        let first = s.trace[0];
+        s.animate_trace(1. / 240.);
+        assert!(first > 0. && first < s.trace[0] && s.trace[0] < 1.);
+        s.clear();
+        assert_eq!(s.fps, 0.);
+    }
     #[test]
     fn spectrum_lights_the_band_of_the_tone_and_falls_in_silence() {
         let rate = 48_000;

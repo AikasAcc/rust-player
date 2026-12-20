@@ -11,6 +11,8 @@ struct Batch {
     rows: Vec<Row>,
     end: bool,
     total: usize,
+    #[serde(default)]
+    unavailable: usize,
 }
 #[derive(serde::Deserialize)]
 struct Row {
@@ -35,6 +37,7 @@ pub(super) struct Scan {
     end_count: u8,
     lists: Vec<List>,
     seen: HashSet<String>,
+    published: usize,
     songs: BTreeMap<usize, Row>,
 }
 impl Scan {
@@ -83,7 +86,9 @@ impl Scan {
         if self.end_count < 3 {
             return Ok(false);
         }
-        if self.list.is_some() && (self.songs.is_empty() || self.songs.len() + 1 < b.total) {
+        if self.list.is_some()
+            && (self.songs.is_empty() || self.songs.len() + b.unavailable + 1 < b.total)
+        {
             return Err(
                 "Spotify did not load every track. Your saved playlist was kept. Try again.",
             );
@@ -100,7 +105,11 @@ impl Scan {
             // A hidden WebView suspends virtual scrolling. Keep the viewport off the client area.
             v.set_bounds(wry::Rect {
                 position: PhysicalPosition::new(-1400, 0).into(),
-                size: PhysicalSize::new(1200u32, 780u32).into(),
+                size: PhysicalSize::new(
+                    1200u32,
+                    if self.list.is_some() { 2200u32 } else { 780u32 },
+                )
+                .into(),
             })
             .map_err(|_| "Spotify library unavailable.")?;
             v.set_visible(true)
@@ -112,7 +121,14 @@ impl Scan {
             .progress
             .is_some_and(|t| t.elapsed() > Duration::from_secs(22))
         {
-            return Err("Spotify library timed out. Check sign-in and refresh playlists.");
+            if self.list.is_none() && !self.lists.is_empty() {
+                return Err(
+                    "Spotify stopped loading. Showing the playlists found so far. Refresh to retry.",
+                );
+            }
+            return Err(
+                "Spotify stopped responding. Open Spotify to check your sign-in, then refresh.",
+            );
         }
         if let Some(rx) = &self.response
             && let Ok(json) = rx.try_recv()
@@ -124,11 +140,11 @@ impl Scan {
                 return Ok(true);
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(330));
+        ctx.request_repaint_after(Duration::from_millis(140));
         if self.response.is_none()
             && self
                 .last
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(315))
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(125))
         {
             let (tx, rx) = mpsc::channel();
             let wake = ctx.clone();
@@ -197,6 +213,10 @@ impl Player {
         if !valid(&list.id) {
             return;
         }
+        // Preserve the library scroll position while opening an early result.
+        if self.scan.as_ref().is_some_and(|s| s.list.is_none()) {
+            self.resume_catalog = self.scan.take();
+        }
         self.scan = Some(Scan::new(list));
         self.message = "Loading Spotify playlist…".into();
     }
@@ -210,12 +230,30 @@ impl Player {
             account.web_lists.clear();
             self.clear_lists = false;
         }
-        let Some(scan) = &mut self.scan else { return };
         if account.ready.is_some() || account.pending.is_some() || account.job.is_some() {
             return;
         }
+        if self.scan.is_none()
+            && let Some(mut paused) = self.resume_catalog.take()
+        {
+            paused.progress = Some(Instant::now());
+            self.scan = Some(paused);
+        }
+        let Some(scan) = &mut self.scan else { return };
         match scan.poll(frame, ctx) {
-            Ok(false) => {}
+            Ok(false) => {
+                if scan.list.is_none() && scan.lists.len() > scan.published {
+                    for list in &scan.lists[scan.published..] {
+                        if !account.web_lists.iter().any(|old| old.id == list.id) {
+                            account.web_lists.push(list.clone());
+                        }
+                    }
+                    if scan.published == 0 {
+                        account.reveal = true;
+                    }
+                    scan.published = scan.lists.len();
+                }
+            }
             Ok(true) => {
                 self.scan.take().unwrap().finish(account);
                 if self.message == "Loading Spotify playlist…" {
@@ -231,6 +269,11 @@ impl Player {
                 ctx.request_repaint();
             }
         }
+    }
+    pub(crate) fn scan_count(&self) -> usize {
+        self.scan
+            .as_ref()
+            .map_or(0, |s| s.lists.len() + s.songs.len())
     }
     pub(crate) fn scanning(&self) -> bool {
         self.scan.is_some()
@@ -256,6 +299,7 @@ mod tests {
             path: format!("/playlist/{ID}"),
             rows: indices.iter().copied().map(row).collect(),
             total: 4,
+            unavailable: 0,
             end: true,
         }
     }
@@ -312,6 +356,30 @@ mod tests {
                 .0,
             "/track/0VjIjW4GlUZAMYd2vXMi3b"
         );
+    }
+    #[test]
+    fn opening_an_early_result_keeps_the_library_scan() {
+        let mut p = Player::default();
+        p.refresh_library();
+        p.load_playlist(List {
+            id: ID.into(),
+            ..Default::default()
+        });
+        assert!(p.resume_catalog.as_ref().unwrap().list.is_none());
+        assert_eq!(p.scan.unwrap().list.unwrap().id, ID);
+    }
+    #[test]
+    fn unplayable_rows_do_not_block_a_complete_playlist() {
+        let mut scan = Scan::new(List {
+            id: ID.into(),
+            ..Default::default()
+        });
+        for n in 0..4 {
+            let mut page = batch(&[2, 4]);
+            page.unavailable = 1;
+            assert_eq!(scan.accept(page).unwrap(), n == 3);
+        }
+        assert_eq!(scan.songs.len(), 2);
     }
     #[test]
     fn truncated_load_cannot_replace_saved_playlist() {

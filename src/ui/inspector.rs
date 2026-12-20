@@ -49,7 +49,14 @@ impl Player {
                             ui.painter().hline(
                                 rect.left() + 4.0..=rect.right() - 4.0,
                                 rect.bottom() - 1.,
-                                egui::Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, ink),
+                                egui::Stroke::new(
+                                    if selected { 2.0_f32 } else { 1.0_f32 },
+                                    if selected {
+                                        ui.visuals().selection.stroke.color
+                                    } else {
+                                        ink
+                                    },
+                                ),
                             );
                         }
                         if response.clicked() {
@@ -86,9 +93,7 @@ impl Player {
                 .min(ui.available_height() * share)
                 .clamp(1.0, 300.0);
             egui::Frame::new()
-                .fill(ui.visuals().faint_bg_color)
-                .corner_radius(5)
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::symmetric(0, 8))
                 .show(ui, |ui| {
                     let cover_edge = cover_edge.min(ui.available_width());
                     if let Some(artwork) = playing.cover() {
@@ -98,6 +103,7 @@ impl Player {
                                 artwork.texture.id(),
                                 size * (cover_edge / size.x.max(size.y)),
                             ))
+                            .corner_radius(6)
                             .sense(egui::Sense::click()),
                         );
                         if response.double_clicked() {
@@ -119,12 +125,23 @@ impl Player {
                         );
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(&playing.media.title).strong().size(16.0));
+                    ui.add(
+                        egui::Label::new(RichText::new(&playing.media.title).strong().size(17.0))
+                            .truncate(),
+                    )
+                    .on_hover_text(&playing.media.title);
                     if !playing.media.artist.is_empty() {
-                        ui.label(RichText::new(&playing.media.artist).size(13.5));
+                        ui.add(
+                            egui::Label::new(RichText::new(&playing.media.artist).size(14.))
+                                .truncate(),
+                        )
+                        .on_hover_text(&playing.media.artist);
                     }
                     if !playing.media.album.is_empty() {
-                        ui.weak(&playing.media.album);
+                        ui.add(
+                            egui::Label::new(RichText::new(&playing.media.album).weak()).truncate(),
+                        )
+                        .on_hover_text(&playing.media.album);
                     }
                 });
         }

@@ -2,18 +2,18 @@
 
 A desktop music player for **Windows x64** and **Linux x86_64**. Play local files and Jellyfin libraries, search music services, and keep songs from different sources in one queue.
 
-[Latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [What's new in v0.13.0](docs/RELEASE-NOTES-0.13.0.md) · [Audio settings](#audio-output) · [Themes](#themes) · [Troubleshooting](#known-limits-and-troubleshooting)
+[Latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [What's new in v0.13.1](docs/RELEASE-NOTES-0.13.1.md) · [Audio settings](#audio-output) · [Themes](#themes) · [Troubleshooting](#known-limits-and-troubleshooting)
 
 <img width="1120" alt="Rust Player desktop interface" src="https://github.com/user-attachments/assets/cb4b5b35-5f88-4e4d-a18d-97f132c6c76a" />
 
 ## Downloads
 
-| Platform | v0.13.0 | Getting started |
+| Platform | v0.13.1 | Getting started |
 | --- | --- | --- |
-| Windows 10 and 11 | [Portable ZIP](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-Windows-x64.zip) | Extract the archive and run `rust-player.exe`. |
-| Linux x86_64 (preview) | [AppImage](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-linux-x86_64.AppImage) · [tar.gz](https://github.com/AikasAcc/rust-player/releases/download/v0.13.0/Rust-Player-v0.13.0-linux-x86_64.tar.gz) | Make the AppImage executable or unpack the archive. See [Linux setup](#linux-preview). |
+| Windows 10 and 11 | [Portable ZIP](https://github.com/AikasAcc/rust-player/releases/download/v0.13.1/Rust-Player-v0.13.1-Windows-x64.zip) | Extract the archive and run `rust-player.exe`. |
+| Linux x86_64 (preview) | [AppImage](https://github.com/AikasAcc/rust-player/releases/download/v0.13.1/Rust-Player-v0.13.1-linux-x86_64.AppImage) · [tar.gz](https://github.com/AikasAcc/rust-player/releases/download/v0.13.1/Rust-Player-v0.13.1-linux-x86_64.tar.gz) | Make the AppImage executable or unpack the archive. See [Linux setup](#linux-preview). |
 
-The [release page](https://github.com/AikasAcc/rust-player/releases/tag/v0.13.0) includes SHA-256 checksums. The Windows executable is unsigned and may trigger SmartScreen. [Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
+The [release page](https://github.com/AikasAcc/rust-player/releases/tag/v0.13.1) includes SHA-256 checksums. The Windows executable is unsigned and may trigger SmartScreen. [Code signing policy](docs/CODE-SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
 
 ## Start listening
 
@@ -323,7 +323,7 @@ Native DSD without DoP, ASIO output, and video backgrounds are outside this buil
 are decoded to PCM unless DoP is on, and WavPack `.wv` files play with the limits described under
 [Audio output](#audio-output). CUE support covers external single-file and multi-file
 sheets plus embedded `CUESHEET` text in FLAC; a binary FLAC CUEDATA block is not read.
-`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.13.0.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
+`cargo test` includes [headless UI tests](docs/TESTING.md#headless-ui-tests) that run the whole player without a window, a sound device or the internet. See the [manual regression checklist](docs/TESTING.md), [release notes](docs/RELEASE-NOTES-0.13.1.md), [release workflow (Windows PC only)](docs/RELEASE-WORKFLOW.md), and [completion report](docs/COMPLETION-REPORT.md).
 
 [![Star History Chart](https://api.star-history.com/svg?repos=AikasAcc/rust-player&type=Date)](https://star-history.com/#AikasAcc/rust-player&Date)
 

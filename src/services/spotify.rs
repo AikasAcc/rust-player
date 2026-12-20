@@ -114,19 +114,24 @@ impl Account {
     pub(super) fn sign_in(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
-                !self.client.is_empty(),
+                valid_id(&self.client),
                 egui::Button::new("Sign in with Spotify"),
             )
             .clicked()
         {
             self.begin_login(Service::Spotify, ui);
         }
-        if self.client.is_empty() {
-            ui.weak(
-                "This build has no Spotify app registration. Import an account export instead.",
-            );
-        }
-        ui.weak("Sign-in imports playlists only. Web Player playback is separate. Personal apps require a Premium app owner.");
+        ui.collapsing("Playlist editing setup", |ui| {
+            ui.label("Optional Spotify API access for direct saves. Web Player sign-in works separately.");
+            ui.hyperlink_to("Spotify Dashboard", "https://developer.spotify.com/dashboard");
+            ui.label("Redirect URI");
+            ui.code(auth::REDIRECT);
+            ui.add(egui::TextEdit::singleline(&mut self.client).hint_text("Client ID").char_limit(32));
+            if ui.add_enabled(valid_id(&self.client), egui::Button::new("Remember client ID")).clicked() && let Err(e)=crate::library::save_json(&self.client,&spotify_id_path()) {
+                self.message=format!("Could not save client ID: {e}");
+            }
+            ui.weak("Personal apps require a Premium app owner. Never enter a client secret.");
+        });
     }
 }
 fn image_key(key: &str) -> bool {

@@ -261,11 +261,23 @@ impl Player {
                 "Overlap tracks on automatic changes and skips. Use Shared output for mixed playlists.",
             )
             .changed();
-        let levels=ui.checkbox(&mut self.library.match_levels,"Match loudness automatically").on_hover_text("Estimates average loudness during playback. Web players need Windows process audio capture. Maximum volume and bit-perfect output are respected.").changed();
+        let levels=ui.checkbox(&mut self.library.match_levels,"Match loudness automatically").on_hover_text("Learns a fixed correction from 5 seconds of audible music and remembers it for future plays. Web players need Windows process audio capture. Maximum volume and bit-perfect output are respected.").changed();
+        let spotify_changed = cfg!(windows) && self.library.match_levels && ui.add(egui::Slider::new(&mut self.library.spotify_trim_db, -6..=12).text("Spotify level").suffix(" dB")).on_hover_text("Adjust Spotify relative to other sources. 0 dB uses automatic matching alone. Volume is capped at 100%.").changed();
         if self.library.crossfade_seconds > 0 {
             ui.weak("Web transitions depend on buffering. Spotify to Spotify fades out and back in without overlap.");
         }
-        changed || fade || levels || old_repeat != self.library.repeat
+        let cleared = self.library.match_levels
+            && !self.library.song_levels.is_empty()
+            && ui
+                .button(format!(
+                    "Clear learned levels ({})",
+                    self.library.song_levels.len()
+                ))
+                .clicked();
+        if cleared {
+            self.clear_song_levels();
+        }
+        changed || fade || levels || cleared || spotify_changed || old_repeat != self.library.repeat
     }
 }
 

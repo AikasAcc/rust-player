@@ -884,7 +884,7 @@ pub struct Library {
     #[serde(default)]
     pub spectrum_mode: crate::visualize::Mode,
     #[serde(default)]
-    pub spectrum_fast: bool,
+    pub spectrum_limit_30: bool,
     #[serde(default)]
     pub spectrum_smooth: bool,
     #[serde(default)]
@@ -898,6 +898,10 @@ pub struct Library {
     pub crossfade_seconds: u8,
     #[serde(default)]
     pub match_levels: bool,
+    #[serde(default = "spotify_trim_default")]
+    pub spotify_trim_db: i8,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub song_levels: std::collections::BTreeMap<String, f32>,
     /// Where the sidebar, the queue panel and the controls sit.
     pub layout: crate::layout::Layout,
     /// Free layout of dockable panels; `None` keeps the fixed areas above.
@@ -923,6 +927,9 @@ pub struct Library {
     pub artwork_urls: HashMap<PathBuf, String>,
 }
 
+fn spotify_trim_default() -> i8 {
+    4
+}
 impl Default for Library {
     fn default() -> Self {
         Self {
@@ -993,13 +1000,15 @@ impl Default for Library {
             spectrum_width: 150,
             spectrum_color: None,
             spectrum_mode: Default::default(),
-            spectrum_fast: false,
+            spectrum_limit_30: false,
             spectrum_smooth: false,
             reduce_motion: false,
             window_corners: Default::default(),
             waveform_seekbar: false,
             crossfade_seconds: 0,
             match_levels: false,
+            spotify_trim_db: spotify_trim_default(),
+            song_levels: Default::default(),
             layout: Default::default(),
             dock: None,
             playlists: vec![Playlist {

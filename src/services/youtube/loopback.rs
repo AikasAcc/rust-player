@@ -73,7 +73,7 @@ fn stereo_peaks_span_packets_and_stay_bounded() {
     assert!(window.levels.iter().all(|v| *v == 0));
 }
 
-pub(super) struct Tap(Arc<Samples>);
+pub(super) struct Tap(Arc<Samples>, pub(super) u32);
 impl Tap {
     pub(super) fn new(pid: u32) -> Self {
         let data = Arc::new(Mutex::new(Window::default()));
@@ -87,7 +87,7 @@ impl Tap {
                 }
             }
         });
-        Self(data)
+        Self(data, pid)
     }
     pub(super) fn read(&self, out: &mut [f32]) -> Option<u32> {
         out.copy_from_slice(&self.0.try_lock().ok()?.samples);

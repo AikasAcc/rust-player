@@ -69,7 +69,7 @@ impl Player {
         let media = media.or_else(|| {
             let host = &self.dialogs.services.embedded;
             let song = crate::stream::media(self.video_path(host.row?)?)?;
-            let elapsed = host.elapsed;
+            let elapsed = host.display_position();
             let duration = host.duration;
             let art = self
                 .video_large_art(root)

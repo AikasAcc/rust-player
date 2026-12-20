@@ -283,6 +283,9 @@ impl Player {
             self.dialogs.services.embedded.play(key, id);
         }
         self.update_embedded_metadata(id, ctx);
+        if self.library.match_levels {
+            self.tick_levels(ctx);
+        }
     }
     pub(crate) fn update_embedded_metadata(&mut self, id: TrackId, ctx: &egui::Context) {
         self.dialogs.services.embedded.tags =
@@ -769,17 +772,23 @@ impl Player {
         #[cfg(windows)]
         {
             let tap = &mut self.dialogs.services.youtube.tap;
-            if (self.library.spectrum || self.library.waveform_seekbar || self.library.match_levels)
+            if (self.library.spectrum
+                || self.library.waveform_seekbar
+                || (self.library.match_levels
+                    && host
+                        .row
+                        .is_some_and(|id| self.dialogs.levels.needs_samples(id))))
                 && host.row.is_some()
                 && host.playing
                 && !crate::credentials::sandboxed()
             {
-                if tap.is_none()
-                    && let Some(pid) = host
-                        .browser_pid()
-                        .or_else(|| self.dialogs.services.spotify_player.browser_pid())
-                {
-                    *tap = Some(loopback::Tap::new(pid));
+                let pid = if host.spotify {
+                    self.dialogs.services.spotify_player.browser_pid()
+                } else {
+                    host.browser_pid()
+                };
+                if tap.as_ref().map(|t| t.1) != pid {
+                    *tap = pid.map(loopback::Tap::new);
                 }
             } else {
                 *tap = None;

@@ -508,9 +508,9 @@ impl Account {
                             std::sync::Arc::make_mut(ids).insert(id.to_owned());
                         }
                         self.confirmed_video = Some((list.id, path));
-                        format!("Added to YouTube Music · {}", list.name)
+                        format!("Added to {} · {}", s.details().0, list.name)
                     }
-                    Err(error) => format!("YouTube Music could not save the song. {error}"),
+                    Err(error) => format!("{} could not save the song. {error}", s.details().0),
                 };
                 self.notice = Some(self.message.clone());
             }

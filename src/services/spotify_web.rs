@@ -85,6 +85,7 @@ pub(crate) struct Player {
     first_position: Option<u64>,
     last_volume: Option<f32>,
     scan: Option<library::Scan>,
+    resume_catalog: Option<library::Scan>,
     clear_lists: bool,
     view: Option<WebView>,
     pub active: bool,
@@ -94,6 +95,7 @@ pub(crate) struct Player {
     pub status: Status,
     pub message: String,
     pub input: String,
+    browse_track: Option<String>,
     pending: Option<(String, Instant)>,
     poll: Option<Instant>,
     response: Option<mpsc::Receiver<String>>,
@@ -137,11 +139,31 @@ impl Player {
         self.message.clear();
         self.shown = target.is_none();
         self.auto_hide = !self.active || !self.status.signed;
+        self.browse_track = None;
         self.pending = target.map(|p| (p, Instant::now()));
+    }
+    // Open the track for a manual save without sending a play command.
+    pub(crate) fn browse_for_save(&mut self, id: &str) {
+        if let Some(route) = path(&format!("spotify:track:{id}")) {
+            self.request("");
+            self.browse_track = Some(route);
+        }
     }
     pub fn request_input(&mut self) {
         if !self.input.trim().is_empty() {
             self.request(&self.input.clone());
+        }
+    }
+    pub(crate) fn connect_library(&mut self) {
+        if self.active && self.status.signed {
+            self.refresh_library();
+        } else {
+            self.request("");
+        }
+    }
+    pub(crate) fn refresh_library(&mut self) {
+        if self.scan.is_none() {
+            self.scan = Some(library::Scan::default());
         }
     }
     pub(crate) fn refresh_button(&mut self, ui: &mut egui::Ui) {
@@ -150,7 +172,7 @@ impl Player {
                 .add_enabled(self.scan.is_none(), egui::Button::new("Refresh playlists"))
                 .clicked()
         {
-            self.scan = Some(library::Scan::default());
+            self.refresh_library();
         }
     }
     pub fn setup(&mut self, ui: &mut egui::Ui) {
@@ -242,6 +264,7 @@ impl Player {
     fn update(&mut self, s: Status) {
         if s.login && !self.status.login {
             self.scan = None;
+            self.resume_catalog = None;
             self.clear_lists = true;
             self.shown = true;
             self.auto_hide = true;
@@ -249,7 +272,7 @@ impl Player {
         }
         if s.signed && self.auto_hide {
             self.scan = Some(library::Scan::default());
-            self.shown = false;
+            self.shown = self.browse_track.is_some();
             self.auto_hide = false;
             self.message.clear();
             if let Some((p, t)) = &mut self.pending {
@@ -434,19 +457,17 @@ impl Player {
     ) {
         if self.requested {
             self.requested = false;
-            let dest = self
-                .pending
+            let route = self
+                .browse_track
                 .as_ref()
-                .map_or_else(|| HOME.to_owned(), |(p, _)| format!("{HOME}{p}"));
+                .or_else(|| self.pending.as_ref().map(|(p, _)| p));
+            let dest = route.map_or_else(|| HOME.to_owned(), |p| format!("{HOME}{p}"));
             self.response = None;
             self.poll = None;
             self.status = Status::default();
             if let Some(v) = &self.view {
-                let already_open = v
-                    .url()
-                    .ok()
-                    .is_some_and(|url| path(&url) == self.pending.as_ref().map(|(p, _)| p.clone()));
-                if self.pending.is_some() && !already_open && v.load_url(&dest).is_err() {
+                let already_open = v.url().ok().is_some_and(|url| path(&url).as_ref() == route);
+                if route.is_some() && !already_open && v.load_url(&dest).is_err() {
                     self.message = "Could not load Spotify.".into();
                 }
             } else if !crate::credentials::sandboxed() {
@@ -532,7 +553,11 @@ impl Player {
             }
             self.poll = Some(Instant::now());
         }
-        ctx.request_repaint_after(interval);
+        if host.spotify && host.playing && ctx.input(|i| i.focused) {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else {
+            ctx.request_repaint_after(interval);
+        }
         let mut area = None;
         if self.shown {
             let mut open = true;
@@ -544,6 +569,9 @@ impl Player {
                     ui.horizontal(|ui| {
                         if ui.button("Hide Spotify").clicked() {
                             self.shown = false;
+                        }
+                        if self.browse_track.is_some() {
+                            ui.label("Use Spotify’s ••• menu → Add to playlist.");
                         }
                         ui.weak(
                             v.url()
@@ -566,6 +594,13 @@ impl Player {
                     }
                 });
             self.shown &= open;
+            if !self.shown
+                && self.browse_track.take().is_some()
+                && self.status.signed
+                && self.scan.is_none()
+            {
+                self.scan = Some(library::Scan::default());
+            }
         }
         // Keep a desktop viewport so the responsive player retains its volume slider.
         // The WebView is a child, clipped by the Rust Player window.
@@ -678,6 +713,18 @@ mod tests {
             assert!(!allowed(bad))
         }
         assert!(path(&format!("{HOME}/track/{id}'")).is_none());
+    }
+    #[test]
+    fn saving_does_not_request_playback() {
+        let mut p = Player::default();
+        p.browse_for_save("bad");
+        assert!(!p.requested);
+        p.browse_for_save("0VjIjW4GlUZAMYd2vXMi3b");
+        p.update(Status {
+            signed: true,
+            ..Default::default()
+        });
+        assert!(p.shown && p.browse_track.is_some() && p.pending.is_none());
     }
     #[test]
     fn hide_only_after_login() {

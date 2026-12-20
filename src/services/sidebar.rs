@@ -38,6 +38,7 @@ impl Player {
             let mut manage = false;
             let account = &self.dialogs.services.accounts[i];
             if service != Service::YouTube
+                && !(cfg!(windows) && service == Service::Spotify)
                 && account.web_lists.is_empty()
                 && account.lists.lists.is_empty()
                 && account.token.is_empty()
@@ -247,6 +248,19 @@ impl Player {
                             }
                         });
                     }
+                    #[cfg(windows)]
+                    if service == Service::Spotify
+                        && account.web_lists.is_empty()
+                        && account.token.is_empty()
+                        && account.job.is_none()
+                        && !self.dialogs.services.spotify_player.scanning()
+                        && ui
+                            .small_button("Connect Spotify")
+                            .on_hover_text("Sign in to load playlists directly from Spotify")
+                            .clicked()
+                    {
+                        self.dialogs.services.spotify_player.connect_library();
+                    }
                     if !hidden.is_empty() || !hidden_remote.is_empty() {
                         ui.menu_button(
                             format!("Hidden ({})", hidden.len() + hidden_remote.len()),
@@ -268,7 +282,6 @@ impl Player {
                     } else if !any && account.job.is_none() {
                         #[cfg(windows)]
                         if service == Service::Spotify {
-                            manage |= ui.small_button("Connect Spotify").clicked();
                             bulk = ui
                                 .small_button("Import playlists…")
                                 .on_hover_text("Spotify Account Data ZIP, Playlist JSON or CSV")
@@ -294,10 +307,20 @@ impl Player {
                         }
                     }
                     #[cfg(windows)]
+                    if service == Service::Spotify && !account.web_lists.is_empty() {
+                        self.dialogs.services.spotify_player.refresh_button(ui);
+                    }
+                    #[cfg(windows)]
                     if service == Service::Spotify
                         && self.dialogs.services.spotify_player.scanning()
                     {
-                        ui.spinner();
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            let count = self.dialogs.services.spotify_player.scan_count();
+                            if count > 0 {
+                                ui.weak(format!("{count} found"));
+                            }
+                        });
                     }
                     if account.job.is_some() {
                         ui.spinner();
@@ -425,6 +448,21 @@ mod tests {
     }
 
     #[test]
+    fn spotify_web_lists_show_without_an_import_or_api_token() {
+        let mut t = crate::ui_tests::TestPlayer::new();
+        let a = &mut t.player().dialogs.services.accounts[0];
+        a.web_lists.push(super::super::List {
+            id: "a".repeat(22),
+            name: "Web mix".into(),
+            ..Default::default()
+        });
+        a.reveal = true;
+        t.settle();
+        assert!(t.has("Web mix"));
+        assert!(!t.player().dialogs.services.open);
+    }
+
+    #[test]
     fn spotify_login_reveals_likes_and_catalog_without_browser_panel() {
         let mut t = crate::ui_tests::TestPlayer::new();
         let a = &mut t.player().dialogs.services.accounts[0];
@@ -444,7 +482,7 @@ mod tests {
     fn connect_opens_native_dialog_without_key_fields() {
         let mut t = crate::ui_tests::TestPlayer::new();
         t.settle();
-        assert!(!t.has("▾   Spotify"));
+        assert_eq!(t.has("▾   Spotify") || t.has("▸   Spotify"), cfg!(windows));
         assert!(!t.has("▾   SoundCloud"));
         assert!(t.has("▾   YouTube Music") || t.has("▸   YouTube Music"));
         t.player().dialogs.services.open = true;

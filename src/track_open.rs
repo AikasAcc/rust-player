@@ -681,6 +681,14 @@ impl Player {
         // The file opened, so a "Missing" mark from an earlier scan is stale.
         self.clear_missing(id);
         self.show_track(id, sink, ctx);
+        if !overlap {
+            if self.library.match_levels {
+                self.tick_levels(ctx);
+            }
+            if let Some(playing) = &self.playing {
+                playing.sink.set_volume(self.effective_volume());
+            }
+        }
         if play && let Some(playing) = &self.playing {
             playing.sink.play();
         }

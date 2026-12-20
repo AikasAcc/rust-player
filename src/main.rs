@@ -4361,7 +4361,10 @@ impl Player {
         // draw the spectrum even when their settings are enabled.
         let visible = self.spectrum_pass == ctx.cumulative_pass_nr();
         if let Some(playing) = &self.playing {
-            playing.sink.set_tap(visible || self.library.match_levels);
+            playing.sink.set_tap(
+                visible
+                    || (self.library.match_levels && self.dialogs.levels.needs_samples(playing.id)),
+            );
         }
         if !visible && self.spectrum_at.take().is_some() {
             self.spectrum.clear();

@@ -752,16 +752,17 @@ fn add_song(rows: &mut Vec<Hit>, item: &Value) {
 fn thumbnail(item: &Value) -> Option<PathBuf> {
     thumbnail_from(&item["thumbnail"])
 }
-fn youtube_destinations(
+fn remote_destinations(
+    service: super::Service,
+    idx: usize,
     ui: &mut egui::Ui,
     account: &crate::services::Account,
-    video: String,
-    selection: &mut Option<(String, crate::services::List)>,
+    selection: &mut Option<(usize, super::Service, crate::services::List)>,
 ) -> usize {
     if account.token.is_empty() || account.lists.lists.is_empty() {
         return 0;
     }
-    ui.strong("YouTube Music");
+    ui.strong(service.details().0);
     let mut count = 0;
     for list in &account.lists.lists {
         if list.id.is_empty() {
@@ -771,11 +772,14 @@ fn youtube_destinations(
         let row = ui
             .push_id(&list.id, |ui| {
                 ui.add_enabled(account.job.is_none(), egui::Button::new(&list.name))
-                    .on_hover_text("Save directly to your YouTube account")
+                    .on_hover_text(format!(
+                        "Save directly to your {} account",
+                        service.details().0
+                    ))
             })
             .inner;
         if row.clicked() {
-            *selection = Some((video.clone(), list.clone()));
+            *selection = Some((idx, service, list.clone()));
             ui.close();
         }
     }
@@ -1404,8 +1408,10 @@ impl Player {
         let mut play = None;
         let mut play_album = false;
         let mut add = None;
-        let account = &mut self.dialogs.services.accounts[super::Service::YouTube as usize];
+        let accounts = &mut self.dialogs.services.accounts;
         let mut remote_add = None;
+        #[cfg(windows)]
+        let mut save_web = None;
         let mut artist = None;
         let mut open = true;
         let focused = matches!(d.section, Section::Artist { .. });
@@ -1726,8 +1732,20 @@ impl Player {
                                     ui.strong("Add to playlist");
                                     egui::ScrollArea::vertical().max_height(250.).show(ui, |ui| {
                                         let mut count = 0;
-                                        if let Some(video) = direct(source) {
-                                            count += youtube_destinations(ui, account, video, &mut remote_add);
+                                        if direct(source).is_some() {
+                                            count += remote_destinations(super::Service::YouTube,idx,ui,&accounts[super::Service::YouTube as usize],&mut remote_add);
+                                        } else if crate::services::native::spotify_track(&r.path).is_some() {
+                                            let sp = &accounts[super::Service::Spotify as usize];
+                                            count += remote_destinations(super::Service::Spotify,idx,ui,sp,&mut remote_add);
+                                            if sp.token.is_empty() || sp.lists.lists.is_empty() {
+                                                #[cfg(windows)]
+                                                if ui.button("Save in Spotify…").on_hover_text("Choose the playlist in Spotify Web Player").clicked() {
+                                                    save_web=crate::services::native::spotify_track(&r.path);
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                ui.strong("Local playlists");
+                                            }
                                         }
                                         for (i,p) in self.library.playlists.iter().enumerate() {
                                             if p.smart_query.is_some() || p.album_list || p.service.is_some()
@@ -1892,6 +1910,11 @@ impl Player {
                         }
                     });
             });
+        #[cfg(windows)]
+        if let Some(id) = save_web {
+            self.dialogs.services.spotify_player.browse_for_save(&id);
+            return;
+        }
         if let Some((key, name)) = artist {
             d.open_artist(ctx, key, name);
             d.sp_play = d.spotify && play_album;
@@ -1950,16 +1973,17 @@ impl Player {
 
             let id = d.playing[idx].id;
             self.start(id, ctx);
-        } else if let Some((video, list)) = remote_add {
-            let Some(path) = d
-                .rows
-                .iter()
-                .find(|r| direct(stream::url(&r.path)).as_ref() == Some(&video))
-                .map(Hit::playlist_path)
-            else {
-                return;
+        } else if let Some((idx, service, list)) = remote_add {
+            let r = &d.rows[idx];
+            let key = match service {
+                super::Service::Spotify => crate::services::native::spotify_track(&r.path),
+                super::Service::YouTube => direct(stream::url(&r.path)),
+                _ => None,
             };
-            let client = account.api(super::Service::YouTube);
+            let Some(video) = key else { return };
+            let path = r.playlist_path();
+            let account = &mut accounts[service as usize];
+            let client = account.api(service);
             account.run(ctx, move || {
                 let result = client
                     .edit(&list, crate::services::Edit::Add(video), &[])

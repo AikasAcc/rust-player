@@ -579,7 +579,7 @@ impl Player {
                                     .changed();
                             }
                             changed |= ui
-                                .checkbox(&mut self.library.spectrum_fast, "60 FPS")
+                                .checkbox(&mut self.library.spectrum_limit_30, "Limit to 30 FPS").on_hover_text("Off follows the display refresh rate even when the window is unfocused. Enable to save power.")
                                 .changed();
                             if self.library.spectrum_mode != Mode::Oscilloscope {
                                 changed |= ui
