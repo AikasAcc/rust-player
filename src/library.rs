@@ -841,7 +841,7 @@ pub struct Library {
     /// Group-header expression for all playlists; empty keeps the built-in
     /// album headers.
     pub group_format: String,
-    /// Window title while a track is loaded; empty keeps "Rust Player".
+    /// Window title while a track is loaded; empty shows the song and artist.
     pub window_title_format: String,
     /// System-wide hotkeys; empty by default.
     pub global_hotkeys: Vec<crate::hotkeys::Binding>,
@@ -900,6 +900,14 @@ pub struct Library {
     pub match_levels: bool,
     #[serde(default = "spotify_trim_default")]
     pub spotify_trim_db: i8,
+    pub spotify_mute_ads: bool,
+    #[serde(default)]
+    pub header_name: String,
+    #[serde(default)]
+    pub app_icon: String,
+    // Preserve additional settings when a newer profile is opened.
+    #[serde(flatten)]
+    extra_settings: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub song_levels: std::collections::BTreeMap<String, f32>,
     /// Where the sidebar, the queue panel and the controls sit.
@@ -1008,6 +1016,10 @@ impl Default for Library {
             crossfade_seconds: 0,
             match_levels: false,
             spotify_trim_db: spotify_trim_default(),
+            spotify_mute_ads: true,
+            header_name: String::new(),
+            app_icon: String::new(),
+            extra_settings: Default::default(),
             song_levels: Default::default(),
             layout: Default::default(),
             dock: None,
@@ -1962,6 +1974,16 @@ mod view_format_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_settings_keep_newer_profile_values() {
+        let saved = serde_json::json!({"header_name":"example","youtube_quality":1080,"spotify_mute_ads":false});
+        let library: Library = serde_json::from_value(saved.clone()).unwrap();
+        let exported = serde_json::to_value(&library).unwrap();
+        for field in ["header_name", "youtube_quality", "spotify_mute_ads"] {
+            assert_eq!(exported[field], saved[field]);
+        }
+    }
 
     #[cfg(windows)]
     #[test]

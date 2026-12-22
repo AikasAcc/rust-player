@@ -12,6 +12,7 @@ mod audio_ui;
 mod background;
 #[cfg(test)]
 mod benchmarks;
+mod branding;
 mod cd;
 mod convert;
 mod credentials;
@@ -315,6 +316,7 @@ mod queue_title_tests {
 }
 
 struct ThemeDraft {
+    branding: branding::Draft,
     theme: theme::Theme,
     font: Option<PathBuf>,
     font_error: String,
@@ -3617,6 +3619,11 @@ impl Player {
     /// the first entry in the current sort order.
     fn start_playlist(&mut self, list: usize, ctx: &egui::Context) {
         if let Some(id) = self.playlist_first(list) {
+            // Starting a shuffled playlist is a fresh queue. A plain skip
+            // retains its existing permutation.
+            if self.library.shuffle && self.video_path(id).is_some_and(services::web_track) {
+                self.plan(id);
+            }
             self.start(id, ctx);
         }
     }
@@ -3894,10 +3901,10 @@ impl Player {
             let state = &self.dialogs.services.spotify_player.status;
             if let Some(id) = self.spotify_queue_row() {
                 return taskbar::Buttons {
-                    previous: !state.ad && self.adjacent_embed_track(id, -1).is_some(),
-                    next: !state.ad && self.adjacent_embed_track(id, 1).is_some(),
-                    can_play: state.toggle,
-                    playing: state.playing,
+                    previous: self.adjacent_embed_track(id, -1).is_some(),
+                    next: self.adjacent_embed_track(id, 1).is_some(),
+                    can_play: self.dialogs.services.spotify_player.can_toggle(),
+                    playing: self.dialogs.services.spotify_player.transport_playing(),
                     shuffle: self.library.shuffle,
                 };
             }
@@ -4002,8 +4009,7 @@ impl Player {
 }
 
 impl Player {
-    /// The window title from Settings → Columns while a track is loaded;
-    /// "Rust Player" otherwise or when no format is set.
+    /// The OS title is independent of the custom header label.
     fn update_window_title(&mut self, ctx: &egui::Context) {
         let format = self.library.window_title_format.trim();
         let title = self
@@ -4022,7 +4028,25 @@ impl Player {
                 Some(self.formats.get(format).format(&fields))
             })
             .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| "Rust Player".into());
+            .unwrap_or_else(|| {
+                let host = &self.dialogs.services.embedded;
+                #[cfg(windows)]
+                if host.spotify {
+                    let web = &self.dialogs.services.spotify_player;
+                    if web.status.ad {
+                        return "Advertisement".into();
+                    }
+                    if let Some(s) = web.now() {
+                        return branding::song_title(&s.title, &s.artist);
+                    }
+                }
+                host.tags
+                    .as_ref()
+                    .filter(|_| host.row.is_some())
+                    .or_else(|| self.playing.as_ref().map(|p| &p.media))
+                    .map(|m| branding::song_title(&m.title, &m.artist))
+                    .unwrap_or_else(|| "Rust Player".into())
+            });
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
@@ -4096,6 +4120,10 @@ impl eframe::App for Player {
                 self.dialogs.services.web_open = false;
             }
             self.dialogs.services.open = false;
+        }
+        #[cfg(windows)]
+        {
+            self.dialogs.services.spotify_player.mute_ads = self.library.spotify_mute_ads;
         }
         self.dialogs.services.sync_widgets(
             _frame,
@@ -4281,9 +4309,16 @@ impl Player {
             && let Some(id) = self.dialogs.services.embedded.row
         {
             self.account_audio(true);
+            #[cfg(windows)]
+            let was_spotify = self.dialogs.services.embedded.spotify;
             self.dialogs.services.embedded.close();
             if let Some(next) = self.adjacent_embed_track(id, 1) {
                 self.start(next, ctx);
+            } else {
+                #[cfg(windows)]
+                if was_spotify {
+                    self.dialogs.services.spotify_player.close();
+                }
             }
         }
         self.sync_video_state();
@@ -5539,6 +5574,7 @@ fn main() -> eframe::Result {
         .name("library-startup".into())
         .spawn(load);
     let viewport = egui::ViewportBuilder::default()
+        .with_icon(branding::startup_icon(&paths::data_dir().folder))
         // Windows draws its own title bar; other systems keep their window frame.
         .with_decorations(!cfg!(windows))
         .with_inner_size([1120.0, 680.0])
@@ -5583,6 +5619,7 @@ fn main() -> eframe::Result {
             #[cfg(not(windows))]
             player.start_device_monitor(&creation.egui_ctx);
             player.taskbar = taskbar::Taskbar::new(creation, &creation.egui_ctx);
+            player.apply_brand_icon(&creation.egui_ctx, false);
             player.window_chrome = window_chrome::NativeChrome::new(creation);
             #[cfg(windows)]
             if let Some(chrome) = &player.window_chrome {

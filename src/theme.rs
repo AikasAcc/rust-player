@@ -715,6 +715,7 @@ mod tests {
 
     fn draft() -> ThemeDraft {
         ThemeDraft {
+            branding: Default::default(),
             theme: Theme::default(),
             font: None,
             font_error: String::new(),

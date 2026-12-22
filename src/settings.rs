@@ -37,6 +37,7 @@ pub(crate) enum AppearanceTab {
     #[default]
     Themes,
     Style,
+    Header,
     Wallpaper,
     Layout,
     Display,
@@ -49,6 +50,7 @@ impl AppearanceTab {
             for (tab, name) in [
                 (Self::Themes, "Themes"),
                 (Self::Style, "Colors & type"),
+                (Self::Header, "Header & icon"),
                 (Self::Wallpaper, "Wallpaper"),
                 (Self::Layout, "Layout"),
                 (Self::Display, "Player"),
@@ -223,6 +225,15 @@ impl Player {
             self.hotkey_recording = None;
         }
         self.dialogs.settings_page = open.then_some(page);
+        if (!open
+            || page != Page::Appearance
+            || self.dialogs.appearance_tab != AppearanceTab::Header)
+            && let Some(draft) = &self.theme_draft
+            && self.library.header_name != draft.branding.title.trim()
+        {
+            self.library.header_name = draft.branding.title.trim().to_owned();
+            changed = true;
+        }
         if !open && let Some(draft) = self.theme_draft.take() {
             self.restore_applied_theme(ctx, &draft);
         }
@@ -420,6 +431,22 @@ impl Player {
                     .changed();
             }
             Page::Appearance => match self.dialogs.appearance_tab {
+                AppearanceTab::Header => {
+                    self.begin_theme_edit();
+                    ui.strong("Header & icon");
+                    ui.weak("Changes are saved automatically. The name only appears in the top-left corner.");
+                    let draft = &mut self.theme_draft.as_mut().unwrap().branding;
+                    let (text_done, icon_clicked) = draft.ui(ui);
+                    if text_done && self.library.header_name != draft.title.trim() {
+                        self.library.header_name = draft.title.trim().to_owned();
+                        changed = true;
+                    }
+                    if icon_clicked {
+                        self.library.app_icon.clone_from(&draft.icon);
+                        self.apply_brand_icon(ctx, true);
+                        changed = true;
+                    }
+                }
                 AppearanceTab::Layout => {
                     #[cfg(windows)]
                     {
@@ -837,11 +864,11 @@ impl Player {
         }
         changed |= regroup;
         ui.add_space(6.0);
-        ui.strong("Window title");
+        ui.strong("Window title (Alt+Tab)");
         changed |= ui
             .add(
                 egui::TextEdit::singleline(&mut self.library.window_title_format)
-                    .hint_text("Built-in: Rust Player")
+                    .hint_text("Built-in: Song — Artist")
                     .desired_width(f32::INFINITY),
             )
             .on_hover_text("Shown in the taskbar and Alt+Tab while a track is loaded")
@@ -1015,6 +1042,11 @@ impl Player {
             self.library.named_themes[index].name.clone()
         });
         self.theme_draft = Some(ThemeDraft {
+            branding: crate::branding::Draft {
+                title: self.library.header_name.clone(),
+                icon: self.library.app_icon.clone(),
+                ..Default::default()
+            },
             theme: self.library.theme,
             font: self.library.font.clone(),
             font_error: String::new(),

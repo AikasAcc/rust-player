@@ -2144,3 +2144,34 @@ fn status_overlay_keeps_transport_in_place() {
     assert!(t.has("Playlist saved"));
     assert_eq!(before, t.harness.get_by_label("Play (Space)").rect());
 }
+
+#[test]
+fn header_customization_preserves_text_origin() {
+    let mut t = TestPlayer::new();
+    let before = t.harness.get_by_label("Rust Player").rect().min;
+    t.click("Rust Player");
+    assert!(t.has_text("Top-left text"));
+    t.type_into("Top-left text", "Aika Music");
+    t.click("Player");
+    assert_eq!(before, t.harness.get_by_label("Aika Music").rect().min);
+}
+
+#[test]
+fn alt_tab_uses_current_stream_and_resets_after_stop() {
+    let mut t = TestPlayer::new();
+    let p = t.player();
+    p.library.header_name = "My header".into();
+    let ctx = egui::Context::default();
+    let host = &mut p.dialogs.services.embedded;
+    host.row = Some(crate::TrackId(123));
+    host.tags = Some(crate::library::Media {
+        title: "Paris".into(),
+        artist: "Test artist".into(),
+        ..Default::default()
+    });
+    p.update_window_title(&ctx);
+    assert_eq!(p.window_title, "Paris — Test artist");
+    p.dialogs.services.embedded.close();
+    p.update_window_title(&ctx);
+    assert_eq!(p.window_title, "Rust Player");
+}

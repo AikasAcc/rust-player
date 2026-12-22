@@ -32,6 +32,7 @@ impl Player {
             }
             let show_update = self.update_controls.visible(&self.updater, &self.library);
             let mut update_rect = None;
+            let mut name_rect = None;
             brand.horizontal_centered(|ui| {
                 let show_name = !show_update || ui.available_width() >= 224.;
                 let size = if xp {
@@ -72,11 +73,37 @@ impl Player {
                     ));
                 }
                 if show_name {
-                    let title = RichText::new("Rust Player").size(16.);
-                    ui.label(if xp {
-                        title.color(egui::Color32::WHITE)
-                    } else {
-                        title.strong()
+                    let name = crate::branding::name(
+                        self.theme_draft
+                            .as_ref()
+                            .filter(|_| {
+                                self.dialogs.appearance_tab == settings::AppearanceTab::Header
+                            })
+                            .map_or(self.library.header_name.as_str(), |d| {
+                                d.branding.title.as_str()
+                            }),
+                    );
+                    let title = RichText::new(name).size(16.);
+                    let width =
+                        (ui.available_width() - if show_update { 115. } else { 0. }).max(1.);
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        let response = ui
+                            .add(
+                                egui::Label::new(if xp {
+                                    title.color(egui::Color32::WHITE)
+                                } else {
+                                    title.strong()
+                                })
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Edit header & icon");
+                        name_rect = Some(response.rect);
+                        if response.clicked() {
+                            self.dialogs.settings_page = Some(settings::Page::Appearance);
+                            self.dialogs.appearance_tab = settings::AppearanceTab::Header;
+                        }
                     });
                 }
                 if show_update {
@@ -112,6 +139,7 @@ impl Player {
                     .filter_map(|layer| memory.area_rect(layer.id));
                 let controls = [search_box, action_box]
                     .into_iter()
+                    .chain(name_rect)
                     .chain(update_rect)
                     .chain(dialogs);
                 if let Some(chrome) = &self.window_chrome {

@@ -768,7 +768,7 @@ impl Player {
                         if let Some(url) = crate::services::track_link(path) {
                             #[cfg(windows)]
                             if ui.button("Play in Spotify Web Player").clicked() {
-                                spotify_play = Some(url.clone());
+                                spotify_play = self.library.track_id((list, index));
                                 ui.close();
                             }
                             ui.hyperlink_to("View on Spotify", url);
@@ -1061,8 +1061,8 @@ impl Player {
             self.edit_video(id);
         }
         #[cfg(windows)]
-        if let Some(url) = spotify_play {
-            self.dialogs.services.spotify_player.request(&url);
+        if let Some(id) = spotify_play {
+            self.start(id, ctx);
         }
         if let Some((id, old)) = link_audio
             && let Some(file) = rfd::FileDialog::new()

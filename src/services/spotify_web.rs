@@ -1,4 +1,4 @@
-//! Opt-in Windows experiment. Spotify owns the login, audio, ads and queue.
+//! Opt-in Windows experiment. Spotify owns sign-in and audio. Rust owns playlist order.
 use eframe::egui;
 use std::{
     sync::mpsc,
@@ -10,6 +10,7 @@ use wry::{
 };
 
 mod library;
+mod selection;
 const HOME: &str = "https://open.spotify.com";
 const STATE: &str = include_str!("spotify_state.js");
 fn allowed(s: &str) -> bool {
@@ -49,6 +50,12 @@ fn path(raw: &str) -> Option<String> {
 #[derive(Default, serde::Deserialize)]
 pub(crate) struct Status {
     #[serde(default)]
+    clock: Option<selection::Clock>,
+    #[serde(default)]
+    page_playing: bool,
+    #[serde(default)]
+    rejected: bool,
+    #[serde(default)]
     pub position: u64,
     #[serde(default)]
     pub can_seek: bool,
@@ -78,11 +85,15 @@ pub(crate) struct Status {
 }
 #[derive(Default)]
 pub(crate) struct Player {
+    selection: selection::Selection,
+    silent: Option<bool>,
+    pub(crate) mute_ads: bool,
     starting: Option<(String, Instant)>,
     retried: bool,
     reloaded: bool,
+    replaced_device: bool,
     failed_target: Option<String>,
-    first_position: Option<u64>,
+    first_position: Option<(u64, Instant)>,
     last_volume: Option<f32>,
     scan: Option<library::Scan>,
     resume_catalog: Option<library::Scan>,
@@ -105,6 +116,18 @@ impl Player {
     pub(crate) fn loading_track(&self) -> bool {
         self.pending.is_some() || self.starting.is_some()
     }
+    pub(crate) fn transport_playing(&self) -> bool {
+        self.status.playing
+            && (self.status.ad
+                || self.shown
+                || (self.failed_target.is_none()
+                    && !self.loading_track()
+                    && self.verified(&self.status)))
+    }
+    pub(crate) fn can_toggle(&self) -> bool {
+        self.failed_target.is_some()
+            || (self.status.toggle && (self.status.ad || self.shown || !self.loading_track()))
+    }
     pub(crate) fn now(&self) -> Option<&Status> {
         let s = &self.status;
         (self.active
@@ -112,6 +135,8 @@ impl Player {
             && self.pending.is_none()
             && self.starting.is_none()
             && !s.ad
+            && self.failed_target.is_none()
+            && self.verified(s)
             && !s.title.is_empty()
             && (s.playing || s.toggle))
             .then_some(s)
@@ -128,10 +153,22 @@ impl Player {
             self.message = "Paste a Spotify track, album or playlist link.".into();
             return;
         };
+        self.selection = target
+            .as_deref()
+            .and_then(|route| route.strip_prefix("/track/"))
+            .map(selection::Selection::new)
+            .unwrap_or_default();
+        if !self.selection.id.is_empty() {
+            self.set_silent(true);
+            if !self.requested && !self.status.ad && self.status.playing {
+                self.pause_previous();
+            }
+        }
         self.last_volume = None;
         self.starting = None;
         self.retried = false;
         self.reloaded = false;
+        self.replaced_device = false;
         self.failed_target = None;
         self.first_position = None;
         self.response = None;
@@ -210,12 +247,18 @@ impl Player {
     }
     pub fn command(&mut self, dir: i8) {
         if dir == 0 {
+            if self.status.ad {
+                self.press("control-button-playpause", "");
+                return;
+            }
             if let Some(target) = self.failed_target.take() {
                 self.request(&format!("{HOME}{target}"));
                 return;
             }
             // An explicit pause takes precedence over any automatic retry.
-            if self.loading_track() && !self.status.playing {
+            if self.requested
+                || (self.loading_track() && (!self.status.playing || !self.verified(&self.status)))
+            {
                 return;
             }
             self.starting = None;
@@ -229,6 +272,20 @@ impl Player {
             _ => "control-button-playpause",
         };
         self.press(name, "");
+    }
+    // Execute before the debounce interval. Recheck the live label instead of
+    // toggling blindly when two skips arrive between status polls.
+    fn pause_previous(&self) {
+        if let Some(view) = &self.view {
+            let _=view.evaluate_script(r#"
+                (() => {
+                  if (location.origin !== "https://open.spotify.com" ||
+                      document.querySelector('[data-testid="ad-controls"],[data-testid="ad-countdown-timer"]')) return;
+                  const b=document.querySelector('[data-testid="control-button-playpause"]');
+                  if (b && !b.disabled && /^(pause|pausieren)\b/i.test(b.getAttribute("aria-label")||"")) b.click();
+                })()
+            "#);
+        }
     }
     fn press(&mut self, name: &str, expected: &str) {
         // Only fixed button names and validated alphanumeric Spotify IDs enter this script.
@@ -252,6 +309,7 @@ impl Player {
         let mut context = WebContext::new(Some(dir));
         WebViewBuilder::new_with_web_context(&mut context)
             .with_focused(false)
+            .with_initialization_script(include_str!("spotify_clock.js"))
             .with_visible(false)
             .with_devtools(false)
             .with_navigation_handler(|s| allowed(&s))
@@ -271,7 +329,11 @@ impl Player {
             self.message = "Sign in to Spotify to continue.".into();
         }
         if s.signed && self.auto_hide {
-            self.scan = Some(library::Scan::default());
+            // Login and explicit Connect refresh the catalog. A cold track
+            // start must not open another Web Player using the same profile.
+            if self.shown && self.browse_track.is_none() {
+                self.refresh_library();
+            }
             self.shown = self.browse_track.is_some();
             self.auto_hide = false;
             self.message.clear();
@@ -286,8 +348,12 @@ impl Player {
         }
         if let Some((p, _)) = &self.pending
             && s.signed
+            && !self.requested
+            && !self.status.ad
+            && !s.rejected
             && !s.ad
             && s.can_start
+            && (!self.selection.resumed || !s.page_playing || self.verified(&s))
             && (s.path == *p || (s.path.starts_with("/intl-") && s.path.ends_with(p.as_str())))
             && path(&format!("{HOME}{}", s.path)).as_ref() == Some(p)
         {
@@ -315,6 +381,10 @@ impl Player {
             }
         }
         if s.playing
+            && !s.ad
+            && !s.rejected
+            && self.status.current_id == s.current_id
+            && s.position > self.status.position
             && self
                 .failed_target
                 .as_deref()
@@ -370,29 +440,34 @@ impl Player {
         let Some((id, t)) = &self.starting else {
             return;
         };
-        let same = s.current_id == *id
-            || (s.current_id.is_empty()
-                && !s.title.is_empty()
-                && host
-                    .tags
-                    .as_ref()
-                    .is_some_and(|tag| tag.title.trim().eq_ignore_ascii_case(s.title.trim())));
-        // Some players publish the media title after the playback clock.
-        let no_metadata = s.current_id.is_empty() && s.title.is_empty();
-        if (same || no_metadata) && s.playing {
-            let first = *self.first_position.get_or_insert(s.position);
-            if s.position > first {
+        let matches = s.current_id == *id;
+        if matches && s.playing && !s.rejected {
+            let (first, since) = *self
+                .first_position
+                .get_or_insert_with(|| (s.position, Instant::now()));
+            let expected = host.duration.as_millis() as u64;
+            let reliable = s.clock.as_ref().is_none_or(|c| {
+                c.running && (expected == 0 || c.duration.abs_diff(expected) <= 1800)
+            });
+            // The UI can briefly carry over the preceding track's last tick.
+            // A jump to a cached value must not release the mute gate.
+            let delta = s.position.saturating_sub(first);
+            let elapsed = since.elapsed().as_millis() as u64;
+            if s.position < first || delta > elapsed + 1200 {
+                self.first_position = Some((s.position, Instant::now()));
+            } else if reliable && delta >= 400 && elapsed >= 350 {
                 self.starting = None;
                 self.first_position = None;
                 self.message.clear();
-            } else if s.position < first {
-                self.first_position = Some(s.position);
             }
             return;
         }
         self.first_position = None;
         // A previous song can still report playing while the target page loads.
         if !self.retried
+            && !s.rejected
+            && !s.page_playing
+            && !self.status.ad
             && s.signed
             && s.can_start
             && t.elapsed() >= Duration::from_millis(1200)
@@ -407,11 +482,18 @@ impl Player {
     }
 
     fn check_start_timeout(&mut self) {
-        if self.status.ad || self.status.login {
+        if self.status.ad || self.status.login || self.requested || self.selection.settling() {
             return;
         }
         let target = if let Some((id, t)) = &self.starting {
-            if t.elapsed() < Duration::from_secs(6) {
+            // The Web Player can publish a frozen 0:05 while transferring
+            // playback. Give a fresh device time to produce a real tick.
+            let grace = if self.replaced_device && self.status.current_id == *id {
+                13
+            } else {
+                6
+            };
+            if t.elapsed() < Duration::from_secs(grace) {
                 return;
             }
             format!("/track/{id}")
@@ -435,13 +517,40 @@ impl Player {
             self.message = "Retrying Spotify…".into();
             self.pending = Some((target.clone(), Instant::now()));
             if let Some(view) = &self.view {
+                self.pause_previous();
                 let _ = view.load_url(&format!("{HOME}{target}"));
             }
+        } else if !self.shown
+            && !self.replaced_device
+            && self.view.is_some()
+            && target.starts_with("/track/")
+        {
+            self.reconnect(target);
         } else {
+            self.pause_previous();
             self.failed_target = Some(target);
             self.message =
                 "Spotify did not start. Retry or open Show Spotify to check playback.".into();
         }
+    }
+    fn reconnect(&mut self, target: String) {
+        self.starting = None;
+        self.first_position = None;
+        self.response = None;
+        self.poll = None;
+        self.reloaded = true;
+        // A disabled or stale device may still report the right URI with
+        // a frozen position. Drop just the child WebView once per command.
+        self.replaced_device = true;
+        self.pending = Some((target, Instant::now()));
+        self.view = None;
+        self.bounds = None;
+        self.silent = None;
+        self.status = Status::default();
+        self.last_volume = None;
+        self.retried = false;
+        self.requested = true;
+        self.message = "Reconnecting Spotify…".into();
     }
     pub(super) fn retry_button(&mut self, ui: &mut egui::Ui) {
         if self.failed_target.is_some() && ui.small_button("Retry").clicked() {
@@ -455,8 +564,23 @@ impl Player {
         volume: f32,
         host: &mut super::embedded::Embedded,
     ) {
-        if self.requested {
+        // Coalesce rapid skips. During a break the latest selection waits
+        // for the original web player to finish before navigating.
+        if self.requested
+            && self.active
+            && !self.selection.id.is_empty()
+            && let Some((_, at)) = &self.pending
+            && at.elapsed() < Duration::from_millis(330)
+            && !self.status.ad
+        {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return;
+        }
+        if self.requested && !(self.active && self.status.ad && self.pending.is_some()) {
             self.requested = false;
+            if let Some((_, at)) = &mut self.pending {
+                *at = Instant::now();
+            }
             let route = self
                 .browse_track
                 .as_ref()
@@ -464,16 +588,37 @@ impl Player {
             let dest = route.map_or_else(|| HOME.to_owned(), |p| format!("{HOME}{p}"));
             self.response = None;
             self.poll = None;
+            let reuse = self.status.signed && !self.status.login && !self.selection.id.is_empty();
             self.status = Status::default();
             if let Some(v) = &self.view {
-                let already_open = v.url().ok().is_some_and(|url| path(&url).as_ref() == route);
-                if route.is_some() && !already_open && v.load_url(&dest).is_err() {
+                let current = v.url().ok().and_then(|url| path(&url));
+                let routed = if reuse
+                    && current.as_deref().is_some_and(|p| p.starts_with("/track/"))
+                    && current.as_ref() != route
+                    && let Some(route) = route
+                {
+                    // Same document keeps the device, volume and media session.
+                    let js = format!(
+                        "{}({})",
+                        include_str!("spotify_route.js").trim(),
+                        serde_json::Value::String(route.clone())
+                    );
+                    v.evaluate_script(&js).is_ok()
+                } else {
+                    false
+                };
+                if !routed
+                    && route.is_some()
+                    && (current.as_ref() != route || self.pending.is_some())
+                    && v.load_url(&dest).is_err()
+                {
                     self.message = "Could not load Spotify.".into();
                 }
             } else if !crate::credentials::sandboxed() {
                 self.view = Self::create(frame, &dest);
             }
             self.active = self.view.is_some();
+            self.set_silent(!self.selection.id.is_empty() || volume == 0.);
             if !self.active {
                 self.message = "Spotify Web Player could not start. Check WebView2.".into();
                 self.shown = false;
@@ -489,13 +634,26 @@ impl Player {
             && let Ok(json) = rx.try_recv()
         {
             self.response = None;
-            if let Ok(s) = serde_json::from_str::<Status>(&json) {
+            if let Ok(mut s) = serde_json::from_str::<Status>(&json) {
+                self.gate(&mut s, host);
+                if self.selection.completed {
+                    self.set_silent(true);
+                    self.status = s;
+                    return;
+                }
                 if s.volume.is_some_and(|v| (v - volume).abs() > 0.001) {
                     self.last_volume = None;
                 }
                 self.apply_volume(volume);
                 self.sync_start(&s, host);
-                if host.spotify && self.pending.is_none() && self.starting.is_none() {
+                if host.spotify
+                    && (self.loading_track()
+                        || self.failed_target.is_some()
+                        || !self.verified(&s)
+                        || s.ad)
+                {
+                    host.playing = false;
+                } else if host.spotify {
                     let playing = s.playing && !s.ad;
                     host.spotify_progress(
                         Duration::from_millis(s.position),
@@ -511,15 +669,27 @@ impl Player {
             }
         }
         self.check_start_timeout();
+        let silent = volume == 0.
+            || if self.status.ad {
+                self.mute_ads
+            } else {
+                !self.shown
+                    && (self.loading_track()
+                        || self.failed_target.is_some()
+                        || !self.verified(&self.status))
+            };
+        self.set_silent(silent);
         self.apply_volume(volume);
         let Some(v) = &self.view else { return };
         if !self.status.ad
+            && self.verified(&self.status)
             && self.status.can_seek
             && self.pending.is_none()
             && self.starting.is_none()
             && self.status.duration > 0
             && let Some(position) = host.spotify_seek.take()
         {
+            self.selection.seek();
             let ratio =
                 (position.as_secs_f64() * 1000. / self.status.duration as f64).clamp(0., 1.);
             let _ = v.evaluate_script(&format!(
@@ -604,10 +774,10 @@ impl Player {
         }
         // Keep a desktop viewport so the responsive player retains its volume slider.
         // The WebView is a child, clipped by the Rust Player window.
-        let background = area.is_none();
+        // This off-screen WebView remains the active audio device. Keep
+        // its normal memory budget during track changes.
         let area = area.or(Some([-1400, 0, 1200, 780]));
         if area != self.bounds {
-            super::embedded::memory_hint(v, background);
             if let Some([x, y, w, h]) = area {
                 let _ = v.set_bounds(wry::Rect {
                     position: PhysicalPosition::new(x, y).into(),
@@ -621,6 +791,10 @@ impl Player {
 }
 impl crate::Player {
     pub(crate) fn follow_spotify(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.dialogs.services.spotify_player.selection.completed) {
+            self.dialogs.services.embedded.ended = true;
+            return;
+        }
         let web = &self.dialogs.services.spotify_player;
         let s = &web.status;
         if !web.active
@@ -647,6 +821,9 @@ impl crate::Player {
             return;
         }
         let anchor = self.spotify_queue_row();
+        if anchor.is_some() && !self.dialogs.services.spotify_player.shown {
+            return;
+        }
         let found = anchor.or(current).and_then(|id| {
             [1, -1]
                 .into_iter()
@@ -727,6 +904,33 @@ mod tests {
         assert!(p.shown && p.browse_track.is_some() && p.pending.is_none());
     }
     #[test]
+    fn direct_start_does_not_open_a_second_web_player() {
+        let mut p = Player::default();
+        p.request(&format!("spotify:track:{}", "A".repeat(22)));
+        p.update(Status {
+            signed: true,
+            ..Default::default()
+        });
+        assert!(p.scan.is_none() && !p.shown);
+        assert!(p.pending.is_some());
+    }
+    #[test]
+    fn play_retries_the_selected_track_instead_of_toggling_radio() {
+        let target = format!("/track/{}", "A".repeat(22));
+        let mut p = Player {
+            failed_target: Some(target.clone()),
+            status: Status {
+                playing: true,
+                current_id: "B".repeat(22),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!p.transport_playing() && p.can_toggle());
+        p.command(0);
+        assert_eq!(p.pending.unwrap().0, target);
+    }
+    #[test]
     fn hide_only_after_login() {
         let mut p = Player::default();
         p.request("");
@@ -740,6 +944,7 @@ mod tests {
             ..Default::default()
         });
         assert!(!p.shown);
+        assert!(p.scan.is_some());
         p.shown = true;
         p.update(Status {
             signed: true,
@@ -825,7 +1030,19 @@ mod tests {
         s.title = "Mount Sinai".into();
         web.sync_start(&s, &host);
         assert!(web.loading_track());
-        s.position = 250;
+        s.position = 500;
+        web.sync_start(&s, &host);
+        assert!(
+            web.loading_track(),
+            "title alone must not confirm a recording"
+        );
+        s.current_id = "A".repeat(22);
+        web.sync_start(&s, &host);
+        s.position = 4999;
+        web.sync_start(&s, &host);
+        assert!(web.loading_track(), "cached timestamps are not playback");
+        web.first_position = Some((500, Instant::now() - Duration::from_millis(500)));
+        s.position = 1000;
         web.sync_start(&s, &host);
         web.update(s);
         assert!(!web.loading_track());
@@ -863,6 +1080,27 @@ mod tests {
         assert!(!web.reloaded);
         web.update(s);
         assert!(web.pending.as_ref().unwrap().0.ends_with("CCC"));
+    }
+    #[test]
+    fn reconnect_with_frozen_progress_waits_but_never_confirms_or_loops() {
+        let id = "A".repeat(22);
+        let mut web = Player {
+            starting: Some((id.clone(), Instant::now() - Duration::from_secs(7))),
+            status: Status {
+                current_id: id.clone(),
+                playing: true,
+                position: 4999,
+                ..Default::default()
+            },
+            reloaded: true,
+            replaced_device: true,
+            ..Default::default()
+        };
+        web.check_start_timeout();
+        assert!(web.loading_track() && web.now().is_none());
+        web.starting = Some((id, Instant::now() - Duration::from_secs(14)));
+        web.check_start_timeout();
+        assert!(!web.loading_track() && web.failed_target.is_some());
     }
     #[test]
     fn spotify_explicit_pause_and_ads_cancel_or_defer_retries() {
@@ -935,7 +1173,7 @@ mod tests {
             ..Default::default()
         };
         p.follow_spotify(&ctx);
-        assert_ne!(p.dialogs.services.embedded.row, order.last().copied());
+        assert_eq!(p.dialogs.services.embedded.row, order.last().copied());
         assert_eq!(p.spotify_queue_row(), order.last().copied());
         p.run_transport_command(Command::Previous, &ctx);
         assert_eq!(p.dialogs.services.embedded.row, Some(order[2]));

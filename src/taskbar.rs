@@ -10,7 +10,7 @@ use std::{
 #[cfg(windows)]
 use windows::{
     Win32::{
-        Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
             DeleteObject, HDC,
@@ -20,7 +20,6 @@ use windows::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
             },
-            LibraryLoader::GetModuleHandleW,
             SystemServices::{
                 APPCOMMAND_MEDIA_NEXTTRACK, APPCOMMAND_MEDIA_PAUSE, APPCOMMAND_MEDIA_PLAY,
                 APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_PREVIOUSTRACK,
@@ -35,13 +34,12 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateIconIndirect, DestroyIcon, FAPPCOMMAND_MASK, HICON, ICON_BIG, ICON_SMALL,
-                ICONINFO, IMAGE_FLAGS, IMAGE_ICON, LoadImageW, RegisterWindowMessageW, SM_CXICON,
-                SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_APPCOMMAND, WM_COMMAND,
-                WM_DPICHANGED, WM_NCDESTROY, WM_SETICON,
+                ICONINFO, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+                SendMessageW, WM_APPCOMMAND, WM_COMMAND, WM_DPICHANGED, WM_NCDESTROY, WM_SETICON,
             },
         },
     },
-    core::{PCWSTR, w},
+    core::w,
 };
 
 #[cfg(windows)]
@@ -85,6 +83,7 @@ pub struct Taskbar {
     signals: Box<Signals>,
     icons: Vec<Icon>,
     window_icons: Option<[Icon; 2]>,
+    artwork: Option<image::RgbaImage>,
     list: Option<ITaskbarList3>,
     state: Option<Buttons>,
     retry: Instant,
@@ -128,7 +127,8 @@ impl Taskbar {
             hwnd,
             signals,
             icons: Vec::new(),
-            window_icons: set_window_icons(hwnd),
+            window_icons: None,
+            artwork: None,
             list: None,
             state: None,
             retry: Instant::now(),
@@ -145,18 +145,31 @@ impl Taskbar {
         self.signals.media_key_fallback.set(enabled);
     }
 
+    pub fn apply_icon(&mut self, image: image::RgbaImage) -> bool {
+        if self.signals.alive.get()
+            && let Some(icons) = set_window_icons(self.hwnd, &image)
+        {
+            self.artwork = Some(image);
+            self.window_icons = Some(icons);
+            return true;
+        }
+        false
+    }
     pub fn refresh(&mut self, state: Buttons) {
         if !self.signals.alive.get() {
             return;
         }
-        if self.signals.reset.replace(false) {
+        let reset = self.signals.reset.replace(false);
+        if reset {
             self.list = None;
             self.state = None;
             self.retry = Instant::now();
             self.retry_delay = Duration::from_secs(1);
         }
-        if self.signals.dpi_changed.replace(false) {
-            if let Some(icons) = set_window_icons(self.hwnd) {
+        if self.signals.dpi_changed.replace(false) || reset {
+            if let Some(image) = &self.artwork
+                && let Some(icons) = set_window_icons(self.hwnd, image)
+            {
                 self.window_icons = Some(icons);
             }
             if let Some(icons) = load_icons(self.hwnd) {
@@ -370,22 +383,29 @@ fn load_icons(hwnd: HWND) -> Option<Vec<Icon>> {
 struct Icon(HICON);
 
 #[cfg(windows)]
-fn set_window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
-    // Resource group 1 is written by build.rs. Load the nearest size for this monitor's DPI.
+fn set_window_icons(hwnd: HWND, image: &image::RgbaImage) -> Option<[Icon; 2]> {
     unsafe {
-        let module = GetModuleHandleW(PCWSTR::null()).ok()?;
         let dpi = GetDpiForWindow(hwnd).max(96);
         let load = |cx, cy| {
-            LoadImageW(
-                HINSTANCE(module.0),
-                PCWSTR(std::ptr::without_provenance(1)),
-                IMAGE_ICON,
-                GetSystemMetricsForDpi(cx, dpi),
-                GetSystemMetricsForDpi(cy, dpi),
-                IMAGE_FLAGS(0),
-            )
-            .ok()
-            .map(|handle| Icon(HICON(handle.0)))
+            let w = GetSystemMetricsForDpi(cx, dpi).max(1);
+            let h = GetSystemMetricsForDpi(cy, dpi).max(1);
+            let scaled = image::imageops::resize(
+                image,
+                w as u32,
+                h as u32,
+                image::imageops::FilterType::Lanczos3,
+            );
+            let pixels: Vec<u32> = scaled
+                .pixels()
+                .map(|p| {
+                    let [r, g, b, a] = p.0.map(u32::from);
+                    (a << 24)
+                        | (((r * a + 127) / 255) << 16)
+                        | (((g * a + 127) / 255) << 8)
+                        | ((b * a + 127) / 255)
+                })
+                .collect();
+            Icon::from_pixels(&pixels, w, h)
         };
         let small = load(SM_CXSMICON, SM_CYSMICON)?;
         let large = load(SM_CXICON, SM_CYICON)?;
@@ -409,6 +429,15 @@ fn set_window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
 impl Icon {
     fn new(glyph: Glyph, width: i32, height: i32) -> Option<Self> {
         let pixels = glyph_pixels(glyph, width, height);
+        Self::from_pixels(&pixels, width, height)
+    }
+    fn from_pixels(pixels: &[u32], width: i32, height: i32) -> Option<Self> {
+        if width <= 0
+            || height <= 0
+            || (width as usize).checked_mul(height as usize)? != pixels.len()
+        {
+            return None;
+        }
         let bitmap = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,

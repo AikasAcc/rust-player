@@ -353,9 +353,7 @@ impl Player {
                         } else {
                             1
                         };
-                        if !self.dialogs.services.spotify_player.status.ad
-                            && let Some(next) = self.adjacent_embed_track(id, step)
-                        {
+                        if let Some(next) = self.adjacent_embed_track(id, step) {
                             self.start(next, ctx);
                         }
                         return;
@@ -372,8 +370,8 @@ impl Player {
                 Command::Previous => player.command(-1),
                 Command::Next => player.command(1),
                 Command::PlayPause => player.command(0),
-                Command::Play if !player.status.playing => player.command(0),
-                Command::Pause if player.status.playing => player.command(0),
+                Command::Play if !player.transport_playing() => player.command(0),
+                Command::Pause if player.transport_playing() => player.command(0),
                 Command::Shuffle => player.command(2),
                 _ => {}
             }
