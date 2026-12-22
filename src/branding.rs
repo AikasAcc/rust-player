@@ -280,13 +280,28 @@ fn icon_path(library: &std::path::Path, choice: &str) -> std::path::PathBuf {
 
 #[cfg(windows)]
 fn managed(path: &std::path::Path, library: &std::path::Path) -> bool {
-    path.parent() == library.parent()
+    path.parent()
+        .zip(library.parent())
+        .is_some_and(|(a, b)| same_path(a, b))
         && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
             matches!(n, "player-a.ico" | "player-b.ico")
                 || n.strip_prefix("player-icon-")
                     .and_then(|n| n.strip_suffix(".ico"))
                     .is_some_and(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         })
+}
+
+// Shell links can expand an 8.3 path (RUNNER~1) to its long form.
+// Compare existing local paths without asking Shell to resolve moved targets.
+#[cfg(windows)]
+fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 // Do not touch shortcuts for other builds, or
@@ -346,9 +361,12 @@ fn refresh_links(
                 continue;
             }
             let n = target.iter().position(|&i| i == 0)?;
-            if !String::from_utf16_lossy(&target[..n])
-                .trim_start_matches(r"\\?\")
-                .eq_ignore_ascii_case(exe)
+            let target = String::from_utf16_lossy(&target[..n]);
+            let target = std::path::Path::new(target.trim_start_matches(r"\\?\"));
+            let executable = std::path::Path::new(exe);
+            if !target.is_absolute()
+                || !matches!(target.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+                || !same_path(target, executable)
             {
                 continue;
             }
@@ -369,7 +387,7 @@ fn refresh_links(
                 .ok()
                 .and_then(|bytes| decode(&bytes))
                 .is_some_and(|img| img == render(choice));
-            if valid && !force && old == dest && index == 0 {
+            if valid && !force && same_path(old, &dest) && index == 0 {
                 continue;
             }
             if !valid {
@@ -461,7 +479,10 @@ mod tests {
                 let actual =
                     String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap()]);
                 assert_eq!(index, 0);
-                assert_eq!(std::path::Path::new(&actual), icon_path(&lib, choice));
+                assert!(
+                    same_path(std::path::Path::new(&actual), &icon_path(&lib, choice)),
+                    "unexpected shortcut icon {actual:?}"
+                );
                 assert_eq!(
                     decode(&std::fs::read(&actual).unwrap()).unwrap(),
                     render(choice)
