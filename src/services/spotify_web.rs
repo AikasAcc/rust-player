@@ -10,9 +10,11 @@ use wry::{
 };
 
 mod library;
+mod preload;
 mod selection;
 const HOME: &str = "https://open.spotify.com";
-const STATE: &str = include_str!("spotify_state.js");
+const STATE: &str = concat!(include_str!("spotify_state.js"), "(false)");
+const SKIP_STATE: &str = concat!(include_str!("spotify_state.js"), "(true)");
 fn allowed(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|u| {
         u.scheme() == "https"
@@ -64,6 +66,8 @@ pub(crate) struct Status {
     #[serde(default)]
     pub ad: bool,
     #[serde(default)]
+    retry_ms: u64,
+    #[serde(default)]
     pub current_id: String,
     #[serde(default)]
     pub image: String,
@@ -88,6 +92,7 @@ pub(crate) struct Player {
     selection: selection::Selection,
     silent: Option<bool>,
     pub(crate) mute_ads: bool,
+    pub(crate) skip_ads: bool,
     starting: Option<(String, Instant)>,
     retried: bool,
     reloaded: bool,
@@ -108,11 +113,23 @@ pub(crate) struct Player {
     pub input: String,
     browse_track: Option<String>,
     pending: Option<(String, Instant)>,
+    last_selection: Option<Instant>,
+    break_ended: Option<Instant>,
+    cooldown_until: Option<Instant>,
+    cooldown_retried: bool,
+    dispatch_delay: Duration,
+    ahead: preload::Ahead,
     poll: Option<Instant>,
     response: Option<mpsc::Receiver<String>>,
     bounds: Option<[i32; 4]>,
 }
 impl Player {
+    // A skip may arrive before the first frame creates the web player.
+    // A login or a library refresh alone must not capture playback controls.
+    pub(crate) fn owns_transport(&self) -> bool {
+        self.active || (self.requested && !self.selection.id.is_empty())
+    }
+
     pub(crate) fn loading_track(&self) -> bool {
         self.pending.is_some() || self.starting.is_some()
     }
@@ -144,6 +161,15 @@ impl Player {
     pub fn close(&mut self) {
         *self = Self::default()
     }
+    fn schedule_selection(&mut self, now: Instant) {
+        // A single skip should not pay the delay needed to absorb key repeats.
+        // A burst only replaces the pending target. No extra player is opened.
+        let burst = self
+            .last_selection
+            .replace(now)
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(650));
+        self.dispatch_delay = Duration::from_millis(if burst { 330 } else { 250 });
+    }
     pub fn request(&mut self, link: &str) {
         let target = if link.trim().is_empty() {
             None
@@ -153,14 +179,26 @@ impl Player {
             self.message = "Paste a Spotify track, album or playlist link.".into();
             return;
         };
+        let natural_end = self.selection.completed && !self.shown && !self.status.ad;
+        self.cooldown_retried = false;
         self.selection = target
             .as_deref()
             .and_then(|route| route.strip_prefix("/track/"))
             .map(selection::Selection::new)
             .unwrap_or_default();
         if !self.selection.id.is_empty() {
+            self.schedule_selection(Instant::now());
+            if natural_end {
+                self.dispatch_delay = Duration::ZERO;
+            }
             self.set_silent(true);
-            if !self.requested && !self.status.ad && self.status.playing {
+            if !natural_end
+                && self.cooldown_until.is_none()
+                && !self.requested
+                && !self.status.ad
+                && self.status.playing
+                && !self.verified(&self.status)
+            {
                 self.pause_previous();
             }
         }
@@ -246,6 +284,14 @@ impl Player {
         ui.separator();
     }
     pub fn command(&mut self, dir: i8) {
+        if self.cooldown_until.is_some() {
+            if dir == 0 {
+                self.pending = None;
+                self.requested = false;
+                self.cooldown_retried = true;
+            }
+            return;
+        }
         if dir == 0 {
             if self.status.ad {
                 self.press("control-button-playpause", "");
@@ -290,7 +336,7 @@ impl Player {
     fn press(&mut self, name: &str, expected: &str) {
         // Only fixed button names and validated alphanumeric Spotify IDs enter this script.
         let script = format!(
-            r#"if(location.origin==='https://open.spotify.com' && ('{expected}'==='' || location.pathname==='{expected}')){{
+            r#"if(location.origin==='https://open.spotify.com' && ('{expected}'==='' || (!(window.__rpRetryUntil>Date.now()) && location.pathname==='{expected}'))){{
  const root='{expected}' ? document.querySelector('[data-testid="action-bar-row"]') : document;
  const b=root?.querySelector('[data-testid="{name}"]');
  const pause=/^(pause|pausieren)\b/i.test(b?.getAttribute("aria-label")||"");
@@ -307,7 +353,7 @@ impl Player {
             .join("Rust Player/SpotifyWeb");
         std::fs::create_dir_all(&dir).ok()?;
         let mut context = WebContext::new(Some(dir));
-        WebViewBuilder::new_with_web_context(&mut context)
+        let view = WebViewBuilder::new_with_web_context(&mut context)
             .with_focused(false)
             .with_initialization_script(include_str!("spotify_clock.js"))
             .with_visible(false)
@@ -315,9 +361,10 @@ impl Player {
             .with_navigation_handler(|s| allowed(&s))
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
-            .with_url(url)
             .build_as_child(frame)
-            .ok()
+            .ok()?;
+        view.load_url(url).ok()?;
+        Some(view)
     }
     fn update(&mut self, s: Status) {
         if s.login && !self.status.login {
@@ -350,6 +397,8 @@ impl Player {
             && s.signed
             && !self.requested
             && !self.status.ad
+            && !self.waiting_for_music()
+            && !self.selection.settling()
             && !s.rejected
             && !s.ad
             && s.can_start
@@ -427,7 +476,7 @@ impl Player {
         }
     }
     fn sync_start(&mut self, s: &Status, host: &super::embedded::Embedded) {
-        if s.ad || s.login {
+        if s.ad || s.login || self.waiting_for_music() {
             if let Some((_, t)) = self.starting.as_mut() {
                 *t = Instant::now();
             }
@@ -465,6 +514,7 @@ impl Player {
         self.first_position = None;
         // A previous song can still report playing while the target page loads.
         if !self.retried
+            && !self.selection.settling()
             && !s.rejected
             && !s.page_playing
             && !self.status.ad
@@ -482,7 +532,12 @@ impl Player {
     }
 
     fn check_start_timeout(&mut self) {
-        if self.status.ad || self.status.login || self.requested || self.selection.settling() {
+        if self.status.ad
+            || self.waiting_for_music()
+            || self.status.login
+            || self.requested
+            || self.selection.settling()
+        {
             return;
         }
         let target = if let Some((id, t)) = &self.starting {
@@ -510,6 +565,29 @@ impl Player {
         self.first_position = None;
         self.response = None;
         self.poll = None;
+        // A document reload after an ad can re-enter the break. Give the
+        // current track page one pause/play cycle, then leave control to Retry.
+        if !self.shown
+            && self
+                .break_ended
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            && target.strip_prefix("/track/") == Some(self.selection.id.as_str())
+            && path(&format!("{HOME}{}", self.status.path)).as_ref() == Some(&target)
+        {
+            self.pause_previous();
+            if self.selection.page_retry {
+                self.failed_target = Some(target);
+                self.message =
+                    "Spotify did not resume after the ad. Retry the selected song.".into();
+            } else {
+                self.selection.page_retry = true;
+                self.selection.resumed = true;
+                self.retried = false;
+                self.pending = Some((target, Instant::now()));
+                self.message = "Resuming Spotify…".into();
+            }
+            return;
+        }
         if !self.shown && !self.reloaded && target.starts_with("/track/") {
             self.reloaded = true;
             self.retried = false;
@@ -534,6 +612,7 @@ impl Player {
         }
     }
     fn reconnect(&mut self, target: String) {
+        self.ahead = Default::default();
         self.starting = None;
         self.first_position = None;
         self.response = None;
@@ -557,6 +636,43 @@ impl Player {
             self.command(0);
         }
     }
+    // Keep only the latest queue selection. Never catch up on missed skips.
+    fn wait_for_cooldown(&mut self, now: Instant) -> bool {
+        let Some(until) = self.cooldown_until else {
+            return false;
+        };
+        let left = until.saturating_duration_since(now);
+        if !left.is_zero() {
+            self.message = format!("Spotify rate limit · {}s", left.as_millis().div_ceil(1000));
+            return true;
+        }
+        self.cooldown_until = None;
+        self.message.clear();
+        self.poll = None;
+        if self.selection.id.is_empty() || self.selection.completed {
+            return false;
+        }
+        let target = format!("/track/{}", self.selection.id);
+        if self.cooldown_retried {
+            self.failed_target = Some(target);
+            self.pending = None;
+            self.requested = false;
+            self.message = "Spotify paused. Retry the selected song.".into();
+            return false;
+        }
+        self.cooldown_retried = true;
+        self.selection = selection::Selection::new(&self.selection.id);
+        self.selection.page_retry = true;
+        self.retried = true;
+        self.reloaded = true;
+        self.replaced_device = true;
+        self.break_ended = None;
+        self.failed_target = None;
+        self.requested = path(&format!("{HOME}{}", self.status.path)).as_ref() != Some(&target);
+        self.pending = Some((target, now));
+        false
+    }
+
     pub(super) fn sync(
         &mut self,
         frame: &eframe::Frame,
@@ -564,19 +680,27 @@ impl Player {
         volume: f32,
         host: &mut super::embedded::Embedded,
     ) {
+        if self.wait_for_cooldown(Instant::now()) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
         // Coalesce rapid skips. During a break the latest selection waits
         // for the original web player to finish before navigating.
         if self.requested
             && self.active
             && !self.selection.id.is_empty()
             && let Some((_, at)) = &self.pending
-            && at.elapsed() < Duration::from_millis(330)
+            && at.elapsed() < self.dispatch_delay
             && !self.status.ad
         {
-            ctx.request_repaint_after(Duration::from_millis(40));
+            ctx.request_repaint_after(self.dispatch_delay.saturating_sub(at.elapsed()));
             return;
         }
-        if self.requested && !(self.active && self.status.ad && self.pending.is_some()) {
+        if self.requested
+            && !(self.active
+                && (self.status.ad || self.waiting_for_music())
+                && self.pending.is_some())
+        {
             self.requested = false;
             if let Some((_, at)) = &mut self.pending {
                 *at = Instant::now();
@@ -589,21 +713,22 @@ impl Player {
             self.response = None;
             self.poll = None;
             let reuse = self.status.signed && !self.status.login && !self.selection.id.is_empty();
+            let ahead = std::mem::take(&mut self.ahead);
             self.status = Status::default();
             if let Some(v) = &self.view {
                 let current = v.url().ok().and_then(|url| path(&url));
-                let routed = if reuse
+                let prepared = ahead.matches(route.map(String::as_str), current.as_deref());
+                let routed = if prepared {
+                    // Still require a fresh signed-in status and the matching
+                    // visible play button before dispatching the play command.
+                    true
+                } else if reuse
                     && current.as_deref().is_some_and(|p| p.starts_with("/track/"))
                     && current.as_ref() != route
                     && let Some(route) = route
                 {
                     // Same document keeps the device, volume and media session.
-                    let js = format!(
-                        "{}({})",
-                        include_str!("spotify_route.js").trim(),
-                        serde_json::Value::String(route.clone())
-                    );
-                    v.evaluate_script(&js).is_ok()
+                    preload::navigate(v, route, false)
                 } else {
                     false
                 };
@@ -635,7 +760,33 @@ impl Player {
         {
             self.response = None;
             if let Ok(mut s) = serde_json::from_str::<Status>(&json) {
+                if s.retry_ms > 0
+                    && host.spotify
+                    && !self.selection.id.is_empty()
+                    && !self.selection.completed
+                    && !s.login
+                    && !(s.playing && self.verified(&s) && !s.rejected && !s.ad)
+                {
+                    let now = Instant::now();
+                    self.cooldown_until =
+                        Some(now + Duration::from_millis(s.retry_ms.min(86_400_000)));
+                    self.starting = None;
+                    self.first_position = None;
+                    self.set_silent(true);
+                    host.playing = false;
+                    self.status = s;
+                    self.wait_for_cooldown(now);
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                    return;
+                }
+                let was_requested = self.requested;
                 self.gate(&mut s, host);
+                // Recovery may have replaced the selection or even its WebView.
+                // Never feed an old page snapshot into the new request.
+                if self.requested && !was_requested {
+                    ctx.request_repaint();
+                    return;
+                }
                 if self.selection.completed {
                     self.set_silent(true);
                     self.status = s;
@@ -669,13 +820,26 @@ impl Player {
             }
         }
         self.check_start_timeout();
-        let silent = volume == 0.
+        let near_end = self.near_track_end(host);
+        if !self.selection.completed
+            && self.failed_target.is_none()
+            && !self.requested
+            && near_end.is_some_and(|left| left <= Duration::from_millis(80))
+        {
+            self.selection.completed = true;
+            self.pause_previous();
+            ctx.request_repaint();
+        }
+        let silent = self.selection.completed
+            || volume == 0.
             || if self.status.ad {
                 self.mute_ads
             } else {
                 !self.shown
                     && (self.loading_track()
                         || self.failed_target.is_some()
+                        || self.waiting_for_music()
+                        || near_end.is_some_and(|left| left <= Duration::from_millis(80))
                         || !self.verified(&self.status))
             };
         self.set_silent(silent);
@@ -697,23 +861,27 @@ impl Player {
                 include_str!("spotify_seek.js").trim()
             ));
         }
-        let interval =
-            Duration::from_millis(if self.pending.is_some() || self.starting.is_some() {
-                90
-            } else if host.spotify {
-                300
-            } else {
-                650
-            });
+        let interval = Duration::from_millis(if near_end.is_some() {
+            35
+        } else if self.pending.is_some() || self.starting.is_some() {
+            90
+        } else if host.spotify && self.status.ad {
+            150
+        } else if host.spotify {
+            300
+        } else {
+            650
+        });
         if self.poll.is_none_or(|t| {
             t.elapsed() >= interval
                 && (self.response.is_none() || t.elapsed() > Duration::from_secs(2))
         }) {
             let (tx, rx) = mpsc::channel();
             let wake = ctx.clone();
+            let script = if self.skip_ads { SKIP_STATE } else { STATE };
             if v.url()
                 .is_ok_and(|url| url.starts_with("https://open.spotify.com/"))
-                && v.evaluate_script_with_callback(STATE, move |json| {
+                && v.evaluate_script_with_callback(script, move |json| {
                     let _ = tx.send(json);
                     wake.request_repaint();
                 })
@@ -723,7 +891,12 @@ impl Player {
             }
             self.poll = Some(Instant::now());
         }
-        if host.spotify && host.playing && ctx.input(|i| i.focused) {
+        if let Some(left) = near_end {
+            ctx.request_repaint_after(
+                left.saturating_sub(Duration::from_millis(80))
+                    .clamp(Duration::from_millis(12), interval),
+            );
+        } else if host.spotify && host.playing && ctx.input(|i| i.focused) {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else {
             ctx.request_repaint_after(interval);
@@ -791,8 +964,12 @@ impl Player {
 }
 impl crate::Player {
     pub(crate) fn follow_spotify(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.dialogs.services.spotify_player.selection.completed) {
-            self.dialogs.services.embedded.ended = true;
+        if self.dialogs.services.spotify_player.selection.completed {
+            if self.dialogs.services.spotify_player.selection.take_end()
+                && self.dialogs.services.embedded.spotify
+            {
+                self.dialogs.services.embedded.ended = true;
+            }
             return;
         }
         let web = &self.dialogs.services.spotify_player;
@@ -1121,6 +1298,21 @@ mod tests {
         assert!(!web.loading_track());
     }
     #[test]
+    fn single_skip_is_fast_and_a_burst_keeps_only_the_last_request() {
+        let mut p = Player::default();
+        let now = Instant::now();
+        p.schedule_selection(now);
+        assert_eq!(p.dispatch_delay, Duration::from_millis(250));
+        p.schedule_selection(now + Duration::from_millis(80));
+        assert_eq!(p.dispatch_delay, Duration::from_millis(330));
+        p.schedule_selection(now + Duration::from_secs(2));
+        assert_eq!(p.dispatch_delay, Duration::from_millis(250));
+        for n in 0..20 {
+            p.request(&format!("spotify:track:{n:022}"));
+        }
+        assert_eq!(p.pending.unwrap().0, format!("/track/{:022}", 19));
+    }
+    #[test]
     fn spotify_skip_and_shuffle_follow_the_native_order() {
         use crate::taskbar::Command;
         let mut t = crate::ui_tests::TestPlayer::with_library(|l| {
@@ -1177,6 +1369,45 @@ mod tests {
         assert_eq!(p.spotify_queue_row(), order.last().copied());
         p.run_transport_command(Command::Previous, &ctx);
         assert_eq!(p.dialogs.services.embedded.row, Some(order[2]));
+    }
+    #[test]
+    fn edited_order_and_cold_skips_stay_in_rust() {
+        use crate::taskbar::Command;
+        let mut test = crate::ui_tests::TestPlayer::with_library(|l| {
+            l.shuffle = false;
+            for n in 0..4 {
+                l.playlists[0].tracks.push(crate::stream::media_entry(
+                    &format!("https://music-service.invalid/spotify/web/{n:022}"),
+                    &crate::stream::MediaTrack {
+                        title: format!("Track {n}"),
+                        ..Default::default()
+                    },
+                ));
+            }
+            l.playlists[0].tracks.push("local.mp3".into());
+            l.rebuild_locations();
+        });
+        let ctx = test.harness.ctx.clone();
+        let p = test.player();
+        let ids = p.library.playlists[0].ids.clone();
+        p.start(ids[0], &ctx);
+        p.order = vec![ids[0], ids[3], ids[1]];
+        p.cursor = 0;
+        p.queue_order_edited = true;
+        for i in [3, 1] {
+            p.run_transport_command(Command::Next, &ctx);
+            assert_eq!(p.spotify_queue_row(), Some(ids[i]));
+        }
+        assert!(!p.taskbar_buttons().next);
+        p.library.repeat = crate::gapless_ui::Repeat::All;
+        assert!(p.taskbar_buttons().next);
+        p.run_transport_command(Command::Next, &ctx);
+        assert_eq!(p.spotify_queue_row(), Some(ids[0]));
+        p.run_transport_command(Command::Previous, &ctx);
+        assert_eq!(p.spotify_queue_row(), Some(ids[0]));
+        assert!(p.dialogs.services.spotify_player.requested);
+        p.start(ids[4], &ctx);
+        assert!(!p.dialogs.services.spotify_player.requested);
     }
     #[test]
     fn spotify_transport_yields_to_local_tracks() {

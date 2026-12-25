@@ -263,7 +263,22 @@ impl Player {
             .changed();
         let levels=ui.checkbox(&mut self.library.match_levels,"Match loudness automatically").on_hover_text("Learns a fixed correction from 5 seconds of audible music and remembers it for future plays. Web players need Windows process audio capture. Maximum volume and bit-perfect output are respected.").changed();
         #[cfg(windows)]
-        if ui.checkbox(&mut self.library.spotify_mute_ads,"Mute Spotify ads").on_hover_text("Keep the Spotify session running silently through ads, then resume the selected song.").changed(){self.save_view();}
+        {
+            let block = ui
+                .checkbox(
+                    &mut self.library.spotify_block_ads,
+                    "Skip eligible Spotify ads",
+                )
+                .on_hover_text(
+                    "Use Spotify’s Skip button when available. Other ads run to completion.",
+                )
+                .changed();
+            let mute=ui.checkbox(&mut self.library.spotify_mute_ads, "Mute Spotify ads")
+                .on_hover_text("Keep the Spotify session running silently through ads, then resume the selected song.").changed();
+            if block || mute {
+                self.save_view();
+            }
+        }
         let spotify_changed = cfg!(windows) && self.library.match_levels && ui.add(egui::Slider::new(&mut self.library.spotify_trim_db, -6..=12).text("Spotify level").suffix(" dB")).on_hover_text("Adjust Spotify relative to other sources. 0 dB uses automatic matching alone. Volume is capped at 100%.").changed();
         if self.library.crossfade_seconds > 0 {
             ui.weak("Web transitions depend on buffering. Spotify to Spotify fades out and back in without overlap.");

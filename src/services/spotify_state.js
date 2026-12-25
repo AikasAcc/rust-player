@@ -1,6 +1,11 @@
 // Only inspect playback controls on the regular player. Never inspect sign-in forms.
-(() => {
+((skipAds = false) => {
   if (location.origin !== "https://open.spotify.com") return null;
+  // Back off once per visible rate-limit message. Do not retry every queued click.
+  const limited = Array.from(document.querySelectorAll('[role="dialog"], [role="alert"]'))
+    .some(el => /skipping too fast|zu schnell (?:weiter|überspr)/i.test(el.textContent));
+  if (limited && !window.__rpLimited) window.__rpRetryUntil = Date.now() + 60000;
+  window.__rpLimited = limited;
   const pending = window.__rpRoute;
   let settled = true;
   if (pending) {
@@ -35,8 +40,29 @@
   const position=duration && Number(progress?.max)>0 ?
     Math.round(duration*progress.valueAsNumber/Number(progress.max)) : ms("playback-position");
   const image=now?.querySelector('img[src*="i.scdn.co/image/"]')?.src || media?.metadata?.artwork?.at(-1)?.src || "";
-  const ad=!!now?.querySelector('[data-testid="ad-controls"],[data-testid="ad-countdown-timer"],[data-testid="context-item-info-ad-subtitle"]')
+  // The countdown may sit beside the track widget, whose URI can lag behind.
+  // Never treat a banner elsewhere on the page as an audio break.
+  const adControls='[data-testid="ad-controls"],[data-testid="ad-countdown-timer"],[data-testid="context-item-info-ad-subtitle"]';
+  const bar=get("now-playing-bar");
+  const ad=!!(now?.querySelector(adControls) || (bar !== now && bar?.querySelector(adControls)))
+    || /^spotify:ad:/i.test(uri || "")
     || (!current_id && (!!now?.querySelector('[data-testid="ad-slot"]') || [title,artist].some(t=>/^(advertisement|werbung|spotify ad)$/i.test(t))));
+  // Use only an enabled ad-skip control in the player bar. Never click
+  // Next, advertiser links or a generic Skip elsewhere in the document.
+  if (!ad) delete window.__rpSkippedAd;
+  if (ad && skipAds && !(window.__rpRetryUntil > Date.now())) {
+    const buttons = (bar || now)?.querySelectorAll?.('button') || [];
+    const skip = Array.from(buttons).find(b => {
+      const label = (b.getAttribute("aria-label") || b.innerText || "").trim();
+      return ready(b) && b.getClientRects().length > 0 &&
+        (["skip-ad","ad-skip-button","skip-ad-button"].includes(b.getAttribute("data-testid")) ||
+         /^(skip ads?|werbung überspringen|anzeige überspringen)$/i.test(label));
+    });
+    if (skip && window.__rpSkippedAd !== skip) {
+      window.__rpSkippedAd = skip;
+      skip.click();
+    }
+  }
   const control=get("volume-bar")?.querySelector('input[type="range"]');
   const volume=ready(control) ? control.valueAsNumber/(Number(control.max)||1) : undefined;
   // The main section also contains recommendations with their own play buttons.
@@ -44,12 +70,12 @@
   const paused=/^(play|wiedergabe|abspielen)$/i.test(label.trim());
   const playing= !paused && (media?.playbackState === "playing" || (ready(toggle) && /^(pause|pausieren)\b/i.test(label)));
   const page_playing=ready(primary) && /^(pause|pausieren)\b/i.test(primary.getAttribute("aria-label") || "");
-  const clock=window.__rpClock?.();
+  const clock=window.__rpClock?.(duration);
   const notice=document.querySelector('[role="alert"], [data-testid="toast"], [data-testid="notification"]')?.innerText || "";
   const rejected=!ad && /kann dies zurzeit nicht abspielen|can[’']t play this right now|can not play this right now/i.test(notice);
-  return {clock,page_playing,rejected,can_seek,volume,position,duration,current_id,image,ad,can_shuffle:ready(shuffle),
+  return {retry_ms:Math.max(0,(window.__rpRetryUntil||0)-Date.now()),clock,page_playing,rejected,can_seek,volume,position,duration,current_id,image,ad,can_shuffle:ready(shuffle),
     shuffle:shuffle?.getAttribute("aria-checked")==="true" || shuffle?.getAttribute("aria-pressed")==="true",
     signed,login:!!get("login-button"),title,artist,playing,toggle:ready(toggle),
     prev:ready(get("control-button-skip-back")),next:ready(get("control-button-skip-forward")),
-    path:location.pathname,canStart:settled && signed && ready(primary) && primary.getClientRects().length>0};
-})()
+    path:location.pathname,canStart:!ad && settled && signed && ready(primary) && primary.getClientRects().length>0};
+})

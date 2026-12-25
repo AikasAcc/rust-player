@@ -3,9 +3,9 @@ impl Player {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) -> Option<Sort> {
         let mut requested_sort = None;
         egui::SidePanel::new(self.library.layout.sidebar.egui(), "playlists")
-            .default_width(188.0)
+            .default_width(176.0)
             .min_width(125.0)
-            .frame(desk_surface(&ctx.style().visuals))
+            .frame(desk_surface(ctx))
             .show(ctx, |ui| {
                 if self.display_theme().is_xp() {
                     let rect = ui.max_rect().expand2(egui::vec2(10.0, 6.0));
@@ -22,8 +22,22 @@ impl Player {
                     visuals.selection.bg_fill = egui::Color32::WHITE;
                     visuals.weak_text_color = Some(egui::Color32::from_rgb(34, 71, 133));
                 }
-                requested_sort = self.library_section(ui);
-                self.playlists_section(ui);
+                // Keep all actions reachable on short windows or at large text scales.
+                if ui.available_height()
+                    < 9. * (ui.spacing().interact_size.y.max(31.) + ui.spacing().item_spacing.y)
+                        + 110.
+                {
+                    egui::ScrollArea::vertical()
+                        .id_salt("short sidebar")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            requested_sort = self.library_section(ui);
+                            self.playlists_content(ui, true);
+                        });
+                } else {
+                    requested_sort = self.library_section(ui);
+                    self.playlists_section(ui);
+                }
             });
         requested_sort
     }
@@ -33,17 +47,80 @@ impl Player {
         let mut requested_sort = None;
         let mut play = None;
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("LIBRARY")
-                .strong()
-                .small()
-                .color(ui.visuals().selection.stroke.color),
-        );
+        let label = RichText::new("LIBRARY")
+            .strong()
+            .small()
+            .color(ui.visuals().selection.stroke.color);
+        if self.library.dock.is_some() {
+            ui.label(label);
+        } else {
+            let (r, drag) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), egui::Sense::drag());
+            ui.painter().text(
+                r.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "LIBRARY",
+                egui::TextStyle::Small.resolve(ui.style()),
+                ui.visuals().selection.stroke.color,
+            );
+            for x in [6., 10.] {
+                for y in [-4., 0., 4.] {
+                    ui.painter().circle_filled(
+                        r.right_center() + egui::vec2(-x, y),
+                        1.,
+                        ui.visuals().weak_text_color(),
+                    );
+                }
+            }
+            let drag = drag
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text("Drag to the left or right edge to move the sidebar");
+            if (drag.dragged_by(egui::PointerButton::Primary)
+                || drag.drag_stopped_by(egui::PointerButton::Primary))
+                && let Some(pos) = ui.ctx().pointer_interact_pos()
+            {
+                let area = ui.ctx().content_rect();
+                let side = if pos.x < area.left() + area.width() * 0.25 {
+                    Some(layout::Side::Left)
+                } else if pos.x > area.right() - area.width() * 0.25 {
+                    Some(layout::Side::Right)
+                } else {
+                    None
+                };
+                if let Some(side) = side {
+                    let x = if side == layout::Side::Left {
+                        area.left() + 4.
+                    } else {
+                        area.right() - 4.
+                    };
+                    ui.ctx().debug_painter().vline(
+                        x,
+                        area.y_range(),
+                        egui::Stroke::new(4.0_f32, ui.visuals().selection.stroke.color),
+                    );
+                    if drag.drag_stopped() && self.library.layout.sidebar != side {
+                        self.library.layout.sidebar = side;
+                        self.save();
+                    }
+                }
+            }
+        }
+        if navigation_item(ui, self.home_open && !self.search_open(), "Home").clicked() {
+            self.close_discovery();
+            self.dialogs.services.web_open = false;
+            self.album_list.open = false;
+            self.home_open = true;
+            self.home_recent = None;
+            self.dialogs.compact_panel = 0;
+        }
         let album_list = self.album_list.open;
-        let server = self.library.jellyfin == Some(self.library.selected);
+        let server = !self.home_open && self.library.jellyfin == Some(self.library.selected);
         let web = self.dialogs.services.web_open;
-        let normal =
-            !web && !server && !album_list && self.library.favorites != Some(self.library.selected);
+        let normal = !self.home_open
+            && !web
+            && !server
+            && !album_list
+            && self.library.favorites != Some(self.library.selected);
         let by_album = self.library.playlists[self.library.selected].sort == Sort::Album;
         if navigation_item(ui, normal && !by_album, "Tracks")
             .on_hover_text("Show this playlist sorted by track title")
@@ -76,7 +153,11 @@ impl Player {
             .library
             .favorites
             .is_some_and(|index| self.library.selected == index);
-        let favorites = navigation_item(ui, !web && !album_list && favorites_selected, "Favorites");
+        let favorites = navigation_item(
+            ui,
+            !self.home_open && !web && !album_list && favorites_selected,
+            "Favorites",
+        );
         if let Some(list) = self.library.jellyfin
             && !self.library.jellyfin_hidden
         {
@@ -212,6 +293,9 @@ impl Player {
 
     /// The user's playlists with their buttons and context menus.
     pub(crate) fn playlists_section(&mut self, ui: &mut egui::Ui) {
+        self.playlists_content(ui, false);
+    }
+    fn playlists_content(&mut self, ui: &mut egui::Ui, outer_scroll: bool) {
         let mut leave_search = false;
         let ctx = &ui.ctx().clone();
 
@@ -266,16 +350,27 @@ impl Player {
         let mut action = None;
         let mut reorder = None;
         let mut art = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let mut content = |ui: &mut egui::Ui| {
             let indices = self.library.sidebar_playlists();
             for &index in &indices {
-                if crate::services::grouped(&self.library.playlists[index]) { continue; }
+                if crate::services::grouped(&self.library.playlists[index]) {
+                    continue;
+                }
                 let list = &self.library.playlists[index];
                 let pinned = list.pinned || Some(index) == self.library.favorites;
+                let polished = super::polish::enabled(ui);
+                let current = !self.home_open
+                    && !self.dialogs.services.web_open
+                    && !album_list
+                    && selected == index;
+                let highlight = ui.painter().add(egui::Shape::Noop);
                 let response = ui
                     .horizontal(|ui| {
                         let (rect, gutter) = ui.allocate_exact_size(
-                            egui::vec2(13.0, ui.spacing().interact_size.y),
+                            egui::vec2(
+                                if polished && !pinned { 1. } else { 13. },
+                                ui.spacing().interact_size.y,
+                            ),
                             if pinned {
                                 egui::Sense::click()
                             } else {
@@ -284,8 +379,7 @@ impl Player {
                         );
                         if pinned {
                             let center = rect.center();
-                            let stroke =
-                                egui::Stroke::new(1.3_f32, ui.visuals().text_color());
+                            let stroke = egui::Stroke::new(1.3_f32, ui.visuals().text_color());
                             for ((x1, y1), (x2, y2)) in [
                                 ((0.0, -5.0), (5.0, 0.0)),
                                 ((2.5, -2.5), (0.0, 0.0)),
@@ -293,10 +387,7 @@ impl Player {
                                 ((0.0, 0.0), (-4.5, 4.5)),
                             ] {
                                 ui.painter().line_segment(
-                                    [
-                                        center + egui::vec2(x1, y1),
-                                        center + egui::vec2(x2, y2),
-                                    ],
+                                    [center + egui::vec2(x1, y1), center + egui::vec2(x2, y2)],
                                     stroke,
                                 );
                             }
@@ -305,35 +396,65 @@ impl Player {
                             .min((ui.available_width() - 50.).max(0.));
                         let cover = if size > 0. {
                             let (r, resp) = ui.allocate_exact_size(
-                                egui::Vec2::splat(size), egui::Sense::click_and_drag()
+                                egui::Vec2::splat(size),
+                                egui::Sense::click_and_drag(),
                             );
-                            self.playlist_art.paint(ui, r, list, self.views.get(&index), false);
+                            self.playlist_art
+                                .paint(ui, r, list, self.views.get(&index), false);
                             Some(resp)
                         } else {
                             None
                         };
-                        let button = ui.add_sized(
-                            [ui.available_width(), ui.spacing().interact_size.y.max(size)],
-                            egui::Button::selectable(
-                                !self.dialogs.services.web_open && !album_list && selected == index,
-                                (list.name.as_str(), egui::Atom::grow()),
+                        let button = ui
+                            .add_sized(
+                                [ui.available_width(), ui.spacing().interact_size.y.max(size)],
+                                egui::Button::selectable(
+                                    current && !polished,
+                                    (list.name.as_str(), egui::Atom::grow()),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Truncate)
+                                .sense(egui::Sense::click_and_drag()),
                             )
-                            .wrap_mode(egui::TextWrapMode::Truncate)
-                            .sense(egui::Sense::click_and_drag()),
-                        )
-                        .on_hover_text(&list.name)
-                        .union(gutter);
-                        if let Some(c) = cover { button.union(c) } else { button }
+                            .on_hover_text(&list.name)
+                            .union(gutter);
+                        if let Some(c) = cover {
+                            button.union(c)
+                        } else {
+                            button
+                        }
                     })
                     .inner;
                 if response.clicked() {
-leave_search=true;self.dialogs.services.web_open=false;
+                    leave_search = true;
+                    self.dialogs.services.web_open = false;
                     selected = index;
                     self.album_list.open = false;
                 }
                 if response.double_clicked() {
                     selected = index;
                     play = Some(index);
+                }
+                if polished {
+                    let t = super::navigation::hover(ui, &response);
+                    if t > 0. || current {
+                        let fill = if current {
+                            ui.visuals().selection.bg_fill
+                        } else {
+                            ui.visuals()
+                                .widgets
+                                .hovered
+                                .weak_bg_fill
+                                .gamma_multiply(t * 0.52)
+                        };
+                        ui.painter().set(
+                            highlight,
+                            egui::Shape::rect_filled(
+                                response.rect.expand2(egui::vec2(0., 2.)),
+                                7.,
+                                fill,
+                            ),
+                        );
+                    }
                 }
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     response.dnd_set_drag_payload(index);
@@ -426,7 +547,7 @@ leave_search=true;self.dialogs.services.web_open=false;
                         ("Export (absolute paths)", PlaylistAction::ExportAbsolute),
                         ("Export (relative paths)", PlaylistAction::ExportRelative),
                     ] {
-                        if ui.button(label).clicked() {
+                        if crate::ui::navigation::action(ui,label,if label.starts_with("Export"){"Export"}else{label}).clicked() {
                             action = Some((index, item));
                             ui.close();
                         }
@@ -434,8 +555,15 @@ leave_search=true;self.dialogs.services.web_open=false;
                 });
             }
             self.service_groups(ui, &indices, &mut selected, &mut play, &mut action);
-if selected!=self.library.selected{leave_search=true;}
-        });
+            if selected != self.library.selected {
+                leave_search = true;
+            }
+        };
+        if outer_scroll {
+            content(ui);
+        } else {
+            egui::ScrollArea::vertical().show(ui, content);
+        }
         if leave_search {
             self.close_discovery();
         }

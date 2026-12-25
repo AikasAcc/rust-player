@@ -120,6 +120,11 @@ impl Service {
         valid.then_some(value)
     }
 }
+impl Link {
+    pub(crate) fn is_spotify(&self) -> bool {
+        self.service == Service::Spotify
+    }
+}
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)

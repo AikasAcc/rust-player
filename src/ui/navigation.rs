@@ -30,6 +30,60 @@ fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
         );
     };
     match label {
+        "Home" => {
+            line(-7., -1., 0., -7.);
+            line(0., -7., 7., -1.);
+            line(-5., -2., -5., 6.);
+            line(5., -2., 5., 6.);
+            line(-5., 6., 5., 6.);
+            line(0., 2., 0., 6.);
+        }
+        "Delete" | "Remove" => {
+            line(-6., -4., 6., -4.);
+            line(-2., -7., 2., -7.);
+            line(-4., -2., -3., 6.);
+            line(4., -2., 3., 6.);
+            line(-3., 6., 3., 6.);
+        }
+        "Duplicate" => {
+            frame(10., 10.);
+            line(-7., 2., -7., -7.);
+            line(-7., -7., 2., -7.);
+        }
+        "Rename" => {
+            line(-6., 4., 4., -6.);
+            line(-4., 6., 6., -4.);
+            line(4., -6., 6., -4.);
+            line(-6., 4., -6., 6.);
+            line(-6., 6., -4., 6.);
+        }
+        "Export" => {
+            line(0., -7., 0., 3.);
+            line(-4., -1., 0., 3.);
+            line(4., -1., 0., 3.);
+            line(-6., 6., 6., 6.);
+        }
+        "Queue" => {
+            for y in [-5., 0., 5.] {
+                line(-7., y, 0., y);
+            }
+            line(2., 0., 8., 0.);
+            line(5., -3., 5., 3.);
+        }
+        "Cover" => {
+            frame(15., 13.);
+            circle(-3., -2., 1.);
+            line(-7., 5., 1., -2.);
+            line(1., -2., 7., 4.);
+        }
+        "Folder" => {
+            line(-7., -5., -2., -5.);
+            line(-2., -5., 0., -3.);
+            line(0., -3., 7., -3.);
+            line(7., -3., 7., 5.);
+            line(7., 5., -7., 5.);
+            line(-7., 5., -7., -5.);
+        }
         "Spotify" => {
             circle(0., 0., 8.);
             for (i, w) in [5., 4., 3.].into_iter().enumerate() {
@@ -200,9 +254,13 @@ pub(crate) fn item_with_icon(
     let radius = v.widgets.inactive.corner_radius;
     if selected {
         p.rect_filled(r, radius, v.selection.bg_fill);
+        let polished = super::polish::enabled(ui);
+        if polished {
+            super::polish::rim(ui, r, radius.nw as f32, 22);
+        }
         let marker =
             Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(2., r.height() * 0.5));
-        p.rect_filled(marker, 1., v.text_color());
+        p.rect_filled(marker, 1., if polished { accent } else { v.text_color() });
     } else if t > 0. {
         p.rect_filled(
             r,
@@ -246,10 +304,50 @@ pub(crate) fn item_with_icon(
 }
 
 pub(crate) fn menu(ui: &mut egui::Ui) {
-    ui.set_min_width(196.);
+    ui.set_width(232.);
+    ui.visuals_mut().widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     ui.spacing_mut().button_padding = vec2(10., 5.);
     ui.spacing_mut().item_spacing.y = 3.;
     ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(26.);
     let fill = ui.visuals().selection.bg_fill;
     ui.visuals_mut().widgets.hovered.weak_bg_fill = fill;
+}
+
+pub(crate) fn action(ui: &mut egui::Ui, label: &str, glyph: &str) -> egui::Response {
+    let response = item_with_icon(ui, false, label, false);
+    let ink = if matches!(glyph, "Delete" | "Remove") {
+        ui.visuals().error_fg_color
+    } else if response.hovered() {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    symbol(
+        ui.painter(),
+        response.rect.left_center() + vec2(16., 0.),
+        glyph,
+        ink,
+    );
+    response
+}
+
+pub(crate) fn transition(ui: &mut egui::Ui, key: impl std::hash::Hash) {
+    if ui.style().animation_time <= 0. {
+        return;
+    }
+    let id = egui::Id::new("main view transition");
+    let page = egui::Id::new(key);
+    let now = ui.input(|i| i.time);
+    let start = ui.ctx().data_mut(|data| {
+        let state = data.get_temp_mut_or_insert_with(id, || (page, now - 1.));
+        if state.0 != page {
+            *state = (page, now);
+        }
+        state.1
+    });
+    let t = ((now - start) / 0.16).clamp(0., 1.) as f32;
+    if t < 1. {
+        ui.multiply_opacity(1. - 0.38 * (1. - t).powi(3));
+        ui.ctx().request_repaint();
+    }
 }

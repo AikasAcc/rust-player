@@ -55,6 +55,49 @@ enum SourceKind {
     CurrentCover,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+enum Motion {
+    #[default]
+    Off,
+    Drift,
+    Breathe,
+    Orbit,
+    Aurora,
+}
+
+impl Motion {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Drift => "Drift",
+            Self::Breathe => "Breathe",
+            Self::Orbit => "Orbit",
+            Self::Aurora => "Aurora",
+        }
+    }
+
+    fn crop(self, bounds: Rect, phase: f32, amount: f32) -> Rect {
+        let amount = amount.clamp(0.0, 1.0);
+        if amount == 0.0 || matches!(self, Self::Off | Self::Aurora) {
+            return bounds;
+        }
+        let angle = phase * std::f32::consts::TAU;
+        let (s, c) = angle.sin_cos();
+        let (x, y, zoom) = match self {
+            Self::Drift => (s, 0.35 * (2.0 * angle).sin(), 0.16),
+            Self::Breathe => (0.0, 0.0, 0.09 * (1.0 - c)),
+            Self::Orbit => (c, s, 0.19 + 0.05 * s),
+            _ => return bounds,
+        };
+        // Reserve enough image on both sides for the entire camera path.
+        let margin = bounds.size() * (zoom * amount * 0.5);
+        Rect::from_min_max(
+            bounds.min + margin * Vec2::new(1.0 + x, 1.0 + y),
+            bounds.max - margin * Vec2::new(1.0 - x, 1.0 - y),
+        )
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -66,6 +109,9 @@ pub struct Settings {
     opacity: f32,
     blur: u8,
     animate_blur: bool,
+    motion: Motion,
+    motion_speed: f32,
+    motion_amount: f32,
     liquid: bool,
     liquid_strength: f32,
     liquid_speed: f32,
@@ -83,6 +129,9 @@ impl Default for Settings {
             opacity: 1.0,
             blur: 0,
             animate_blur: false,
+            motion: Motion::Off,
+            motion_speed: 1.0,
+            motion_amount: 0.55,
             liquid: false,
             liquid_strength: 0.6,
             liquid_speed: 1.0,
@@ -150,7 +199,46 @@ impl Settings {
             }
             ui.weak("You can also drop an image while the Theme Editor is open.");
         }
-        if self.enabled && (!self.uses_file() || self.path.is_some()) {
+        if !self.enabled {
+            return;
+        }
+        let has_image = !self.uses_file() || self.path.is_some();
+        egui::ComboBox::from_label("Background motion")
+            .selected_text(self.motion.label())
+            .show_ui(ui, |ui| {
+                for mode in [
+                    Motion::Off,
+                    Motion::Drift,
+                    Motion::Breathe,
+                    Motion::Orbit,
+                    Motion::Aurora,
+                ] {
+                    ui.add_enabled_ui(
+                        has_image || matches!(mode, Motion::Off | Motion::Aurora),
+                        |ui| {
+                            ui.selectable_value(&mut self.motion, mode, mode.label());
+                        },
+                    );
+                }
+            });
+        if self.motion != Motion::Off {
+            crate::settings::adjustment(
+                ui,
+                "Intensity",
+                egui::Slider::new(&mut self.motion_amount, 0.0..=1.0).fixed_decimals(2),
+            );
+            crate::settings::adjustment(
+                ui,
+                "Motion speed",
+                egui::Slider::new(&mut self.motion_speed, 0.1..=3.0).suffix("×"),
+            );
+        }
+        if !has_image {
+            ui.weak(
+                "Aurora works without an image. Choose a picture or song cover for camera motion.",
+            );
+        }
+        if has_image {
             egui::ComboBox::from_label("Image fit")
                 .selected_text(self.fit.label())
                 .show_ui(ui, |ui| {
@@ -194,6 +282,8 @@ impl Settings {
                     egui::Slider::new(&mut self.liquid_speed, 0.1..=3.0).suffix("×"),
                 );
             }
+        }
+        if has_image || self.motion == Motion::Aurora {
             ui.checkbox(
                 &mut self.pause_unfocused,
                 "Pause animation when the player loses focus",
@@ -341,6 +431,8 @@ pub struct Preview {
     clip: Option<Clip>,
     frame: usize,
     elapsed: f64,
+    camera_phase: f64,
+    camera_at: Option<Instant>,
     motion_time: f64,
     liquid_time: f64,
     updated_at: Option<Instant>,
@@ -455,8 +547,31 @@ impl Preview {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        let paused = ctx.input(|input| {
+            input.viewport().minimized == Some(true) || (settings.pause_unfocused && !input.focused)
+        });
+        if !paused
+            && settings.enabled
+            && settings.motion != Motion::Off
+            && settings.motion_amount > 0.0
+            && settings.motion_speed > 0.0
+            && settings.opacity > 0.0
+            && settings.dim < 1.0
+            && (self.clip.is_some() || settings.motion == Motion::Aurora)
+        {
+            let now = Instant::now();
+            if let Some(last) = self.camera_at.replace(now) {
+                let dt = now.duration_since(last).as_secs_f64().min(0.1);
+                self.camera_phase = (self.camera_phase
+                    + dt * f64::from(settings.motion_speed.min(3.0)) / 20.0)
+                    .fract();
+            }
+        } else {
+            self.camera_at = None;
+        }
         let Some(clip) = &self.clip else {
             if settings.enabled
+                && settings.motion != Motion::Aurora
                 && settings.source == SourceKind::CurrentCover
                 && self.source.is_none()
             {
@@ -475,10 +590,8 @@ impl Preview {
             self.updated_at = None;
             return;
         }
-        let paused = ctx.input(|input| {
-            input.viewport().minimized == Some(true) || (settings.pause_unfocused && !input.focused)
-        });
-        if paused {
+
+        if paused || settings.opacity <= 0.0 {
             self.updated_at = None;
             return;
         }
@@ -510,12 +623,45 @@ impl Preview {
         }
     }
 
-    pub fn paint(&self, settings: &Settings, ui: &egui::Ui) {
+    pub fn paint(&self, settings: &Settings, ui: &egui::Ui, power_save: bool) {
+        if !settings.enabled || !ui.clip_rect().is_positive() {
+            return;
+        }
+        if self.camera_at.is_some() {
+            if power_save {
+                ui.ctx().request_repaint_after(FRAME_INTERVAL);
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        let aurora = || {
+            if settings.motion == Motion::Aurora
+                && settings.motion_amount > 0.0
+                && settings.opacity > 0.0
+                && settings.dim < 1.0
+            {
+                let mesh = aurora_mesh(
+                    ui.clip_rect(),
+                    ui.visuals().selection.stroke.color,
+                    self.camera_phase as f32,
+                    settings.motion_amount * settings.opacity,
+                );
+                ui.painter().add(Shape::mesh(mesh));
+            }
+        };
         let Some(frame) = self
             .clip
             .as_ref()
             .and_then(|clip| clip.frames.get(self.frame))
         else {
+            aurora();
+            if settings.motion == Motion::Aurora && settings.motion_amount > 0.0 {
+                ui.painter().rect_filled(
+                    ui.clip_rect(),
+                    0.0,
+                    Color32::from_black_alpha((settings.dim.clamp(0.0, 1.0) * 255.0) as u8),
+                );
+            }
             return;
         };
         // The central panel clips to its outer edges. Its layout rect excludes
@@ -545,6 +691,12 @@ impl Preview {
                 painter.image(id, area, uv, color);
             }
         };
+        let crop = |uv| {
+            settings
+                .motion
+                .crop(uv, self.camera_phase as f32, settings.motion_amount)
+        };
+        let full = crop(full);
         let render = |area, uv| {
             if base > 0.0 {
                 render_layer(frame.base.id(), area, uv, tint(base));
@@ -558,8 +710,11 @@ impl Preview {
         let scale = rect.size() / size;
         match settings.fit {
             Fit::Cover => {
-                let crop = scale / scale.x.max(scale.y);
-                render(rect, Rect::from_center_size(Pos2::new(0.5, 0.5), crop));
+                let span = scale / scale.x.max(scale.y);
+                render(
+                    rect,
+                    crop(Rect::from_center_size(Pos2::new(0.5, 0.5), span)),
+                );
             }
             Fit::Contain => render(
                 Rect::from_center_size(rect.center(), size * scale.x.min(scale.y)),
@@ -582,6 +737,7 @@ impl Preview {
                 }
             }
         }
+        aurora();
         painter.rect_filled(
             rect,
             0.0,
@@ -591,6 +747,39 @@ impl Preview {
             painter.add(Shape::Mesh(Arc::new(glass_mesh(rect, phase, strength))));
         }
     }
+}
+
+fn aurora_mesh(rect: Rect, accent: Color32, phase: f32, amount: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let (s, c) = (phase * std::f32::consts::TAU).sin_cos();
+    let a = Vec2::new(0.28 + 0.25 * c, 0.35 + 0.32 * s);
+    let b = Vec2::new(0.72 - 0.24 * s, 0.65 + 0.28 * c);
+    let [r, g, b1, _] = accent.to_array();
+    let secondary = Color32::from_rgb(b1, r, g);
+    const COLS: u32 = 28;
+    const ROWS: u32 = 18;
+    mesh.reserve_vertices(((COLS + 1) * (ROWS + 1)) as usize);
+    mesh.reserve_triangles((COLS * ROWS * 2) as usize);
+    for y in 0..=ROWS {
+        for x in 0..=COLS {
+            let p = Vec2::new(x as f32 / COLS as f32, y as f32 / ROWS as f32);
+            let weight = |center: Vec2| (1.0 - 2.3 * (p - center).length_sq()).max(0.0).powi(2);
+            let left = weight(a);
+            let right = weight(b);
+            let color = accent.lerp_to_gamma(secondary, right / (left + right).max(0.001));
+            mesh.colored_vertex(
+                rect.min + rect.size() * p,
+                color.gamma_multiply((0.6 * amount * (left + right)).clamp(0.0, 0.72)),
+            );
+            if x < COLS && y < ROWS {
+                let i = y * (COLS + 1) + x;
+                let j = i + COLS + 1;
+                mesh.add_triangle(i, i + 1, j);
+                mesh.add_triangle(j, i + 1, j + 1);
+            }
+        }
+    }
+    mesh
 }
 
 fn tint(opacity: f32) -> Color32 {
@@ -878,6 +1067,51 @@ fn downscale(image: DynamicImage, max_width: u32, max_height: u32) -> image::Rgb
 mod tests {
     use super::*;
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+
+    #[test]
+    fn camera_path_loops_without_exposing_edges() {
+        let bounds = Rect::from_min_max(Pos2::new(0.23, 0.0), Pos2::new(0.77, 1.0));
+        for mode in [Motion::Drift, Motion::Orbit, Motion::Breathe] {
+            assert_eq!(mode.crop(bounds, 0.4, 0.0), bounds);
+            let start = mode.crop(bounds, 0.0, 1.0);
+            let end = mode.crop(bounds, 1.0, 1.0);
+            assert!(start.min.distance(end.min) < 1e-5 && start.max.distance(end.max) < 1e-5);
+            assert_ne!(start, mode.crop(bounds, 0.25, 1.0));
+            for i in 0..=360 {
+                let rect = mode.crop(bounds, i as f32 / 360.0, 1.0);
+                assert!(rect.is_positive() && bounds.contains_rect(rect));
+                assert!((rect.aspect_ratio() - bounds.aspect_ratio()).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn old_background_stays_static_and_motion_round_trips() {
+        let mut settings: Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(settings.motion == Motion::Off);
+        settings.motion = Motion::Orbit;
+        settings.motion_speed = 1.7;
+        settings.motion_amount = 0.45;
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(saved.motion == Motion::Orbit);
+        assert_eq!((saved.motion_speed, saved.motion_amount), (1.7, 0.45));
+    }
+
+    #[test]
+    fn aurora_moves_without_a_texture() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
+        let mesh = aurora_mesh(r, Color32::BLUE, 0.0, 1.0);
+        let later = aurora_mesh(r, Color32::BLUE, 0.25, 1.0);
+        assert!(mesh.is_valid() && later.is_valid());
+        assert_eq!(mesh.calc_bounds(), r);
+        assert!(
+            mesh.vertices
+                .iter()
+                .zip(later.vertices)
+                .any(|(a, b)| a.color != b.color)
+        );
+    }
 
     #[test]
     fn sidecar_cover_is_written_once_and_never_overwritten() {

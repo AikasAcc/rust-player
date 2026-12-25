@@ -5,6 +5,7 @@ impl Player {
         let mut seek = None;
         let mut search = false;
         egui::CentralPanel::default().show(ctx, |ui| {
+            crate::ui::navigation::transition(ui, "lyrics");
             let tint = ui
                 .visuals()
                 .panel_fill

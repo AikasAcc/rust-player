@@ -1,10 +1,20 @@
 use crate::*;
 impl Player {
+    pub(crate) fn compact_panels(&self, ctx: &egui::Context) -> bool {
+        self.library.dock.is_none()
+            && !self.lyrics_expanded
+            && match self.library.compact_panels {
+                1 => ctx.content_rect().width() < 940.,
+                2 => true,
+                _ => false,
+            }
+    }
     pub(crate) fn header(&mut self, ctx: &egui::Context) {
         let focus_search =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::K));
         let xp = self.display_theme().is_xp();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            super::polish::band(ui, false);
             let [mut brand, mut search_ui, mut actions] =
                 desk_sections(ui, 46.0, (ui.available_width() - 510.0).clamp(212.0, 356.0));
             let header = ui.max_rect().intersect(egui::Rect::from_min_max(
@@ -33,7 +43,32 @@ impl Player {
             let show_update = self.update_controls.visible(&self.updater, &self.library);
             let mut update_rect = None;
             let mut name_rect = None;
+            let mut panels_rect = None;
+            let compact = self.compact_panels(ctx);
             brand.horizontal_centered(|ui| {
+                if compact {
+                    let controls = ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 4.;
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        for (i, label) in [(1, "Library"), (2, "Queue")] {
+                            if i == 2
+                                && (self.library.layout.inspector == layout::Panel::Hidden
+                                    || self.dialogs.services.embedded.row.is_some())
+                            {
+                                continue;
+                            }
+                            let selected = self.dialogs.compact_panel == i;
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.dialogs.compact_panel = if selected { 0 } else { i };
+                            }
+                        }
+                    });
+                    panels_rect = Some(controls.response.rect);
+                    if show_update {
+                        update_rect = Some(self.update_button(ui));
+                    }
+                    return;
+                }
                 let show_name = !show_update || ui.available_width() >= 224.;
                 let size = if xp {
                     egui::vec2(26., 26.)
@@ -41,6 +76,31 @@ impl Player {
                     egui::vec2(14., 18.)
                 };
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                if self.library.dock.is_none() {
+                    let hit = ui
+                        .interact(
+                            rect.expand2(egui::vec2(3., 7.)),
+                            ui.id().with("sidebar toggle"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if self.sidebar_hidden {
+                            "Show sidebar"
+                        } else {
+                            "Hide sidebar"
+                        });
+                    panels_rect = Some(hit.rect);
+                    if hit.clicked() {
+                        self.sidebar_hidden = !self.sidebar_hidden;
+                    }
+                    if hit.hovered() || self.sidebar_hidden {
+                        ui.painter().rect_filled(
+                            rect.expand(3.),
+                            5.,
+                            ui.visuals().selection.bg_fill,
+                        );
+                    }
+                }
                 let color = if xp {
                     ui.painter()
                         .circle_filled(rect.center(), 13., egui::Color32::WHITE);
@@ -83,7 +143,9 @@ impl Player {
                                 d.branding.title.as_str()
                             }),
                     );
-                    let title = RichText::new(name).size(16.);
+                    let title = RichText::new(name)
+                        .size(16.)
+                        .family(super::polish::display(ui));
                     let width =
                         (ui.available_width() - if show_update { 115. } else { 0. }).max(1.);
                     ui.scope(|ui| {
@@ -140,6 +202,7 @@ impl Player {
                 let controls = [search_box, action_box]
                     .into_iter()
                     .chain(name_rect)
+                    .chain(panels_rect)
                     .chain(update_rect)
                     .chain(dialogs);
                 if let Some(chrome) = &self.window_chrome {
@@ -151,7 +214,7 @@ impl Player {
             });
             if let Some(zones) = fallback {
                 for (i, rect) in zones.into_iter().enumerate() {
-                    ui.push_id(i, |ui| window_chrome::title_drag(ui, rect));
+                    window_chrome::title_drag(ui, rect, i);
                 }
             }
         });
@@ -471,10 +534,19 @@ impl Player {
             } else if ui.available_width() > 196. {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(44., 44.), egui::Sense::hover());
                 let painter = ui.painter();
-                painter.rect_filled(r, 6., ui.visuals().panel_fill);
-                painter.circle_stroke(r.center(), 14., ui.visuals().window_stroke);
-                painter.circle_filled(r.center(), 6., ui.visuals().selection.bg_fill);
-                painter.circle_filled(r.center(), 1.8, ui.visuals().selection.stroke.color);
+                if !ad
+                    && let Some(title) = remote
+                        .as_ref()
+                        .map(|m| &m.title)
+                        .or_else(|| self.playing.as_ref().map(|p| &p.media.title))
+                {
+                    super::polish::print_cover(painter, r, title);
+                } else {
+                    painter.rect_filled(r, 6., ui.visuals().panel_fill);
+                    painter.circle_stroke(r.center(), 14., ui.visuals().window_stroke);
+                    painter.circle_filled(r.center(), 6., ui.visuals().selection.bg_fill);
+                    painter.circle_filled(r.center(), 1.8, ui.visuals().selection.stroke.color);
+                }
             }
             let label_width = (ui.available_width() - 32.0).max(35.0);
             ui.allocate_ui_with_layout(
@@ -499,9 +571,25 @@ impl Player {
                                 .map(|p| (&p.media.title, &p.media.artist))
                         })
                     {
-                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
-                            .on_hover_text(title);
-                        if artist.is_empty() {
+                        transport_title(ui, title);
+                        if ad {
+                            #[cfg(windows)]
+                            {
+                                let web = &self.dialogs.services.spotify_player;
+                                let remaining =
+                                    web.status.duration.saturating_sub(web.status.position);
+                                let label = if web.mute_ads {
+                                    "Spotify · Muted"
+                                } else {
+                                    "Spotify"
+                                };
+                                if remaining > 0 && web.status.duration <= 120000 {
+                                    ui.weak(format!("{label} · {}s", remaining.div_ceil(1000)));
+                                } else {
+                                    ui.weak(label);
+                                }
+                            }
+                        } else if artist.is_empty() {
                             ui.weak("Unknown artist");
                         } else {
                             let font = egui::TextStyle::Small.resolve(ui.style());
@@ -853,8 +941,7 @@ impl Player {
             }
             return;
         }
-        // Let the renderer's swap interval pace the foreground window, including
-        // after moving it to a monitor with a different refresh rate.
+        // Windows uses the application frame clock. Other platforms use VSync.
         let interval = if self.library.spectrum_limit_30 {
             Duration::from_secs_f64(1. / 30.)
         } else {
@@ -1032,18 +1119,63 @@ impl Player {
         let active = focus || ui.memory(|m| m.has_focus(id));
         let visuals = ui.visuals();
         let ink = visuals.weak_text_color();
-        let stroke = if active {
+        let polished = super::polish::enabled(ui);
+        let target = if active {
+            1.
+        } else if ui.rect_contains_pointer(rect) {
+            0.34
+        } else {
+            0.
+        };
+        let t = if polished && ui.style().animation_time > 0. {
+            ui.ctx().animate_value_with_time(
+                id.with("highlight"),
+                target,
+                ui.style().animation_time,
+            )
+        } else {
+            target
+        };
+        let stroke = if polished {
+            egui::Stroke::new(
+                1.0_f32,
+                visuals
+                    .window_stroke
+                    .color
+                    .lerp_to_gamma(visuals.selection.stroke.color, t),
+            )
+        } else if active {
             egui::Stroke::new(1_f32, visuals.selection.stroke.color)
         } else {
             visuals.window_stroke
         };
         ui.painter().rect(
             rect.shrink(0.5),
-            9,
-            visuals.window_fill,
+            if polished { rect.height() * 0.5 } else { 9. },
+            if polished {
+                visuals
+                    .window_fill
+                    .lerp_to_gamma(visuals.text_color(), 0.035 + t * 0.025)
+            } else {
+                visuals.window_fill
+            },
             stroke,
             egui::StrokeKind::Inside,
         );
+        if polished {
+            super::polish::rim(ui, rect.shrink(1.), rect.height() * 0.5, 16);
+            if t > 0. {
+                ui.painter().rect_stroke(
+                    rect.expand(1.),
+                    rect.height() * 0.5,
+                    egui::Stroke::new(
+                        2.0_f32,
+                        visuals.selection.stroke.color.gamma_multiply(t * 0.10),
+                    ),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
         let center = rect.left_center() + egui::vec2(16., -1.);
         let icon = egui::Stroke::new(1.35_f32, ink);
         ui.painter().circle_stroke(center, 4.6, icon);
@@ -1160,5 +1292,54 @@ fn search_text_and_placeholder_are_vertically_centered() {
                 "{label}: text {y}, center {center}"
             );
         }
+    }
+}
+
+// Only scroll a clipped title after a deliberate hover. The artist link and
+// the parent context menu retain their own hit targets.
+fn transport_title(ui: &mut egui::Ui, title: &str) {
+    let font = egui::FontId::new(
+        egui::TextStyle::Body.resolve(ui.style()).size,
+        super::polish::display(ui),
+    );
+    let color = ui.visuals().text_color();
+    let g = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font.clone(), color);
+    let width = ui.available_width().max(1.);
+    let (r, response) = ui.allocate_exact_size(egui::vec2(width, g.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    let overflow = g.size().x - width;
+    let p = ui.painter_at(r);
+    let id = response.id.with("long title");
+    if overflow <= 0. {
+        p.galley(r.min, g, color);
+        return;
+    }
+    if ui.rect_contains_pointer(r) && ui.style().animation_time > 0. {
+        let now = ui.input(|i| i.time);
+        let key = egui::Id::new(title);
+        let start = ui.data_mut(|d| {
+            let state = d.get_temp_mut_or_insert_with(id, || (key, now));
+            if state.0 != key {
+                *state = (key, now);
+            }
+            state.1
+        });
+        let elapsed = (now - start) as f32;
+        let x = ((elapsed - 0.45) * 41.).clamp(0., overflow);
+        p.galley(r.min - egui::vec2(x, 0.), g, color);
+        if elapsed < 0.45 {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f32(0.45 - elapsed));
+        } else if x < overflow {
+            ui.ctx().request_repaint();
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<(egui::Id, f64)>(id));
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        p.galley(r.min, p.layout_job(job), color);
+        response.on_hover_text(title);
     }
 }

@@ -26,6 +26,8 @@ mod dsp_ui;
 mod file_assoc;
 mod folder_watch;
 mod fonts;
+#[cfg(windows)]
+mod frame_clock;
 mod gain;
 mod gapless_ui;
 mod hotkeys;
@@ -1060,6 +1062,8 @@ struct StreamEntry {
 
 #[derive(Default)]
 struct Dialogs {
+    compact_panel: u8,
+    settings_query: String,
     levels: services::levels::Levels,
     profile: profile::Transfer,
     services: services::Services,
@@ -1112,6 +1116,7 @@ struct Player {
     audio_release: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Track change whose file is still being opened on a worker thread.
     open_job: Option<track_open::Job>,
+    preload: track_open::Preload,
     playing: Option<Playing>,
     library: Library,
     library_path: PathBuf,
@@ -1188,6 +1193,11 @@ struct Player {
     queue_order_edited: bool,
     play_queue: play_queue::PlayQueue,
     inspector_tab: InspectorTab,
+    #[cfg(windows)]
+    frame_clock: frame_clock::Clock,
+    sidebar_hidden: bool,
+    home_recent: Option<ui::home::Picks>,
+    home_open: bool,
     lyrics_expanded: bool,
     sleep: ui::sleep::Timer,
     finder: ui::duplicates::Finder,
@@ -1402,12 +1412,18 @@ impl Player {
             queue_order_edited: false,
             play_queue,
             inspector_tab: InspectorTab::Queue,
+            #[cfg(windows)]
+            frame_clock: Default::default(),
+            sidebar_hidden: false,
+            home_recent: None,
+            home_open: false,
             lyrics_expanded: false,
             sleep: Default::default(),
             finder: Default::default(),
             mini_player_open: false,
             audio_release: None,
             open_job: None,
+            preload: Default::default(),
             playing: None,
             library,
             library_path,
@@ -1539,6 +1555,7 @@ impl Player {
     /// Selection and sorting change the visible rows, but never the file set
     /// or queue. Do not copy all library paths to the indexer in that case.
     fn save_view(&mut self) {
+        self.home_recent = None;
         self.invalidate_search();
         self.persist_library(false);
     }
@@ -2181,6 +2198,7 @@ impl Player {
         let log = std::sync::Arc::make_mut(&mut self.listening);
         log.stats.record(listening::now(), title, artist);
         log.record(path, title, artist);
+        self.home_recent = None;
         self.listening_ranks = None;
         self.save_listening();
         if self.smart_queries().any(|query| query.uses_stats()) {
@@ -3534,6 +3552,10 @@ impl Player {
 
     fn adjacent_embed_track(&self, id: TrackId, delta: isize) -> Option<TrackId> {
         if self.order_id() == Some(id) {
+            #[cfg(windows)]
+            if delta == 1 && self.dialogs.services.embedded.spotify {
+                return self.next_cursor().and_then(|i| self.order.get(i).copied());
+            }
             return self
                 .adjacent_cursor(delta)
                 .and_then(|i| self.order.get(i).copied());
@@ -3557,7 +3579,7 @@ impl Player {
     /// Playback entry point. Locations are derived and may move, the ID is not.
     fn start(&mut self, id: TrackId, ctx: &egui::Context) {
         #[cfg(windows)]
-        if self.dialogs.services.spotify_player.active
+        if self.dialogs.services.spotify_player.owns_transport()
             || self.video_path(id).is_some_and(services::web_track)
         {
             if let Some(link) = self.video_path(id).and_then(services::track_link) {
@@ -3600,7 +3622,7 @@ impl Player {
             &mut request,
             id,
             {
-                if self.library.shuffle
+                if (self.library.shuffle || self.queue_order_edited)
                     && self.order_list.is_some()
                     && self.order.contains(&id)
                     && (self.dialogs.services.embedded.row.is_some() || self.playing.is_none())
@@ -3768,7 +3790,7 @@ impl Player {
     fn stop_playback(&mut self, keep_order: bool) {
         self.dialogs.levels = Default::default();
         #[cfg(windows)]
-        if self.dialogs.services.spotify_player.active {
+        if self.dialogs.services.spotify_player.owns_transport() {
             self.dialogs.services.spotify_player.close();
         }
         self.account_audio(true);
@@ -3897,7 +3919,7 @@ impl Player {
     }
     fn taskbar_buttons(&self) -> taskbar::Buttons {
         #[cfg(windows)]
-        if self.dialogs.services.spotify_player.active {
+        if self.dialogs.services.spotify_player.owns_transport() {
             let state = &self.dialogs.services.spotify_player.status;
             if let Some(id) = self.spotify_queue_row() {
                 return taskbar::Buttons {
@@ -4073,6 +4095,9 @@ impl Player {
 impl eframe::App for Player {
     #[cfg(windows)]
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id == egui::ViewportId::ROOT {
+            self.frame_clock.pace(input);
+        }
         // egui uses the driver's maximum texture width for the initial font
         // atlas, even for an almost empty window. Let it grow vertically.
         if let Some(side) = &mut input.max_texture_side {
@@ -4116,13 +4141,18 @@ impl eframe::App for Player {
             if !self.dialogs.services.spotify_player.active
                 && !self.dialogs.services.embedded.spotify
             {
+                // A pasted Spotify link belongs to the new source, not the
+                // transport we are about to stop.
+                let incoming = std::mem::take(&mut self.dialogs.services.spotify_player);
                 self.stop();
+                self.dialogs.services.spotify_player = incoming;
                 self.dialogs.services.web_open = false;
             }
             self.dialogs.services.open = false;
         }
         #[cfg(windows)]
         {
+            self.dialogs.services.spotify_player.skip_ads = self.library.spotify_block_ads;
             self.dialogs.services.spotify_player.mute_ads = self.library.spotify_mute_ads;
         }
         self.dialogs.services.sync_widgets(
@@ -4136,6 +4166,8 @@ impl eframe::App for Player {
         );
         #[cfg(windows)]
         self.follow_spotify(ctx);
+        #[cfg(windows)]
+        self.prepare_spotify_next(_frame, ctx);
         #[cfg(windows)]
         if let Some(chrome) = &mut self.window_chrome {
             chrome.apply_corners(self.library.window_corners);
@@ -4302,6 +4334,12 @@ impl Player {
         }
 
         self.update_accent(ctx);
+        let style = self.display_theme();
+        ui::polish::set_liquid(ctx, !self.library.satin_only);
+        ui::polish::configure(
+            ctx,
+            !self.library.flat_surfaces && !style.high_contrast && !style.is_xp(),
+        );
         if let Some(message) = self.dialogs.services.embedded.poll(ctx) {
             self.show_notice(message);
         }
@@ -4311,8 +4349,9 @@ impl Player {
             self.account_audio(true);
             #[cfg(windows)]
             let was_spotify = self.dialogs.services.embedded.spotify;
+            let next = self.adjacent_embed_track(id, 1);
             self.dialogs.services.embedded.close();
-            if let Some(next) = self.adjacent_embed_track(id, 1) {
+            if let Some(next) = next {
                 self.start(next, ctx);
             } else {
                 #[cfg(windows)]
@@ -4329,6 +4368,14 @@ impl Player {
             self.refresh_windows_controls();
             return;
         }
+        if !self.library.flat_surfaces && !style.high_contrast && !style.is_xp() {
+            let surface = ctx.style().visuals.panel_fill;
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                ctx.content_rect(),
+                0.,
+                surface.lerp_to_gamma(egui::Color32::BLACK, 0.24),
+            );
+        }
         self.header(ctx);
         self.sleep_window(ctx);
 
@@ -4338,12 +4385,11 @@ impl Player {
             layout::Edge::Top => egui::TopBottomPanel::top("transport"),
             layout::Edge::Bottom => egui::TopBottomPanel::bottom("transport"),
         };
-        controls
-            .frame(desk_surface(&ctx.style().visuals))
-            .show(ctx, |ui| {
-                self.transport(ui, ctx);
-                self.sleep_controls(ui);
-            });
+        controls.frame(desk_surface(ctx)).show(ctx, |ui| {
+            ui::polish::band(ui, true);
+            self.transport(ui, ctx);
+            self.sleep_controls(ui);
+        });
         self.status_overlay(ctx);
 
         {
@@ -4364,9 +4410,16 @@ impl Player {
         } else if self.library.dock.is_some() {
             self.dock_area(ctx);
         } else {
-            let requested_sort = self.sidebar(ctx);
+            let compact = self.compact_panels(ctx);
+            let requested_sort = if (!compact && !self.sidebar_hidden)
+                || (compact && self.dialogs.compact_panel == 1)
+            {
+                self.sidebar(ctx)
+            } else {
+                None
+            };
             let video = self.dialogs.services.embedded.row.is_some();
-            if !video {
+            if !video && (!compact || self.dialogs.compact_panel == 2) {
                 self.inspector(ctx);
             }
             if self.search_open() {
@@ -4408,6 +4461,7 @@ impl Player {
             self.mini_player(ctx);
         }
         self.refresh_gapless();
+        self.preload_next(ctx);
         self.flush_volume(ctx);
         if !cfg!(windows) || ctx.cumulative_frame_nr() != 0 {
             self.refresh_windows_controls();
@@ -4492,7 +4546,19 @@ fn desk_sections(ui: &mut egui::Ui, height: f32, center_width: f32) -> [egui::Ui
 
 use ui::navigation::item as navigation_item;
 
-fn desk_surface(visuals: &egui::Visuals) -> egui::Frame {
+fn desk_surface(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.style();
+    let visuals = &style.visuals;
+    if ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("desk finish"))
+            .unwrap_or(false)
+    }) {
+        return egui::Frame::new()
+            .fill(visuals.window_fill.lerp_to_gamma(visuals.panel_fill, 0.42))
+            .corner_radius(9.)
+            .outer_margin(egui::Margin::symmetric(4, 3))
+            .inner_margin(egui::Margin::symmetric(11, 7));
+    }
     egui::Frame::new()
         .fill(visuals.window_fill)
         .stroke(visuals.window_stroke)
@@ -4602,6 +4668,8 @@ fn favorite_column_rect(row: egui::Rect) -> egui::Rect {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RowFlags {
+    pub running: bool,
+    pub power_save: bool,
     pub active: bool,
     pub selected: bool,
     pub header: bool,
@@ -4652,7 +4720,7 @@ fn artist_filter_link(
     let color = if active {
         ui.visuals().selection.stroke.color
     } else {
-        ui.visuals().hyperlink_color
+        ui.visuals().weak_text_color()
     };
     let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), style.font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
@@ -4661,15 +4729,23 @@ fn artist_filter_link(
     let bounds =
         egui::Align2([style.align, egui::Align::Center]).align_size_within_rect(text_size, rect);
     let painter = ui.painter().with_clip_rect(rect);
-    painter.galley(bounds.min, galley, color);
+    let text = egui::Align2([style.align, egui::Align::Center])
+        .align_size_within_rect(galley.size(), rect);
     let response = ui
         .interact(bounds, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("Filter: artist:{artist}\nClick again to remove"));
+    let color = if response.hovered() {
+        ui.visuals().selection.stroke.color
+    } else {
+        color
+    };
+    painter.galley_with_override_text_color(text.min, galley, color);
     if active || response.hovered() {
         painter.line_segment(
             [
-                egui::pos2(bounds.left(), bounds.bottom() - 2.0),
-                egui::pos2(bounds.right(), bounds.bottom() - 2.0),
+                egui::pos2(bounds.left(), text.bottom() - 1.0),
+                egui::pos2(bounds.right(), text.bottom() - 1.0),
             ],
             egui::Stroke::new(1.0_f32, color),
         );
@@ -4787,12 +4863,13 @@ fn playlist_columns(
         });
     }
     let painter = ui.painter();
+    let polished = ui::polish::enabled(ui);
     if !flags.header {
         let v = ui.visuals();
         if flags.active || flags.selected {
             painter.rect_filled(
                 rect,
-                0.,
+                if polished { 7. } else { 0. },
                 if flags.active {
                     v.selection.bg_fill
                 } else {
@@ -4800,10 +4877,29 @@ fn playlist_columns(
                 },
             );
             if flags.active {
+                if polished {
+                    ui::polish::rim(ui, rect, 7., 24);
+                }
                 painter.rect_filled(
-                    Rect::from_min_size(rect.min + vec2(0., 3.), vec2(3., rect.height() - 6.)),
+                    if polished {
+                        Rect::from_center_size(
+                            rect.left_center() + vec2(3., 0.),
+                            vec2(2., rect.height() * 0.55),
+                        )
+                    } else {
+                        Rect::from_min_size(rect.min + vec2(0., 3.), vec2(3., rect.height() - 6.))
+                    },
                     1.,
                     v.selection.stroke.color,
+                );
+            }
+        } else if polished {
+            let t = ui::navigation::hover(ui, &response);
+            if t > 0. {
+                painter.rect_filled(
+                    rect,
+                    7.,
+                    v.widgets.hovered.weak_bg_fill.gamma_multiply(t * 0.58),
                 );
             }
         } else if response.hovered() {
@@ -4814,7 +4910,9 @@ fn playlist_columns(
             );
         }
     }
-    painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
+    if !polished || flags.header {
+        painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
+    }
     let left = rect.left();
     let layout = column_layout(ui, rect, extra.iter().map(|(_, width, _)| *width));
     let (title_end, time_start) = (layout.title.1, layout.time.0);
@@ -4857,6 +4955,39 @@ fn playlist_columns(
             pos2(boundaries[start], rect.top()),
             pos2(end, rect.bottom()),
         );
+        if column == 0 && flags.active && polished {
+            let c = clip.center() + vec2(1., 0.);
+            let animated = flags.running && ui.style().animation_time > 0.;
+            let phase = if animated {
+                ui.input(|i| (i.time % 30.) as f32) * 7.
+            } else {
+                0.
+            };
+            for (i, h) in [5., 10., 7.].into_iter().enumerate() {
+                let height = if animated {
+                    8. + 4. * (phase * (1. + i as f32 * 0.25) + i as f32 * 2.).sin()
+                } else {
+                    h
+                };
+                painter.rect_filled(
+                    Rect::from_center_size(c + vec2(i as f32 * 4. - 4., 0.), vec2(2., height)),
+                    1.,
+                    color,
+                );
+            }
+            if animated
+                && ui.is_rect_visible(clip)
+                && !ui.input(|i| i.viewport().minimized.unwrap_or(false))
+            {
+                if flags.power_save {
+                    ui.ctx()
+                        .request_repaint_after(Duration::from_secs_f64(1. / 30.));
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            }
+            continue;
+        }
         let x = boundaries[start] + 7.0;
         let x = if column == 2
             && let Some(texture) = artwork
@@ -4867,12 +4998,11 @@ fn playlist_columns(
             if !flags.header {
                 let p = painter.with_clip_rect(clip);
                 if let Some(texture) = texture {
-                    p.image(
-                        texture,
-                        cover,
-                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                        egui::Color32::WHITE,
-                    );
+                    egui::Image::new((texture, cover.size()))
+                        .corner_radius(if polished { 4. } else { 0. })
+                        .paint_at(ui, cover);
+                } else if polished {
+                    ui::polish::print_cover(&p, cover, content);
                 } else {
                     p.rect_filled(cover, 2, ui.visuals().widgets.inactive.bg_fill);
                 }
@@ -4885,7 +5015,7 @@ fn playlist_columns(
         if column == 2 && (artist.is_some() || spotify || flags.youtube || flags.soundcloud) {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let max_link = if artist.is_some() {
-                (cell.width() * 0.45).max(12.)
+                (cell.width() * 0.35).clamp(12., 240.)
             } else {
                 0.
             };
@@ -4893,7 +5023,11 @@ fn playlist_columns(
                 pos2(cell.right() - max_link, cell.top()),
                 pos2(cell.right(), cell.bottom()),
             );
-            let title_cell = Rect::from_min_max(cell.min, pos2(link_rect.left(), cell.bottom()));
+            let gap = if artist.is_some() { 10. } else { 0. };
+            let title_cell = Rect::from_min_max(
+                cell.min,
+                pos2((link_rect.left() - gap).max(cell.left()), cell.bottom()),
+            );
             let badge = (spotify || flags.youtube || flags.soundcloud)
                 && music_source_icon(title_cell, 0.).is_some();
             let mut title_job =
@@ -4971,7 +5105,7 @@ fn playlist_columns(
             artist_clicked = artist_filter_link(
                 ui,
                 link_rect,
-                &format!("  /  {name}"),
+                name,
                 name,
                 active,
                 response.id.with("artist-filter"),
@@ -5123,7 +5257,11 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         } else {
             16. + hover
         };
-        ui.painter().circle_filled(center, radius, accent);
+        if ui::polish::enabled(ui) {
+            ui::polish::disc(ui, center, radius, accent, hover);
+        } else {
+            ui.painter().circle_filled(center, radius, accent);
+        }
     } else if hover > 0.0 || selected {
         let fill = ui.visuals().widgets.hovered.bg_fill;
         ui.painter().rect_filled(
@@ -5192,6 +5330,42 @@ fn icon(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, selected: boo
         }
         Icon::Stop => {
             rect(0.0, 0.0, 10.0, 10.0);
+        }
+        Icon::Play | Icon::Pause if enabled && ui::polish::enabled(ui) => {
+            let t = ui.ctx().animate_bool_with_time(
+                response.id.with("paused glyph"),
+                matches!(icon, Icon::Pause),
+                ui.style().animation_time.min(0.15),
+            );
+            if t == 0. {
+                triangle(0., 1.);
+            } else {
+                for (i, bar) in pause_bars(center, scale).into_iter().enumerate() {
+                    let from = if i == 0 {
+                        [-4., 0., 5., 2.65]
+                    } else {
+                        [0., 4.5, 2.65, 0.]
+                    };
+                    let left = egui::lerp(center.x + from[0]..=bar.left(), t);
+                    let right = egui::lerp(center.x + from[1]..=bar.right(), t);
+                    let a = egui::lerp(from[2]..=bar.height() / 2., t);
+                    let b = egui::lerp(from[3]..=bar.height() / 2., t);
+                    if t >= 1. {
+                        ui.painter().rect_filled(bar, 0.5, color);
+                    } else {
+                        ui.painter().add(Shape::convex_polygon(
+                            vec![
+                                egui::pos2(left, center.y - a),
+                                egui::pos2(right, center.y - b),
+                                egui::pos2(right, center.y + b),
+                                egui::pos2(left, center.y + a),
+                            ],
+                            color,
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+            }
         }
         Icon::Play => {
             triangle(0.0, 1.0);
@@ -5447,9 +5621,33 @@ fn seek_bar(
         FontId::proportional(10.5),
         ui.visuals().weak_text_color(),
     );
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Click or drag to seek");
+    if let Some(mouse) = response
+        .hover_pos()
+        .filter(|m| rail.x_range().contains(m.x))
+    {
+        let t = ((mouse.x - rail.left()) / rail.width().max(1.)).clamp(0., 1.);
+        let at = duration.mul_f64(f64::from(t));
+        let color = ui.visuals().text_color();
+        painter.vline(
+            mouse.x,
+            rail.top() - 3.0..=rail.bottom() + 3.,
+            egui::Stroke::new(1.0_f32, color),
+        );
+        let hint =
+            egui::Rect::from_center_size(egui::pos2(mouse.x, rail.top() - 16.), vec2(60., 21.));
+        let front = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(egui::Order::Tooltip, response.id));
+        front.rect_filled(hint, 5., color);
+        front.text(
+            hint.center(),
+            Align2::CENTER_CENTER,
+            time(at),
+            FontId::proportional(11.5),
+            ui.visuals().panel_fill,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand);
     if commit { position } else { None }
 }
 
@@ -5589,6 +5787,8 @@ fn main() -> eframe::Result {
         viewport
     };
     let options = eframe::NativeOptions {
+        #[cfg(windows)]
+        vsync: false,
         viewport,
         ..Default::default()
     };

@@ -240,30 +240,77 @@ impl Player {
                 ui.weak("The playlist repeats after this pass.");
             }
             if count == 0 {
-                ui.add_space(22.0);
+                let polished = crate::ui::polish::enabled(ui);
+                ui.add_space(if polished {
+                    (ui.available_height() * 0.16).clamp(12., 74.)
+                } else {
+                    22.
+                });
                 ui.vertical_centered(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(36.0, 30.0), egui::Sense::hover());
-                    let pen = egui::Stroke::new(2.0_f32, ui.visuals().weak_text_color());
-                    for (i, width) in [30.0, 21.0, 12.0].into_iter().enumerate() {
-                        ui.painter().hline(
-                            rect.left()..=rect.left() + width,
-                            rect.top() + 5.0 + 8.0 * i as f32,
-                            pen,
-                        );
+                    if polished {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(94., 76.), egui::Sense::hover());
+                        let p = ui.painter();
+                        let v = ui.visuals();
+                        let c = v.selection.stroke.color;
+                        for n in (0..3).rev() {
+                            let y = n as f32;
+                            let tile = egui::Rect::from_center_size(
+                                r.center() + egui::vec2(0., 6. - 8. * y),
+                                egui::vec2(72. - 12. * y, 48.),
+                            );
+                            p.rect(
+                                tile,
+                                8.,
+                                v.window_fill.lerp_to_gamma(c, 0.07 + 0.07 * y),
+                                egui::Stroke::new(1.0_f32, c.gamma_multiply(0.35)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let center = r.center() + egui::vec2(0., 6.);
+                        for (i, h) in [5., 10., 7., 14., 9., 6., 11., 6., 4.]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let x = center.x + (i as f32 - 4.) * 5.;
+                            p.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(x, center.y),
+                                    egui::vec2(2.5, h * 2.),
+                                ),
+                                1.25,
+                                c,
+                            );
+                        }
+                    } else {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(36.0, 30.0), egui::Sense::hover());
+                        let pen = egui::Stroke::new(2.0_f32, ui.visuals().weak_text_color());
+                        for (i, width) in [30.0, 21.0, 12.0].into_iter().enumerate() {
+                            ui.painter().hline(
+                                rect.left()..=rect.left() + width,
+                                rect.top() + 5.0 + 8.0 * i as f32,
+                                pen,
+                            );
+                        }
+                        let center = rect.right_bottom() - egui::vec2(7.0, 10.0);
+                        let accent =
+                            egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color);
+                        ui.painter()
+                            .hline(center.x - 5.0..=center.x + 5.0, center.y, accent);
+                        ui.painter()
+                            .vline(center.x, center.y - 5.0..=center.y + 5.0, accent);
                     }
-                    let center = rect.right_bottom() - egui::vec2(7.0, 10.0);
-                    let accent = egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color);
-                    ui.painter()
-                        .hline(center.x - 5.0..=center.x + 5.0, center.y, accent);
-                    ui.painter()
-                        .vline(center.x, center.y - 5.0..=center.y + 5.0, accent);
                     ui.strong(if self.playing.is_some() {
                         "End of queue"
                     } else {
                         "Queue is empty"
                     });
-                    ui.weak("Right-click a track and choose Add to Play Queue.");
+                    if polished {
+                        ui.weak("Right-click a song to add it here.");
+                    } else {
+                        ui.weak("Right-click a track and choose Add to Play Queue.");
+                    }
                 });
                 return;
             }
@@ -371,8 +418,7 @@ impl Player {
                             );
                             let response = ui
                                 .interact(rect, ui.id().with(row), egui::Sense::click_and_drag())
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(title);
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                             response.widget_info(|| {
                                 egui::WidgetInfo::labeled(
                                     egui::WidgetType::Button,
@@ -399,26 +445,48 @@ impl Player {
                             let muted = ui.visuals().weak_text_color();
                             let small = egui::TextStyle::Small.resolve(ui.style());
                             let body = egui::TextStyle::Body.resolve(ui.style());
-                            if response.hovered() {
+                            let t = crate::ui::navigation::hover(ui, &response);
+                            if t > 0. {
                                 painter.rect_filled(
                                     rect,
-                                    5.0,
-                                    ui.visuals().widgets.hovered.bg_fill,
+                                    6.,
+                                    ui.visuals()
+                                        .widgets
+                                        .hovered
+                                        .bg_fill
+                                        .gamma_multiply(t * 0.68),
                                 );
                             }
-                            let grip = if response.hovered() {
-                                ui.visuals().text_color()
+                            if response.hovered() || response.dragged() {
+                                for col in [5., 9.] {
+                                    for y in [-4., 0., 4.] {
+                                        painter.circle_filled(
+                                            rect.left_center() + egui::vec2(col, y),
+                                            1.1,
+                                            muted,
+                                        );
+                                    }
+                                }
                             } else {
-                                muted.gamma_multiply(0.55)
-                            };
-                            for offset in [-3.0, 0.0, 3.0] {
-                                painter.hline(
-                                    rect.left() + 3.0..=rect.left() + 10.0,
-                                    rect.center().y + offset,
-                                    egui::Stroke::new(1.0_f32, grip),
+                                painter.text(
+                                    rect.left_center()
+                                        + egui::vec2(if count >= 1000 { 14. } else { 9. }, 0.),
+                                    egui::Align2::CENTER_CENTER,
+                                    (index + 1).to_string(),
+                                    egui::FontId::proportional(10.),
+                                    muted.gamma_multiply(0.85),
                                 );
                             }
-                            let mut label = rect.left_center() + egui::vec2(20.0, 0.0);
+                            if response.hovered() && !response.dragged() {
+                                response.clone().on_hover_ui(|ui| {
+                                    ui.label(title);
+                                    if !artist.is_empty() {
+                                        ui.weak(artist);
+                                    }
+                                });
+                            }
+                            let mut label = rect.left_center()
+                                + egui::vec2(if count >= 1000 { 32. } else { 22. }, 0.0);
                             if show_art {
                                 let side = (height - 6.0).min(36.0);
                                 let cover = egui::Rect::from_center_size(
@@ -431,18 +499,7 @@ impl Player {
                                         .corner_radius(4)
                                         .paint_at(ui, cover);
                                 } else {
-                                    painter.rect_filled(
-                                        cover,
-                                        4.0,
-                                        ui.visuals().widgets.inactive.bg_fill,
-                                    );
-                                    painter.text(
-                                        cover.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "♪",
-                                        body.clone(),
-                                        muted,
-                                    );
+                                    crate::ui::polish::print_cover(&painter, cover, title);
                                 }
                                 label.x += side + 7.0;
                             }

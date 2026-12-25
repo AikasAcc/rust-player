@@ -276,19 +276,18 @@ impl Cache {
     }
 }
 pub fn menu(ui: &mut egui::Ui) -> Option<Choice> {
-    if ui.button("Change cover…").clicked() {
+    if crate::ui::navigation::action(ui, "Change cover…", "Cover").clicked() {
         ui.close();
         return rfd::FileDialog::new()
             .add_filter("Artwork", background::EXTENSIONS)
             .pick_file()
             .map(Choice::File);
     }
-    if ui.button("Remove cover").clicked() {
+    if crate::ui::navigation::action(ui, "Remove cover", "Remove").clicked() {
         ui.close();
         return Some(Choice::Placeholder);
     }
-    if ui
-        .button("Generate cover")
+    if crate::ui::navigation::action(ui, "Generate cover", "Cover")
         .on_hover_text("Shuffle 4 covers from this playlist into a 2 × 2 grid")
         .clicked()
     {

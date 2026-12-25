@@ -44,7 +44,18 @@ impl Player {
         background: &background::Settings,
     ) {
         let ctx = &ui.ctx().clone();
-        self.background.paint(background, ui);
+        self.background
+            .paint(background, ui, self.library.spectrum_limit_30);
+        if self.home_open && requested_sort.is_none() {
+            self.home_view(ui);
+            return;
+        }
+        crate::ui::navigation::transition(
+            ui,
+            ("playlist", self.library.selected, self.album_grid.enabled),
+        );
+
+        let polished = super::polish::enabled(ui);
         let theme = self.display_theme();
         if theme.is_xp() {
             let visuals = ui.visuals_mut();
@@ -57,6 +68,20 @@ impl Player {
             self.track_anchor = None;
             self.selection_list = Some(list);
         }
+        let showcase = polished
+            && self.library.playlist_art.header
+            && ui.available_width() >= 484.
+            && ui.available_height() >= 382.
+            && ui.text_style_height(&egui::TextStyle::Button) < 19.;
+        let current = showcase
+            && self
+                .transport_id()
+                .and_then(|id| self.library.locate(id))
+                .is_some_and(|(l, _)| l == list);
+        let running = self.taskbar_buttons().playing;
+        let is_playing = current && running;
+        let mut play = false;
+        let mut shuffle_click = false;
         let mut art = None;
         let playlist = &mut self.library.playlists[list];
         let old_sort = (
@@ -79,27 +104,79 @@ impl Player {
             }
         }
         let mut wide = false;
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
+        let large = ui.available_width() > 760. && ui.available_height() > 510.;
+        let banner = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), if large { 194. } else { 170. }),
+        );
+        if showcase && !background.enabled {
+            let hue = self.playlist_art.accent(
+                ctx,
+                playlist,
+                self.views.get(&list),
+                self.library.favorites == Some(list),
+            );
+            if let Some([r, g, b]) = hue {
+                let ink = egui::Color32::from_rgb(r, g, b);
+                let mut m = egui::Mesh::default();
+                let area = banner.expand2(egui::vec2(8., 8.));
+                for (pos, opacity) in [
+                    (area.left_top(), 0.32),
+                    (area.right_top(), 0.07),
+                    (area.right_bottom(), 0.),
+                    (area.left_bottom(), 0.),
+                ] {
+                    m.colored_vertex(pos, ink.gamma_multiply(opacity));
+                }
+                m.add_triangle(0, 1, 2);
+                m.add_triangle(0, 2, 3);
+                ui.painter().add(m);
+            }
+        }
+        let mut hero = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(banner.shrink2(egui::vec2(6., 12.)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if !showcase {
+            ui.add_space(if polished { 10. } else { 5. });
+        }
+        let mut header = |ui: &mut egui::Ui| {
+            if polished {
+                ui.spacing_mut().item_spacing.x = 11.;
+            }
             let details = self.library.playlist_art.header;
             if details && ui.available_width() >= 315. {
-                let side = if ui.available_width() >= 490. {
+                let side = if showcase {
+                    if large { 152. } else { 128. }
+                } else if polished && ui.available_width() >= 555. {
+                    74.
+                } else if ui.available_width() >= 490. {
                     64.
                 } else {
                     42.
                 };
                 let (r, response) =
                     ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
+                if showcase {
+                    ui.add_space(7.);
+                }
+                if polished {
+                    for i in 1..=4 {
+                        ui.painter().rect_filled(
+                            r.translate(egui::vec2(0., 2.)).expand(i as f32),
+                            9. + i as f32,
+                            egui::Color32::from_black_alpha(10),
+                        );
+                    }
+                }
                 if playlist.cover == playlist_art::Choice::Auto
                     && let Some(path) = playlist.service.as_ref().and_then(|s| s.spotify_cover())
                     && let Some(texture) = self.thumbs.get(ui.ctx(), &path)
                 {
-                    ui.painter().image(
-                        texture,
-                        r,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                        egui::Color32::WHITE,
-                    );
+                    egui::Image::new((texture, r.size()))
+                        .corner_radius(if polished { 8. } else { 0. })
+                        .paint_at(ui, r);
                 } else {
                     self.playlist_art.paint(
                         ui,
@@ -108,6 +185,9 @@ impl Player {
                         self.views.get(&list),
                         self.library.favorites == Some(list),
                     );
+                }
+                if polished {
+                    super::polish::rim(ui, r, 8., 38);
                 }
                 art = self.playlist_art.dropped(&response);
                 response.context_menu(|ui| {
@@ -118,20 +198,70 @@ impl Player {
                 });
                 response.on_hover_text("Drop an image or right-click to change cover");
             }
-            wide = ui.available_width() >= 350.
-                && ui.text_style_height(&egui::TextStyle::Button) < 19.;
+            wide = showcase
+                || ui.available_width() >= 350.
+                    && ui.text_style_height(&egui::TextStyle::Button) < 19.;
             let switch = playlist.sort == Sort::Album && !playlist.tracks.is_empty();
-            let name_width =
-                (ui.available_width() - if wide && switch { 252. } else { 137. }).max(45.);
+            let name_width = if showcase {
+                (ui.available_width() - 5.).max(60.)
+            } else {
+                (ui.available_width()
+                    - if wide && switch {
+                        if polished { 268. } else { 252. }
+                    } else {
+                        if polished { 148. } else { 137. }
+                    })
+                .max(45.)
+            };
             ui.allocate_ui_with_layout(
-                egui::vec2(name_width, 48.0),
+                egui::vec2(
+                    name_width,
+                    if showcase {
+                        if large { 152. } else { 134. }
+                    } else if polished && name_width > 200. {
+                        56.
+                    } else {
+                        48.
+                    },
+                ),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_max_width(name_width);
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    if showcase {
+                        let kind = if self.library.favorites == Some(list) {
+                            "FAVORITES"
+                        } else if playlist.smart_query.is_some() {
+                            "SMART PLAYLIST"
+                        } else {
+                            "PLAYLIST"
+                        };
+                        ui.label(
+                            RichText::new(kind)
+                                .size(10.5)
+                                .extra_letter_spacing(1.6)
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    }
                     ui.add(
-                        egui::Label::new(RichText::new(&playlist.name).strong().size(23.0))
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(&playlist.name)
+                                .strong()
+                                .family(if showcase {
+                                    super::polish::display(ui)
+                                } else {
+                                    egui::FontFamily::Proportional
+                                })
+                                .extra_letter_spacing(if showcase { -1. } else { 0. })
+                                .size(if showcase {
+                                    (name_width * 0.145).clamp(29., if large { 49. } else { 39. })
+                                } else if polished && name_width > 200. {
+                                    28.
+                                } else {
+                                    23.
+                                }),
+                        )
+                        .truncate(),
                     )
                     .on_hover_text(&playlist.name);
                     let mut text = format!("{} tracks", playlist.tracks.len());
@@ -160,33 +290,60 @@ impl Player {
                         .unwrap_or(&text);
                     ui.add(egui::Label::new(RichText::new(&text).weak()).truncate())
                         .on_hover_text(hint);
+                    if showcase && !playlist.tracks.is_empty() {
+                        ui.add_space(if large { 12. } else { 8. });
+                        ui.horizontal(|ui| {
+                            play = super::polish::playlist_play(ui, current, is_playing);
+                            shuffle_click = icon(
+                                ui,
+                                Icon::Shuffle,
+                                "Shuffle playlist",
+                                true,
+                                self.library.shuffle,
+                            );
+                        });
+                    }
                 },
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if sort_direction_button(ui, playlist.sort != Sort::Added, playlist.descending) {
-                    playlist.descending = !playlist.descending;
-                }
-                egui::ComboBox::from_id_salt("playlist sort")
-                    .width(88.0)
-                    .selected_text(playlist.sort.label())
-                    .show_ui(ui, |ui| {
-                        for sort in [
-                            Sort::Added,
-                            Sort::Title,
-                            Sort::Artist,
-                            Sort::Album,
-                            Sort::Duration,
-                        ] {
-                            ui.selectable_value(&mut playlist.sort, sort, sort.label());
-                        }
-                    });
-                if switch && wide {
-                    ui.separator();
-                    ui.selectable_value(&mut self.album_grid.enabled, true, "Grid");
-                    ui.selectable_value(&mut self.album_grid.enabled, false, "List");
-                }
-            });
-        });
+            if !showcase {
+                playlist_controls(ui, playlist, &mut self.album_grid.enabled, wide, polished);
+            }
+        };
+        if showcase {
+            header(&mut hero);
+            ui.advance_cursor_after_rect(banner);
+        } else {
+            ui.horizontal(header);
+        }
+        ui.add_space(if showcase { 9. } else { 6. });
+        let focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F));
+        let changed = if showcase {
+            ui.horizontal(|ui| {
+                let reserve = if playlist.sort == Sort::Album && !playlist.tracks.is_empty() {
+                    268.
+                } else {
+                    148.
+                };
+                let w = (ui.available_width() - reserve).min(342.);
+                let changed = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(w, 32.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| Self::search_strip(ui, &mut self.track_search, false, focus).1,
+                    )
+                    .inner;
+                playlist_controls(ui, playlist, &mut self.album_grid.enabled, true, true);
+                changed
+            })
+            .inner
+        } else {
+            Self::search_strip(ui, &mut self.track_search, false, focus).1
+        };
+        if changed {
+            let wait = Duration::from_millis(80);
+            self.search_deadline = Some(Instant::now() + wait);
+            ctx.request_repaint_after(wait);
+        }
         if old_sort.0 != playlist.sort
             || old_sort.1 != playlist.descending
             || old_sort.2 != playlist.sort_format
@@ -196,19 +353,19 @@ impl Player {
         if let Some(c) = art {
             self.change_art(list, c);
         }
+        if shuffle_click {
+            self.toggle_shuffle();
+        }
+        if play {
+            if current {
+                self.run_transport_command(crate::taskbar::Command::PlayPause, ctx);
+            } else {
+                self.start_playlist(list, ctx);
+            }
+        }
         let transport_id = self.transport_id();
         let playlist = &self.library.playlists[list];
 
-        ui.add_space(6.);
-        {
-            let focus = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F));
-            let (_, changed, _) = Self::search_strip(ui, &mut self.track_search, false, focus);
-            if changed {
-                let wait = Duration::from_millis(80);
-                self.search_deadline = Some(Instant::now() + wait);
-                ctx.request_repaint_after(wait);
-            }
-        }
         if self.indexing.contains_key(&list) {
             ui.weak("Reading track information…");
         }
@@ -366,7 +523,22 @@ impl Player {
                 &results.rows
             });
         if playlist.sort == Sort::Album && !playlist.tracks.is_empty() {
-            if !wide {
+            if !wide && polished {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(
+                        ui.available_width().min(160.),
+                        ui.spacing().interact_size.y + 4.,
+                    ),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        if let Some(grid) =
+                            super::polish::switch(ui, ["List", "Grid"], self.album_grid.enabled)
+                        {
+                            self.album_grid.enabled = grid;
+                        }
+                    },
+                );
+            } else if !wide {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.album_grid.enabled, false, "List");
                     ui.selectable_value(&mut self.album_grid.enabled, true, "Grid");
@@ -519,7 +691,17 @@ impl Player {
                                 ui.visuals().selection.stroke.color,
                             );
                         }
-                        painter.hline(rect.x_range(), rect.bottom(), ui.visuals().window_stroke);
+                        if polished {
+                            let mut line = ui.visuals().window_stroke;
+                            line.color = line.color.gamma_multiply(0.65);
+                            painter.hline(rect.x_range(), rect.bottom(), line);
+                        } else {
+                            painter.hline(
+                                rect.x_range(),
+                                rect.bottom(),
+                                ui.visuals().window_stroke,
+                            );
+                        }
                         let cell = rect.shrink2(egui::vec2(9.0, 0.0));
                         if !cell.is_positive() {
                             continue;
@@ -649,6 +831,8 @@ impl Player {
                         [marker, &number, &title, &duration],
                         &extra,
                         RowFlags {
+                            running,
+                            power_save: self.library.spectrum_limit_30,
                             active,
                             selected,
                             header: false,
@@ -781,7 +965,13 @@ impl Player {
                                 link_audio = Some((id, path.clone()));
                             }
                         }
-                        if ui.button(format!("Add to Play Queue{suffix}")).clicked() {
+                        if crate::ui::navigation::action(
+                            ui,
+                            &format!("Add to Play Queue{suffix}"),
+                            "Queue",
+                        )
+                        .clicked()
+                        {
                             enqueue_many = Some(targets.clone());
                             ui.close();
                         }
@@ -798,7 +988,13 @@ impl Player {
                                 ));
                             }
                         });
-                        if ui.button(format!("Toggle favorite{suffix}")).clicked() {
+                        if crate::ui::navigation::action(
+                            ui,
+                            &format!("Toggle favorite{suffix}"),
+                            "Favorites",
+                        )
+                        .clicked()
+                        {
                             favorite_many = Some(targets.clone());
                             ui.close();
                         }
@@ -948,17 +1144,27 @@ impl Player {
                             find_missing = true;
                             ui.close();
                         }
-                        if !row_is_stream && ui.button("Properties").clicked() {
+                        if !row_is_stream
+                            && crate::ui::navigation::action(ui, "Properties", "About").clicked()
+                        {
                             properties = Some(path.clone());
                             ui.close();
                         }
-                        if !row_is_stream && ui.button("Open containing folder").clicked() {
+                        if !row_is_stream
+                            && crate::ui::navigation::action(ui, "Open containing folder", "Folder")
+                                .clicked()
+                        {
                             folder = Some(path.clone());
                             ui.close();
                         }
                         ui.separator();
                         if playlist.smart_query.is_none()
-                            && ui.button(format!("Remove from playlist{suffix}")).clicked()
+                            && crate::ui::navigation::action(
+                                ui,
+                                &format!("Remove from playlist{suffix}"),
+                                "Remove",
+                            )
+                            .clicked()
                         {
                             remove_many = Some(targets.clone());
                             ui.close();
@@ -1331,6 +1537,50 @@ fn track_row_index(
         row
     };
     (index < total).then_some(index)
+}
+
+fn playlist_controls(
+    ui: &mut egui::Ui,
+    playlist: &mut library::Playlist,
+    grid_enabled: &mut bool,
+    wide: bool,
+    polished: bool,
+) {
+    let switch = playlist.sort == Sort::Album && !playlist.tracks.is_empty();
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if sort_direction_button(ui, playlist.sort != Sort::Added, playlist.descending) {
+            playlist.descending = !playlist.descending;
+        }
+        egui::ComboBox::from_id_salt("playlist sort")
+            .width(88.0)
+            .selected_text(playlist.sort.label())
+            .show_ui(ui, |ui| {
+                for sort in [
+                    Sort::Added,
+                    Sort::Title,
+                    Sort::Artist,
+                    Sort::Album,
+                    Sort::Duration,
+                ] {
+                    ui.selectable_value(&mut playlist.sort, sort, sort.label());
+                }
+            });
+        if switch && wide && polished {
+            ui.allocate_ui_with_layout(
+                egui::vec2(105., ui.spacing().interact_size.y + 4.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    if let Some(grid) = super::polish::switch(ui, ["List", "Grid"], *grid_enabled) {
+                        *grid_enabled = grid;
+                    }
+                },
+            );
+        } else if switch && wide {
+            ui.separator();
+            ui.selectable_value(grid_enabled, true, "Grid");
+            ui.selectable_value(grid_enabled, false, "List");
+        }
+    });
 }
 
 #[cfg(test)]

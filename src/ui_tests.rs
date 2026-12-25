@@ -2175,3 +2175,141 @@ fn alt_tab_uses_current_stream_and_resets_after_stop() {
     p.update_window_title(&ctx);
     assert_eq!(p.window_title, "Rust Player");
 }
+
+#[test]
+fn design_compact_panels_preserve_layout() {
+    let mut t = TestPlayer::with_library(|l| l.compact_panels = 2);
+    let initial = t.player().library.layout;
+    assert!(!t.has("Album list"));
+    t.click("Library");
+    assert!(t.has("Album list"));
+    t.click("Queue");
+    assert!(!t.has("Album list"));
+    assert_eq!(t.player().dialogs.compact_panel, 2);
+    assert_eq!(t.player().library.layout, initial);
+}
+
+#[test]
+fn design_settings_search_opens_layout() {
+    let mut t = TestPlayer::new();
+    t.player().dialogs.settings_page = Some(settings::Page::General);
+    t.player().dialogs.settings_query = "COMPACT".into();
+    t.settle();
+    t.click("Appearance · Layout & compact mode");
+    assert!(t.has("Compact mode"));
+    assert!(t.player().dialogs.settings_query.is_empty());
+}
+
+#[test]
+fn design_finish_switches_tabs_and_respects_accessibility() {
+    let mut t = TestPlayer::new();
+    t.click("Track");
+    assert!(t.player().inspector_tab == InspectorTab::Track);
+    t.click("Queue");
+    assert!(t.player().inspector_tab == InspectorTab::Queue);
+    t.click("Settings");
+    t.click("Appearance");
+    t.click("Player");
+    t.click("Subtle gloss and accent lighting");
+    assert!(t.player().library.flat_surfaces);
+    t.click("Subtle gloss and accent lighting");
+    assert!(!t.player().library.flat_surfaces);
+    t.player().library.reduce_motion = true;
+    t.settle();
+    assert_eq!(t.harness.ctx.style().animation_time, 0.);
+}
+
+#[test]
+fn design_header_drag_regions_do_not_add_height() {
+    let mut t = TestPlayer::new();
+    for size in [[680., 420.], [1120., 680.]] {
+        t.harness.set_size(size.into());
+        t.settle();
+        // Home is now the first library row.
+        let top = t.harness.get_by_label("Home").rect().top();
+        assert!(top < 100., "Library starts too low: {top}");
+    }
+}
+
+#[test]
+fn design_playlist_control_resumes_the_same_entry() {
+    let _audio = audio_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let mut silent = test_servers::wav(10.);
+    silent[44..].fill(0);
+    let paths = ["one.wav", "two.wav"].map(|file| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, &silent).unwrap();
+        path
+    });
+    let mut t = TestPlayer::with_library(|l| {
+        l.shuffle = false;
+        l.volume = 0.;
+    });
+    let ctx = t.harness.ctx.clone();
+    t.player().import(paths.to_vec(), &ctx);
+    t.wait_for("playlist ready", |p| {
+        p.imports.is_empty() && p.indexing.is_empty()
+    });
+    t.click("Play playlist");
+    t.wait_for("playlist start", |p| p.playing.is_some());
+    let first = t.player().transport_id().unwrap();
+    t.click("Next track (N)");
+    t.wait_for("second track", |p| {
+        p.transport_id().is_some_and(|id| id != first)
+    });
+    let second = t.player().transport_id().unwrap();
+    t.click("Pause playlist");
+    assert!(t.player().playing.as_ref().unwrap().sink.is_paused());
+    t.click("Resume playlist");
+    assert!(!t.player().playing.as_ref().unwrap().sink.is_paused());
+    assert_eq!(t.player().transport_id(), Some(second));
+    t.click("Stop (S)");
+}
+
+#[test]
+fn design_home_opens_playlist_and_returns_to_tracks() {
+    let mut t = TestPlayer::with_library(|l| {
+        l.playlists[0].name = "Home test".into();
+        let mut second = l.playlists[0].clone();
+        second.name = "Alternate".into();
+        l.playlists.push(second);
+    });
+    t.click("Home");
+    assert!(t.player().home_open);
+    t.click("Open playlist Alternate");
+    assert!(!t.player().home_open);
+    assert_eq!(t.player().library.selected, 1);
+    t.click("Home");
+    t.click("Tracks");
+    assert!(!t.player().home_open);
+}
+
+#[test]
+fn design_rotation_changes_queue_target_and_keeps_home_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = TestPlayer::new();
+    let ctx = t.harness.ctx.clone();
+    let paths = ["North.wav", "South.wav"].map(|name| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, test_servers::wav(0.1)).unwrap();
+        p
+    });
+    t.player().import(paths.to_vec(), &ctx);
+    t.wait_for("library ready", |p| {
+        p.imports.is_empty() && p.indexing.is_empty()
+    });
+    for n in [0, 1, 1] {
+        t.player()
+            .record_activity(paths[n].clone(), "Example", "Artist");
+    }
+    t.click("Home");
+    t.click("Queue featured track");
+    assert_eq!(t.player().queue_count(), 1);
+    assert!(t.has("Play from queue: South"));
+    t.click("Next pick");
+    t.click("Queue featured track");
+    assert!(t.player().home_open);
+    assert_eq!(t.player().queue_count(), 2);
+    assert!(t.has("Play from queue: North"));
+}

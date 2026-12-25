@@ -876,6 +876,7 @@ pub struct Library {
     pub spectrum: bool,
     #[serde(default)]
     pub mini_always_show: bool,
+    pub satin_only: bool,
     #[serde(default)]
     pub artwork_accent: bool,
     pub playlist_art: crate::playlist_art::Settings,
@@ -901,6 +902,7 @@ pub struct Library {
     #[serde(default = "spotify_trim_default")]
     pub spotify_trim_db: i8,
     pub spotify_mute_ads: bool,
+    pub spotify_block_ads: bool,
     #[serde(default)]
     pub header_name: String,
     #[serde(default)]
@@ -912,6 +914,10 @@ pub struct Library {
     pub song_levels: std::collections::BTreeMap<String, f32>,
     /// Where the sidebar, the queue panel and the controls sit.
     pub layout: crate::layout::Layout,
+    #[serde(default)]
+    pub compact_panels: u8,
+    #[serde(default)]
+    pub flat_surfaces: bool,
     /// Free layout of dockable panels; `None` keeps the fixed areas above.
     #[serde(with = "crate::dock::saved")]
     pub dock: Option<egui_dock::DockState<crate::dock::Tab>>,
@@ -1003,6 +1009,7 @@ impl Default for Library {
             rip_offset: 0,
             spectrum: false,
             mini_always_show: false,
+            satin_only: false,
             artwork_accent: false,
             playlist_art: Default::default(),
             spectrum_width: 150,
@@ -1017,11 +1024,14 @@ impl Default for Library {
             match_levels: false,
             spotify_trim_db: spotify_trim_default(),
             spotify_mute_ads: true,
+            spotify_block_ads: true,
             header_name: String::new(),
             app_icon: String::new(),
             extra_settings: Default::default(),
             song_levels: Default::default(),
             layout: Default::default(),
+            compact_panels: 0,
+            flat_surfaces: false,
             dock: None,
             playlists: vec![Playlist {
                 ids: Vec::new(),
@@ -1308,7 +1318,7 @@ impl Library {
         index
     }
 
-    fn source_id(&self, path: &Path) -> Option<TrackId> {
+    pub(crate) fn source_id(&self, path: &Path) -> Option<TrackId> {
         self.path_sources.get(favorite_key(path).as_str()).copied()
     }
 
@@ -1980,6 +1990,7 @@ mod tests {
         let saved = serde_json::json!({"header_name":"example","youtube_quality":1080,"spotify_mute_ads":false});
         let library: Library = serde_json::from_value(saved.clone()).unwrap();
         let exported = serde_json::to_value(&library).unwrap();
+        assert!(library.spotify_block_ads);
         for field in ["header_name", "youtube_quality", "spotify_mute_ads"] {
             assert_eq!(exported[field], saved[field]);
         }

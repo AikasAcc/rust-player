@@ -247,8 +247,12 @@ fn maximized(ctx: &Context) -> bool {
     ctx.input(|input| input.viewport().maximized.unwrap_or(false))
 }
 
-pub(super) fn title_drag(ui: &Ui, rect: Rect) {
-    let title = ui.interact(rect, ui.id().with("window drag"), Sense::click_and_drag());
+pub(super) fn title_drag(ui: &Ui, rect: Rect, zone: usize) {
+    let title = ui.interact(
+        rect,
+        ui.id().with(("window drag", zone)),
+        Sense::click_and_drag(),
+    );
     if title.double_clicked_by(PointerButton::Primary) {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui.ctx())));

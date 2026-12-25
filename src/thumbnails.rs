@@ -17,6 +17,7 @@ pub struct Cache {
     pending: HashSet<PathBuf>,
     images: HashMap<PathBuf, Option<TextureHandle>>,
     order: VecDeque<PathBuf>,
+    accents: HashMap<PathBuf, [u8; 3]>,
 }
 
 impl Cache {
@@ -79,6 +80,7 @@ impl Cache {
             pending: Default::default(),
             images: Default::default(),
             order: Default::default(),
+            accents: Default::default(),
         }
     }
 
@@ -89,8 +91,12 @@ impl Cache {
         self.pending.clear();
         self.images.clear();
         self.order.clear();
+        self.accents.clear();
     }
 
+    pub(crate) fn accent(&self, path: &Path) -> Option<[u8; 3]> {
+        self.accents.get(path).copied()
+    }
     pub fn get(&mut self, ctx: &Context, path: &Path) -> Option<TextureId> {
         while let Ok((generation, path, image)) = self.results.try_recv() {
             if generation != self.generation.load(Ordering::Relaxed) {
@@ -101,6 +107,25 @@ impl Cache {
                 && let Some(old) = self.order.pop_front()
             {
                 self.images.remove(&old);
+                self.accents.remove(&old);
+            }
+            if let Some(img) = image.as_ref()
+                && img.width() >= 128
+                && img.height() >= 128
+            {
+                let mut sample = image::RgbaImage::new(16, 16);
+                for (x, y, pixel) in sample.enumerate_pixels_mut() {
+                    *pixel = image::Rgba(
+                        img[(
+                            (x as usize * 2 + 1) * img.width() / 32,
+                            (y as usize * 2 + 1) * img.height() / 32,
+                        )]
+                            .to_array(),
+                    );
+                }
+                if let Some(rgb) = crate::theme::sample_accent(&sample) {
+                    self.accents.insert(path.clone(), rgb);
+                }
             }
             self.order.push_back(path.clone());
             self.images.insert(

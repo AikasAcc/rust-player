@@ -18,6 +18,9 @@ use std::{
 /// An open that takes longer than this shows a notice in the status line.
 const NOTICE_AFTER: Duration = Duration::from_millis(300);
 
+mod preload;
+pub(crate) use preload::Preload;
+
 /// What a successful open means for the playback state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
@@ -242,6 +245,7 @@ impl Job {
         request: Request,
         options: audio::OutputOptions,
         default_quality: crate::quality::Quality,
+        mut buffered: Option<preload::Buffered>,
         ctx: &egui::Context,
     ) -> Self {
         let quality = match request.candidates.first().map(|c| c.then) {
@@ -280,6 +284,10 @@ impl Job {
                         if embedded_path(path) || (fallback.contains(path) && !relink::exists(path))
                         {
                             return Ok(None);
+                        }
+                        if let Some(source) = buffered.take().and_then(|b| b.consume(path, options))
+                        {
+                            return Ok(Some(source));
                         }
                         audio::PreparedSource::open_stream_quality(path, options, quality, position)
                             .map(Some)
@@ -388,10 +396,12 @@ impl Player {
         }
         self.clear_open_notice();
         let options = self.output_request().options;
+        let buffered = self.preload.take(&request, options);
         self.open_job = Some(Job::spawn(
             request,
             options,
             self.library.jellyfin_quality,
+            buffered,
             ctx,
         ));
     }

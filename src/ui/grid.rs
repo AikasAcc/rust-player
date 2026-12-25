@@ -156,7 +156,7 @@ impl Grid {
     ) -> Option<Action> {
         let thumbs = self
             .covers
-            .get_or_insert_with(|| thumbnails::Cache::with_size(ui.ctx(), 224, 96));
+            .get_or_insert_with(|| thumbnails::Cache::with_size(ui.ctx(), 288, 64));
         let list = lib.selected;
         let query = search.map_or("", |s| s.query.as_str());
         let paths = &lib.playlists[list].tracks;

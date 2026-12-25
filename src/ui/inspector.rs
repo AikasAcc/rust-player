@@ -7,65 +7,88 @@ impl Player {
         egui::SidePanel::new(side.egui(), "now_playing")
             .default_width(235.0)
             .min_width(185.0)
-            .frame(desk_surface(&ctx.style().visuals))
+            .frame(desk_surface(ctx))
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+                if super::polish::enabled(ui) {
                     let count = self.queue_count();
-                    for (tab, label) in [
-                        (InspectorTab::Queue, "Queue"),
-                        (InspectorTab::Track, "Track"),
-                    ] {
-                        let caption = if tab == InspectorTab::Queue && count > 0 {
-                            format!("Queue {count}")
+                    let caption = if count == 0 {
+                        "Queue".into()
+                    } else {
+                        format!("Queue {count}")
+                    };
+                    if let Some(track) = super::polish::switch(
+                        ui,
+                        [&caption, "Track"],
+                        self.inspector_tab == InspectorTab::Track,
+                    ) {
+                        self.inspector_tab = if track {
+                            InspectorTab::Track
                         } else {
-                            label.to_owned()
+                            InspectorTab::Queue
                         };
-                        let selected = self.inspector_tab == tab;
-                        let ink = if selected {
-                            ui.visuals().text_color()
-                        } else {
-                            ui.visuals().weak_text_color()
-                        };
-                        let height = ui
-                            .spacing()
-                            .interact_size
-                            .y
-                            .max(ui.text_style_height(&egui::TextStyle::Button) + 10.);
-                        let response = ui
-                            .add_sized(
-                                [width, height],
-                                egui::Button::selectable(
-                                    selected,
-                                    RichText::new(&caption).color(ink),
-                                )
-                                .frame(false)
-                                .truncate(),
-                            )
-                            .on_hover_text(&caption);
-                        if selected || response.hovered() {
-                            let rect = response.rect;
-                            ui.painter().hline(
-                                rect.left() + 4.0..=rect.right() - 4.0,
-                                rect.bottom() - 1.,
-                                egui::Stroke::new(
-                                    if selected { 2.0_f32 } else { 1.0_f32 },
-                                    if selected {
-                                        ui.visuals().selection.stroke.color
-                                    } else {
-                                        ink
-                                    },
-                                ),
-                            );
-                        }
-                        if response.clicked() {
-                            self.inspector_tab = tab;
-                        }
                     }
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+                        let count = self.queue_count();
+                        for (tab, label) in [
+                            (InspectorTab::Queue, "Queue"),
+                            (InspectorTab::Track, "Track"),
+                        ] {
+                            let caption = if tab == InspectorTab::Queue && count > 0 {
+                                format!("Queue {count}")
+                            } else {
+                                label.to_owned()
+                            };
+                            let selected = self.inspector_tab == tab;
+                            let ink = if selected {
+                                ui.visuals().text_color()
+                            } else {
+                                ui.visuals().weak_text_color()
+                            };
+                            let height = ui
+                                .spacing()
+                                .interact_size
+                                .y
+                                .max(ui.text_style_height(&egui::TextStyle::Button) + 10.);
+                            let response = ui
+                                .add_sized(
+                                    [width, height],
+                                    egui::Button::selectable(
+                                        selected,
+                                        RichText::new(&caption).color(ink),
+                                    )
+                                    .frame(false)
+                                    .truncate(),
+                                )
+                                .on_hover_text(&caption);
+                            if selected || response.hovered() {
+                                let rect = response.rect;
+                                ui.painter().hline(
+                                    rect.left() + 4.0..=rect.right() - 4.0,
+                                    rect.bottom() - 1.,
+                                    egui::Stroke::new(
+                                        if selected { 2.0_f32 } else { 1.0_f32 },
+                                        if selected {
+                                            ui.visuals().selection.stroke.color
+                                        } else {
+                                            ink
+                                        },
+                                    ),
+                                );
+                            }
+                            if response.clicked() {
+                                self.inspector_tab = tab;
+                            }
+                        }
+                    });
+                }
                 ui.add_space(5.);
                 if self.inspector_tab == InspectorTab::Queue {
+                    if super::polish::enabled(ui) && ui.available_height() > 300. {
+                        self.queue_current(ui);
+                    }
                     self.queue_panel(ui);
                     return;
                 }
@@ -75,6 +98,78 @@ impl Player {
                 self.track_card(ui, share);
                 self.lyrics_section(ui);
             });
+    }
+
+    fn queue_current(&mut self, ui: &mut egui::Ui) {
+        let Some(song) = self.playing.as_ref() else {
+            return;
+        };
+        if self.dialogs.services.embedded.row.is_some() {
+            return;
+        }
+        let Some(art) = song.cover() else { return };
+        let size = ui
+            .available_width()
+            .min(204.)
+            .min(ui.available_height() * 0.32);
+        if size < 95. {
+            return;
+        }
+        let (r, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), size + 38.),
+            egui::Sense::click(),
+        );
+        let res = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("View track and lyrics");
+        res.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "View track and lyrics")
+        });
+        let t = super::navigation::hover(ui, &res);
+        let ring = egui::Rect::from_center_size(
+            r.center_top() + egui::vec2(0., size / 2. + 2.),
+            egui::Vec2::splat(size - 4. + t * 4.),
+        );
+        let scale = ring.size() / art.texture.size_vec2();
+        let cover = egui::Rect::from_center_size(
+            ring.center(),
+            art.texture.size_vec2() * scale.x.min(scale.y),
+        );
+        egui::Image::new(&art.texture)
+            .corner_radius(8.)
+            .paint_at(ui, cover);
+        super::polish::rim(ui, cover, 8., 32);
+        let p = ui.painter_at(r);
+        for (text, style, offset, color) in [
+            (
+                &song.media.title,
+                egui::TextStyle::Body,
+                12.,
+                ui.visuals().text_color(),
+            ),
+            (
+                &song.media.artist,
+                egui::TextStyle::Small,
+                28.,
+                ui.visuals().weak_text_color(),
+            ),
+        ] {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                text.clone(),
+                style.resolve(ui.style()),
+                color,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(r.width());
+            let g = p.layout_job(job);
+            p.galley(
+                r.center_top() + egui::vec2(-g.size().x / 2., size + offset - g.size().y / 2.),
+                g,
+                color,
+            );
+        }
+        if res.clicked() {
+            self.inspector_tab = InspectorTab::Track;
+        }
     }
 
     fn has_lyrics(&self) -> bool {

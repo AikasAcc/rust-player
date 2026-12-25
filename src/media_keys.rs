@@ -344,7 +344,7 @@ impl Player {
 
     pub(crate) fn run_transport_command(&mut self, command: Command, ctx: &egui::Context) {
         #[cfg(windows)]
-        if self.dialogs.services.spotify_player.active {
+        if self.dialogs.services.spotify_player.owns_transport() {
             if let Some(id) = self.spotify_queue_row() {
                 match command {
                     Command::Previous | Command::Next => {

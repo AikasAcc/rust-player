@@ -1355,6 +1355,7 @@ impl Player {
         self.dialogs.services.youtube.discover.open
     }
     pub(crate) fn close_discovery(&mut self) {
+        self.home_open = false;
         let d = &mut self.dialogs.services.youtube.discover;
         d.open = false;
         d.pending = None;
@@ -1417,7 +1418,7 @@ impl Player {
         let focused = matches!(d.section, Section::Artist { .. });
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
-            .show(ctx, |ui| {
+            .show(ctx, |ui| {crate::ui::navigation::transition(ui,("discover",&d.query,std::mem::discriminant(&d.section)));
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("‹ Back")
@@ -2163,6 +2164,16 @@ impl Player {
             .get_or_insert_with(|| crate::thumbnails::Cache::with_workers(ctx, 768, 4, 1))
             .get(ctx, Path::new(&format!("{PREFIX}image/{large}")))
             .or_else(|| self.video_thumb(ctx))
+    }
+    pub(crate) fn video_accent(&self) -> Option<[u8; 3]> {
+        let url = self.video_art(self.dialogs.services.embedded.row?)?;
+        self.dialogs
+            .services
+            .youtube
+            .discover
+            .covers
+            .as_ref()?
+            .accent(Path::new(&format!("{PREFIX}image/{url}")))
     }
     pub(crate) fn video_thumb(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
         let url = self.video_art(self.dialogs.services.embedded.row?)?;

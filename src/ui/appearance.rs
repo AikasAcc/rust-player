@@ -3,17 +3,17 @@ use crate::*;
 use crate::settings::AppearanceTab;
 
 fn section(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
-    let fill = ui
-        .visuals()
-        .window_fill
-        .lerp_to_gamma(ui.visuals().text_color(), 0.045);
+    let fill = ui.visuals().window_fill;
     egui::Frame::new()
-        .inner_margin(14)
-        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(4, 10))
         .fill(fill)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).size(15.).strong());
+            ui.label(
+                egui::RichText::new(title)
+                    .family(super::polish::display(ui))
+                    .size(16.),
+            );
             ui.add_space(2.);
             content(ui);
         });
@@ -30,7 +30,7 @@ fn presets(ui: &mut egui::Ui, theme: &mut theme::Theme) {
             for &(name, preset) in row {
                 let active = *theme == preset;
                 let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(tile, font.size + 24.), egui::Sense::click());
+                    ui.allocate_exact_size(egui::vec2(tile, font.size + 30.), egui::Sense::click());
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::SelectableLabel,
@@ -51,18 +51,31 @@ fn presets(ui: &mut egui::Ui, theme: &mut theme::Theme) {
                 } else {
                     ui.visuals().window_stroke
                 };
+                let t = super::navigation::hover(ui, &response);
+                let bg = color(preset.background);
+                let accent = color(preset.accent);
                 painter.rect(
                     rect,
-                    6.,
-                    color(preset.background),
+                    9.,
+                    bg.lerp_to_gamma(accent, t * 0.08),
                     edge,
                     egui::StrokeKind::Inside,
                 );
                 let left = rect.left_center();
-                painter.circle_filled(left + egui::vec2(18., 0.), 10., color(preset.surface));
-                painter.circle_filled(left + egui::vec2(22., 0.), 6., color(preset.accent));
+                let sleeve =
+                    egui::Rect::from_center_size(left + egui::vec2(21., 0.), egui::vec2(26., 24.));
+                painter.rect_filled(sleeve, 5., color(preset.surface));
+                let spindle = sleeve.center() + egui::vec2(2. + t * 2., 0.);
+                painter.circle_filled(spindle, 8., accent);
+                painter.circle_filled(spindle, 2.4, bg);
+                painter.circle_filled(spindle, 0.8, accent);
+                painter.vline(
+                    sleeve.left() + 3.,
+                    sleeve.y_range().shrink(4.),
+                    egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.55)),
+                );
                 painter.text(
-                    left + egui::vec2(36., 0.),
+                    left + egui::vec2(41., 0.),
                     egui::Align2::LEFT_CENTER,
                     name,
                     font.clone(),

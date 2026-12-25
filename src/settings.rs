@@ -43,6 +43,31 @@ pub(crate) enum AppearanceTab {
     Display,
 }
 
+// Search destinations are stable even when the controls are hidden or scrolled off screen.
+fn destinations(query: &str) -> impl Iterator<Item = (Page, AppearanceTab, &'static str)> + '_ {
+    use AppearanceTab::*;
+    let q = query.to_lowercase();
+    [
+      (Page::General,Themes,"General · Search, startup & updates","default spotify soundcloud youtube update language media keys files backup import export allgemein"),
+      (Page::Audio,Themes,"Audio · Output & processing","device sound wasapi equalizer dsp replaygain volume buffer"),
+      (Page::Playback,Themes,"Playback · Crossfade, loudness & resume","gapless repeat match loudness automatically lautstärke spotify level ads mute restore restart position wiedergabe formats"),
+      (Page::Appearance,Themes,"Appearance · Themes","presets design theme"),
+      (Page::Appearance,Style,"Appearance · Colors & type","colours font text size density farbe schrift"),
+      (Page::Appearance,Header,"Appearance · Header & icon","title logo branding name symbol"),
+      (Page::Appearance,Wallpaper,"Appearance · Wallpaper","image background blur hintergrund"),
+      (Page::Appearance,Layout,"Appearance · Layout & compact mode","sidebar queue panels window corners rounding dock compact mode kompakt"),
+      (Page::Appearance,Display,"Appearance · Artwork & player","liquid satin gloss glass glossy polish finish surfaces album accent source covers playlist visuals spectrum waveform animation reduce motion fps queue akzent player online artwork spotify color"),
+      (Page::Columns,Themes,"Columns · Titles & groups","format headers alt tab spalten"),
+      (Page::Hotkeys,Themes,"Hotkeys · Keyboard shortcuts","keys tastatur"),
+      (Page::Converter,Themes,"Converter · Formats","convert export codec"),
+      (Page::Integrations,Themes,"Integrations · Music services","spotify youtube music discord last.fm lastfm lyrics"),
+      (Page::About,Themes,"About · Version & support","github help issue bug"),
+    ].into_iter().filter(move |(_,_,title,terms)|{
+        let text=format!("{} {terms}",title.to_lowercase());
+        q.split_whitespace().all(|word|text.contains(word))
+    }).map(|(page,tab,label,_)|(page,tab,label))
+}
+
 impl AppearanceTab {
     fn bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -139,7 +164,7 @@ impl Player {
                     .lerp_to_gamma(ui.visuals().text_color(), 0.20);
                 ui.visuals_mut().widgets.inactive.bg_fill = track;
                 let wide = ui.available_width() >= 610.0
-                    && height >= 9.0 * (ui.spacing().interact_size.y + 3.0) + 60.0;
+                    && height >= 9.0 * (ui.spacing().interact_size.y.max(31.) + 3.0) + 70.0;
                 let pages = [
                     (Page::General, "General"),
                     (Page::Audio, "Audio"),
@@ -151,6 +176,47 @@ impl Player {
                     (Page::Integrations, "Integrations"),
                     (Page::About, "About"),
                 ];
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 62.).max(95.);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.dialogs.settings_query)
+                            .hint_text("Search settings")
+                            .desired_width(width)
+                            .margin(egui::Margin::symmetric(10, 6)),
+                    );
+                    if !self.dialogs.settings_query.is_empty() && ui.button("Clear").clicked() {
+                        self.dialogs.settings_query.clear();
+                    }
+                });
+                ui.separator();
+                let height = height - 42.;
+                if !self.dialogs.settings_query.trim().is_empty() {
+                    let query = self.dialogs.settings_query.clone();
+                    egui::ScrollArea::vertical()
+                        .id_salt("setting matches")
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            let mut found = false;
+                            for (dest, tab, label) in destinations(&query) {
+                                found = true;
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 34.],
+                                        egui::Button::new(label).frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    page = dest;
+                                    self.dialogs.appearance_tab = tab;
+                                    self.dialogs.settings_query.clear();
+                                }
+                            }
+                            if !found {
+                                ui.weak("No matching settings. Try a shorter search.");
+                            }
+                        });
+                    return;
+                }
                 if !wide {
                     let current = pages.iter().find(|(id, _)| *id == page).unwrap().1;
                     egui::ComboBox::from_id_salt("settings navigation")
@@ -223,6 +289,9 @@ impl Player {
             });
         if page != Page::Hotkeys || !open {
             self.hotkey_recording = None;
+        }
+        if !open {
+            self.dialogs.settings_query.clear();
         }
         self.dialogs.settings_page = open.then_some(page);
         if (!open
@@ -488,6 +557,29 @@ impl Player {
                     changed |= self.layout_settings(ui);
                 }
                 AppearanceTab::Display => {
+                    ui.strong("Finish");
+                    let mut gloss = !self.library.flat_surfaces;
+                    if ui
+                        .checkbox(&mut gloss, "Subtle gloss and accent lighting")
+                        .changed()
+                    {
+                        self.library.flat_surfaces = !gloss;
+                        changed = true;
+                    }
+                    if gloss {
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .selectable_value(&mut self.library.satin_only, false, "Liquid")
+                                .changed();
+                            changed |= ui
+                                .selectable_value(&mut self.library.satin_only, true, "Satin")
+                                .changed();
+                        });
+                    }
+                    if self.display_theme().is_xp() || self.display_theme().high_contrast {
+                        ui.weak("This theme uses its own surface style.");
+                    }
+                    ui.separator();
                     ui.strong("Album covers");
                     changed |= ui
                         .checkbox(
@@ -606,8 +698,16 @@ impl Player {
                                     .changed();
                             }
                             changed |= ui
-                                .checkbox(&mut self.library.spectrum_limit_30, "Limit to 30 FPS").on_hover_text("Off follows the display refresh rate even when the window is unfocused. Enable to save power.")
+                                .checkbox(&mut self.library.spectrum_limit_30, "Limit to 30 FPS")
+                                .on_hover_text(
+                                    "Off follows the animation clock. Enable to save power.",
+                                )
                                 .changed();
+                            #[cfg(windows)]
+                            ui.weak(format!(
+                                "Animation target · {} Hz (fastest display)",
+                                self.frame_clock.target()
+                            ));
                             if self.library.spectrum_mode != Mode::Oscilloscope {
                                 changed |= ui
                                     .checkbox(&mut self.library.spectrum_smooth, "Smooth decay")
@@ -732,6 +832,20 @@ impl Player {
 
     fn layout_settings(&mut self, ui: &mut egui::Ui) -> bool {
         use crate::layout::{Edge, PRESETS, Panel, Side};
+        let mut compact_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Compact mode");
+            for (i, label) in [(0, "Off"), (1, "Auto"), (2, "Always")] {
+                compact_changed |= ui
+                    .selectable_value(&mut self.library.compact_panels, i, label)
+                    .changed();
+            }
+        });
+        ui.weak("Auto collapses the side panels below 940 px. Use Library or Queue in the header to reopen them. Only applies to fixed layouts.");
+        if compact_changed {
+            self.dialogs.compact_panel = 0;
+        }
+        ui.separator();
         let before = self.library.layout;
         let layout = &mut self.library.layout;
         ui.horizontal_wrapped(|ui| {
@@ -791,7 +905,7 @@ impl Player {
             self.set_free_layout(free);
         }
         ui.separator();
-        preset_changed || free_changed
+        compact_changed || preset_changed || free_changed
     }
 
     /// Title format for the title column and the custom playlist columns,

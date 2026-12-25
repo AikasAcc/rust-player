@@ -60,6 +60,13 @@ pub(crate) struct Levels {
     gain: Option<f32>,
 }
 impl Levels {
+    #[cfg(windows)]
+    pub(crate) fn retiring_spotify(&self) -> bool {
+        matches!(
+            self.tail.as_ref().map(|t| &t.source),
+            Some(Source::Spotify(_))
+        )
+    }
     pub(crate) fn needs_samples(&self, id: TrackId) -> bool {
         self.meter.id != Some(id) || self.meter.target.is_none()
     }

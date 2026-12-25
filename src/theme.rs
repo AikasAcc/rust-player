@@ -374,9 +374,33 @@ impl Theme {
         self.background == Self::XP.background && self.surface == Self::XP.surface
     }
 
-    pub const PRESETS: [(&'static str, Self); 10] = [
+    pub const PRESETS: [(&'static str, Self); 13] = [
         ("Library Desk", Self::LIBRARY_DESK),
         ("Studio", Self::STUDIO),
+        (
+            "Glacier",
+            Self {
+                background: [13, 17, 23],
+                surface: [23, 29, 37],
+                text: [238, 244, 249],
+                accent: [120, 218, 206],
+                corner_radius: 12,
+                accent_strength_percent: 19,
+                ..Self::DEFAULT_STYLE
+            },
+        ),
+        (
+            "Carbon",
+            Self {
+                background: [17, 17, 19],
+                surface: [28, 28, 32],
+                text: [244, 243, 247],
+                accent: [191, 177, 255],
+                corner_radius: 12,
+                accent_strength_percent: 21,
+                ..Self::DEFAULT_STYLE
+            },
+        ),
         (
             "Midnight",
             Self {
@@ -451,6 +475,18 @@ impl Theme {
             },
         ),
         ("Windows XP", Self::XP),
+        (
+            "Graphite",
+            Self {
+                background: [16, 16, 17],
+                surface: [28, 28, 30],
+                text: [243, 241, 237],
+                accent: [255, 162, 94],
+                corner_radius: 6,
+                accent_strength_percent: 15,
+                ..Self::DEFAULT_STYLE
+            },
+        ),
     ];
 
     const DEFAULT_STYLE: Self = Self {
@@ -627,6 +663,8 @@ impl crate::Player {
                 self.views.get(&i),
                 self.library.favorites == Some(i),
             )
+        } else if self.library.artwork_accent && self.dialogs.services.embedded.row.is_some() {
+            self.video_accent()
         } else if self.library.artwork_accent {
             self.playing
                 .as_ref()
@@ -643,6 +681,25 @@ impl crate::Player {
         .find(|&c| contrast(c, theme.background) >= 3. && contrast(c, theme.surface) >= 3.)
         {
             theme.accent = accent;
+        }
+        if (self.library.artwork_accent || self.library.playlist_art.accent)
+            && !self.library.reduce_motion
+            && !self.library.flat_surfaces
+            && !theme.high_contrast
+            && !theme.is_xp()
+        {
+            // Interpolate the displayed palette only. The saved theme is unchanged.
+            let mixed = std::array::from_fn(|i| {
+                ctx.animate_value_with_time(
+                    egui::Id::new(("artwork accent", i)),
+                    f32::from(theme.accent[i]),
+                    0.32,
+                )
+                .round() as u8
+            });
+            if contrast(mixed, theme.background) >= 3. && contrast(mixed, theme.surface) >= 3. {
+                theme.accent = mixed;
+            }
         }
         if !self.library.playlist_art.accent {
             self.playlist_art.theme_accent = theme.accent;

@@ -100,14 +100,41 @@ pub fn defaults() -> FontDefinitions {
             .families
             .insert(FontFamily::Name(BRAND_FONT.into()), vec![BRAND_FONT.into()]);
     }
-    // Append, never prepend: the bundled Ubuntu/emoji fonts keep their look for
-    // characters they already cover, system fonts only fill the gaps.
+    for (name, bytes) in [
+        (
+            "inter",
+            include_bytes!("../assets/Inter-Regular.ttf").as_slice(),
+        ),
+        (
+            "display",
+            include_bytes!("../assets/Inter-SemiBold.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "inter".into());
+    let mut faces = fonts.families[&FontFamily::Proportional].clone();
+    faces.insert(0, "display".into());
+    fonts
+        .families
+        .insert(FontFamily::Name("display".into()), faces);
+    // Keep platform glyph fallbacks for symbols and other scripts.
     #[cfg(windows)]
     for (name, bytes) in system_fallbacks() {
         fonts
             .font_data
             .insert(name.clone(), Arc::new(FontData::from_static(bytes)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        for family in [
+            FontFamily::Proportional,
+            FontFamily::Monospace,
+            FontFamily::Name("display".into()),
+        ] {
             fonts.families.entry(family).or_default().push(name.clone());
         }
     }

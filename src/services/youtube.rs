@@ -212,7 +212,9 @@ impl Player {
     // A video switch releases the old decoder/view, but must not discard the
     // playlist permutation (also while resolving an official video asynchronously).
     fn stop_for_video(&mut self, id: TrackId) {
-        let keep = self.library.shuffle && self.order_list.is_some() && self.order.contains(&id);
+        let keep = (self.library.shuffle || self.queue_order_edited)
+            && self.order_list.is_some()
+            && self.order.contains(&id);
         self.stop_playback(keep);
     }
     fn play_video(&mut self, id: TrackId, video: String, ctx: &egui::Context) {
