@@ -1,4 +1,54 @@
 use crate::*;
+/// Deferred until the table releases its borrows of the library and index.
+#[derive(Default)]
+struct RowActions {
+    find_missing: bool,
+    widths_changed: bool,
+    play: Option<usize>,
+    edit: Option<(usize, TrackEdit)>,
+    properties: Option<PathBuf>,
+    #[cfg(windows)]
+    spotify_play: Option<TrackId>,
+    link_audio: Option<(TrackId, PathBuf)>,
+    video: Option<TrackId>,
+    folder: Option<PathBuf>,
+    copy_tracks: Option<(usize, Vec<PathBuf>)>,
+    rate_many: Option<(Vec<usize>, u8)>,
+    plugin_menu: Option<(usize, String, Vec<usize>)>,
+    tool_many: Option<(crate::ui::tools::Kind, Vec<usize>)>,
+    enqueue_many: Option<Vec<usize>>,
+    favorite_many: Option<Vec<usize>>,
+    tag_many: Option<Vec<usize>>,
+    rename_many: Option<Vec<usize>>,
+    convert_many: Option<Vec<usize>>,
+    abx_pair: Option<Vec<usize>>,
+    musicbrainz_many: Option<Vec<usize>>,
+    cover_many: Option<Vec<usize>>,
+    extract_many: Option<Vec<usize>>,
+    remove_many: Option<Vec<usize>>,
+}
+struct RowMenu<'a> {
+    library: &'a Library,
+    plugins: &'a plugins::Host,
+    selection: &'a HashSet<usize>,
+    tag_idle: bool,
+    rename_idle: bool,
+    convert_idle: bool,
+    tools_idle: bool,
+    relink_idle: bool,
+    list: usize,
+    index: usize,
+    selected: bool,
+    youtube: bool,
+    title: &'a str,
+}
+struct TableState {
+    list: usize,
+    running: bool,
+    polished: bool,
+    theme: theme::Theme,
+    transport_id: Option<TrackId>,
+}
 impl Player {
     pub(crate) fn refresh_sorted_view(&mut self, list: usize, ctx: &egui::Context) {
         self.track_selection.clear();
@@ -68,6 +118,35 @@ impl Player {
             self.track_anchor = None;
             self.selection_list = Some(list);
         }
+        let running = self.taskbar_buttons().playing;
+        let wide = self.playlist_header(ui, list, requested_sort, background, polished, running);
+        let transport_id = self.transport_id();
+        self.playlist_filters(ui, list);
+        if self.playlist_grid(ui, list, wide, polished) {
+            return;
+        }
+        let actions = self.playlist_rows(
+            ui,
+            TableState {
+                list,
+                running,
+                polished,
+                theme,
+                transport_id,
+            },
+        );
+        self.apply_row_actions(list, actions, ctx);
+    }
+    fn playlist_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        list: usize,
+        requested_sort: Option<Sort>,
+        background: &background::Settings,
+        polished: bool,
+        running: bool,
+    ) -> bool {
+        let ctx = &ui.ctx().clone();
         let showcase = polished
             && self.library.playlist_art.header
             && ui.available_width() >= 484.
@@ -78,7 +157,6 @@ impl Player {
                 .transport_id()
                 .and_then(|id| self.library.locate(id))
                 .is_some_and(|(l, _)| l == list);
-        let running = self.taskbar_buttons().playing;
         let is_playing = current && running;
         let mut play = false;
         let mut shuffle_click = false;
@@ -363,7 +441,10 @@ impl Player {
                 self.start_playlist(list, ctx);
             }
         }
-        let transport_id = self.transport_id();
+
+        wide
+    }
+    fn playlist_filters(&mut self, ui: &mut egui::Ui, list: usize) {
         let playlist = &self.library.playlists[list];
 
         if self.indexing.contains_key(&list) {
@@ -380,16 +461,6 @@ impl Player {
         } else if playlist.tracks.is_empty() {
             ui.label("Drop audio files or folders here.");
         }
-        let mut play = None;
-        let mut edit = None;
-        let mut properties = None;
-        let mut find_missing = false;
-        #[cfg(windows)]
-        let mut spotify_play = None;
-        let mut link_audio = None;
-        let mut video = None;
-        let mut folder = None;
-        let (album_fill, album_text) = theme.album_colors();
         let view = self.views.get(&list);
         if self.facets.as_ref().is_none_or(|cache| cache.list != list) {
             let values = view
@@ -488,6 +559,12 @@ impl Player {
         if let Some((field, value)) = toggled {
             self.track_search = search::toggle_clause(&self.track_search, field, &value);
         }
+
+        self.filter_tracks(list);
+    }
+    fn filter_tracks(&mut self, list: usize) {
+        let playlist = &self.library.playlists[list];
+        let view = self.views.get(&list);
         let query = self.track_search.trim();
         if query.is_empty() {
             self.search_results = None;
@@ -514,14 +591,20 @@ impl Player {
                 &self.listening,
             ));
         }
-        let filtered_rows = self
-            .search_results
-            .as_ref()
-            .filter(|cached| cached.list == list)
-            .map(|results| {
-                ui.weak(format!("{} matching tracks", results.count));
-                &results.rows
-            });
+    }
+    fn playlist_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        list: usize,
+        wide: bool,
+        polished: bool,
+    ) -> bool {
+        let playlist = &self.library.playlists[list];
+        let view = self.views.get(&list);
+        let ctx = &ui.ctx().clone();
+        if let Some(results) = self.search_results.as_ref().filter(|s| s.list == list) {
+            ui.weak(format!("{} matching tracks", results.count));
+        }
         if playlist.sort == Sort::Album && !playlist.tracks.is_empty() {
             if !wide && polished {
                 ui.allocate_ui_with_layout(
@@ -574,9 +657,30 @@ impl Player {
                     Some(Action::Add(ids, dest)) => self.append_to_playlist(dest, paths(ids), ctx),
                     None => {}
                 }
-                return;
+                return true;
             }
         }
+
+        false
+    }
+    fn playlist_rows(&mut self, ui: &mut egui::Ui, state: TableState) -> RowActions {
+        let TableState {
+            list,
+            running,
+            polished,
+            theme,
+            transport_id,
+        } = state;
+        let mut actions = RowActions::default();
+        let ctx = &ui.ctx().clone();
+        let playlist = &self.library.playlists[list];
+        let filtered_rows = self
+            .search_results
+            .as_ref()
+            .filter(|s| s.list == list)
+            .map(|results| &results.rows);
+        let (album_fill, album_text) = theme.album_colors();
+        let view = self.views.get(&list);
         let show_art = self.library.track_artwork;
         // Reordering is only meaningful in "Date added" order, and only
         // when the visible rows map one-to-one to stored playlist entries.
@@ -590,20 +694,6 @@ impl Player {
             .y
             .max(ui.text_style_height(&egui::TextStyle::Body) + 4.0)
             .max(if show_art { 32.0 } else { 0.0 });
-        let mut enqueue_many = None;
-        let mut copy_tracks = None;
-        let mut favorite_many = None;
-        let mut rate_many: Option<(Vec<usize>, u8)> = None;
-        let mut plugin_menu: Option<(usize, String, Vec<usize>)> = None;
-        let mut tag_many = None;
-        let mut rename_many = None;
-        let mut convert_many = None;
-        let mut tool_many: Option<(crate::ui::tools::Kind, Vec<usize>)> = None;
-        let mut abx_pair: Option<Vec<usize>> = None;
-        let mut musicbrainz_many = None;
-        let mut cover_many = None;
-        let mut extract_many = None;
-        let mut remove_many = None;
         let header_columns: Vec<(String, f32, bool)> = self
             .library
             .columns
@@ -862,7 +952,7 @@ impl Player {
                                 // The dragged row is still present until the
                                 // drop is applied, so compensate here.
                                 let target = if *source < index { index - 1 } else { index };
-                                edit = Some((*source, TrackEdit::Reorder(target)));
+                                actions.edit = Some((*source, TrackEdit::Reorder(target)));
                             }
                         }
                     }
@@ -880,7 +970,7 @@ impl Player {
                         );
                         heart_hit = heart_response.hovered();
                         if heart_response.on_hover_text("Toggle favorite").clicked() {
-                            favorite_many = Some(vec![index]);
+                            actions.favorite_many = Some(vec![index]);
                         }
                     }
                     if response.clicked() && !heart_hit && !artist_clicked {
@@ -904,310 +994,317 @@ impl Player {
                         }
                     }
                     if response.double_clicked() && !heart_hit && !artist_clicked {
-                        play = Some(index);
+                        actions.play = Some(index);
                     }
                     // Selection can span the entire library. Resolve it only for the open menu.
                     response.context_menu(|ui| {
-                        let mut targets: Vec<_> = if selected {
-                            self.track_selection.iter().copied().collect()
-                        } else {
-                            vec![index]
-                        };
-                        targets.retain(|target| *target < playlist.tracks.len());
-                        if targets.is_empty() {
-                            targets.push(index);
-                        }
-                        let suffix = if targets.len() > 1 {
-                            format!(" · {} tracks", targets.len())
-                        } else {
-                            String::new()
-                        };
-                        // File tools skip radio streams; a stream alone shows none.
-                        let files: Vec<usize> = targets
-                            .iter()
-                            .copied()
-                            .filter(|&target| !crate::stream::is_stream(&playlist.tracks[target]))
-                            .collect();
-                        let file_suffix = if files.len() > 1 {
-                            format!(" · {} tracks", files.len())
-                        } else {
-                            String::new()
-                        };
-                        let row_is_stream = crate::stream::is_stream(path);
-                        crate::ui::navigation::menu(ui);
-                        let heading = if targets.len() > 1 {
-                            format!("{} selected tracks", targets.len())
-                        } else {
-                            title.to_string()
-                        };
-                        ui.scope(|ui| {
-                            ui.set_max_width(232.);
-                            ui.add(egui::Label::new(RichText::new(heading).strong()).truncate());
-                        });
-                        ui.separator();
-                        if youtube && ui.button("Link YouTube video…").clicked() {
-                            video = self.library.track_id((list, index));
-                            ui.close();
-                        }
-                        if let Some(url) = crate::services::track_link(path) {
-                            #[cfg(windows)]
-                            if ui.button("Play in Spotify Web Player").clicked() {
-                                spotify_play = self.library.track_id((list, index));
-                                ui.close();
-                            }
-                            ui.hyperlink_to("View on Spotify", url);
-                        }
-                        if crate::services::unavailable(path)
-                            && ui.button("Link local audio file…").clicked()
-                        {
-                            ui.close();
-                            if let Some(id) = self.library.track_id((list, index)) {
-                                link_audio = Some((id, path.clone()));
-                            }
-                        }
-                        if crate::ui::navigation::action(
+                        Self::track_menu(
                             ui,
-                            &format!("Add to Play Queue{suffix}"),
-                            "Queue",
-                        )
-                        .clicked()
-                        {
-                            enqueue_many = Some(targets.clone());
-                            ui.close();
-                        }
-                        ui.menu_button(format!("Add to playlist{suffix}"), |ui| {
-                            if let Some(dest) =
-                                super::playlist_destination::choose(ui, &self.library, Some(list))
-                            {
-                                copy_tracks = Some((
-                                    dest,
-                                    targets
-                                        .iter()
-                                        .map(|&i| playlist.tracks[i].clone())
-                                        .collect(),
-                                ));
-                            }
-                        });
-                        if crate::ui::navigation::action(
-                            ui,
-                            &format!("Toggle favorite{suffix}"),
-                            "Favorites",
-                        )
-                        .clicked()
-                        {
-                            favorite_many = Some(targets.clone());
-                            ui.close();
-                        }
-                        ui.menu_button(format!("Rating{suffix}"), |ui| {
-                            for stars in (1..=5u8).rev() {
-                                let label = format!(
-                                    "{}{}",
-                                    "★".repeat(usize::from(stars)),
-                                    "☆".repeat(usize::from(5 - stars))
-                                );
-                                if ui.button(label).clicked() {
-                                    rate_many = Some((targets.clone(), stars));
-                                    ui.close();
-                                }
-                            }
-                            if ui.button("No rating").clicked() {
-                                rate_many = Some((targets.clone(), 0));
-                                ui.close();
-                            }
-                        });
-                        let mut plugin_entries = self.plugins.menus().peekable();
-                        if plugin_entries.peek().is_some() {
-                            ui.menu_button("Plugins", |ui| {
-                                for (plugin, items) in plugin_entries {
-                                    for item in items {
-                                        if ui.button(item).clicked() {
-                                            plugin_menu =
-                                                Some((plugin, item.clone(), targets.clone()));
-                                            ui.close();
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                        if row_is_stream
-                            && !crate::services::unavailable(path)
-                            && ui.button("Copy stream address").clicked()
-                        {
-                            ui.ctx().copy_text(crate::stream::url(path).to_owned());
-                            ui.close();
-                        }
-                        if !files.is_empty() {
-                            ui.separator();
-                            let suffix = &file_suffix;
-                            let targets = &files;
-                            if ui.button(format!("Edit tags…{suffix}")).clicked() {
-                                tag_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            let idle = self.tag_job.is_none();
-                            if ui
-                                .add_enabled(
-                                    idle,
-                                    egui::Button::new(format!("Look up tags online…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                musicbrainz_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            ui.add_enabled_ui(idle, |ui| {
-                                ui.menu_button("Cover", |ui| {
-                                    if ui.button(format!("Embed image…{suffix}")).clicked() {
-                                        cover_many = Some(targets.clone());
-                                        ui.close();
-                                    }
-                                    if ui.button("Save embedded cover to folder").clicked() {
-                                        extract_many = Some(targets.clone());
-                                        ui.close();
-                                    }
-                                });
-                            });
-                            if ui
-                                .add_enabled(
-                                    self.rename_job.is_none(),
-                                    egui::Button::new(format!("Rename / move files…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                rename_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.convert_dialog
-                                        .as_ref()
-                                        .is_none_or(|dialog| !dialog.running()),
-                                    egui::Button::new(format!("Convert…{suffix}")),
-                                )
-                                .clicked()
-                            {
-                                convert_many = Some(targets.clone());
-                                ui.close();
-                            }
-                            ui.menu_button("Analyze", |ui| {
-                                let idle = self
-                                    .tool_dialog
+                            RowMenu {
+                                library: &self.library,
+                                plugins: &self.plugins,
+                                selection: &self.track_selection,
+                                tag_idle: self.tag_job.is_none(),
+                                rename_idle: self.rename_job.is_none(),
+                                convert_idle: self
+                                    .convert_dialog
                                     .as_ref()
-                                    .is_none_or(|dialog| !dialog.running());
-                                if ui
-                                    .add_enabled(
-                                        idle,
-                                        egui::Button::new(format!("Dynamic range{suffix}")),
-                                    )
-                                    .clicked()
-                                {
-                                    tool_many = Some((
-                                        crate::ui::tools::Kind::DynamicRange,
-                                        targets.clone(),
-                                    ));
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        idle,
-                                        egui::Button::new(format!("Check files{suffix}")),
-                                    )
-                                    .clicked()
-                                {
-                                    tool_many =
-                                        Some((crate::ui::tools::Kind::Check, targets.clone()));
-                                    ui.close();
-                                }
-                                let abx = if targets.len() == 1 {
-                                    "ABX compare with…"
-                                } else {
-                                    "ABX compare"
-                                };
-                                if ui
-                                    .add_enabled(targets.len() <= 2, egui::Button::new(abx))
-                                    .on_disabled_hover_text("Select one or two files")
-                                    .clicked()
-                                {
-                                    abx_pair = Some(targets.clone());
-                                    ui.close();
-                                }
-                            });
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(
-                                self.relink.is_none(),
-                                egui::Button::new("Find missing files…"),
-                            )
-                            .clicked()
-                        {
-                            find_missing = true;
-                            ui.close();
-                        }
-                        if !row_is_stream
-                            && crate::ui::navigation::action(ui, "Properties", "About").clicked()
-                        {
-                            properties = Some(path.clone());
-                            ui.close();
-                        }
-                        if !row_is_stream
-                            && crate::ui::navigation::action(ui, "Open containing folder", "Folder")
-                                .clicked()
-                        {
-                            folder = Some(path.clone());
-                            ui.close();
-                        }
-                        ui.separator();
-                        if playlist.smart_query.is_none()
-                            && crate::ui::navigation::action(
-                                ui,
-                                &format!("Remove from playlist{suffix}"),
-                                "Remove",
-                            )
-                            .clicked()
-                        {
-                            remove_many = Some(targets.clone());
-                            ui.close();
-                        }
-                        if playlist.smart_query.is_none() && playlist.sort == Sort::Added {
-                            if ui
-                                .add_enabled(index > 0, egui::Button::new("Move up"))
-                                .clicked()
-                            {
-                                edit = Some((index, TrackEdit::Move(index - 1)));
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    index + 1 < playlist.tracks.len(),
-                                    egui::Button::new("Move down"),
-                                )
-                                .clicked()
-                            {
-                                edit = Some((index, TrackEdit::Move(index + 1)));
-                                ui.close();
-                            }
-                        }
+                                    .is_none_or(|d| !d.running()),
+                                tools_idle: self.tool_dialog.as_ref().is_none_or(|d| !d.running()),
+                                relink_idle: self.relink.is_none(),
+                                list,
+                                index,
+                                selected,
+                                youtube,
+                                title: &title,
+                            },
+                            &mut actions,
+                        )
                     });
                 }
             },
         );
-        let tag_paths = tag_many.map(|indices| {
+
+        actions.widths_changed = widths_changed;
+        actions
+    }
+    fn track_menu(ui: &mut egui::Ui, row: RowMenu<'_>, actions: &mut RowActions) {
+        let RowMenu {
+            list,
+            index,
+            selected,
+            youtube,
+            title,
+            library,
+            plugins,
+            selection,
+            tag_idle,
+            rename_idle,
+            convert_idle,
+            tools_idle,
+            relink_idle,
+        } = row;
+        let playlist = &library.playlists[list];
+        let path = &playlist.tracks[index];
+        let mut targets: Vec<_> = if selected {
+            selection.iter().copied().collect()
+        } else {
+            vec![index]
+        };
+        targets.retain(|target| *target < playlist.tracks.len());
+        if targets.is_empty() {
+            targets.push(index);
+        }
+        let suffix = if targets.len() > 1 {
+            format!(" · {} tracks", targets.len())
+        } else {
+            String::new()
+        };
+        // File tools skip radio streams; a stream alone shows none.
+        let files: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&target| !crate::stream::is_stream(&playlist.tracks[target]))
+            .collect();
+        let file_suffix = if files.len() > 1 {
+            format!(" · {} tracks", files.len())
+        } else {
+            String::new()
+        };
+        let row_is_stream = crate::stream::is_stream(path);
+        crate::ui::navigation::menu(ui);
+        let heading = if targets.len() > 1 {
+            format!("{} selected tracks", targets.len())
+        } else {
+            title.to_string()
+        };
+        ui.scope(|ui| {
+            ui.set_max_width(232.);
+            ui.add(egui::Label::new(RichText::new(heading).strong()).truncate());
+        });
+        ui.separator();
+        if youtube && ui.button("Link YouTube video…").clicked() {
+            actions.video = library.track_id((list, index));
+            ui.close();
+        }
+        if let Some(url) = crate::services::track_link(path) {
+            #[cfg(windows)]
+            if ui.button("Play in Spotify Web Player").clicked() {
+                actions.spotify_play = library.track_id((list, index));
+                ui.close();
+            }
+            ui.hyperlink_to("View on Spotify", url);
+        }
+        if crate::services::unavailable(path) && ui.button("Link local audio file…").clicked() {
+            ui.close();
+            if let Some(id) = library.track_id((list, index)) {
+                actions.link_audio = Some((id, path.clone()));
+            }
+        }
+        if crate::ui::navigation::action(ui, &format!("Add to Play Queue{suffix}"), "Queue")
+            .clicked()
+        {
+            actions.enqueue_many = Some(targets.clone());
+            ui.close();
+        }
+        ui.menu_button(format!("Add to playlist{suffix}"), |ui| {
+            if let Some(dest) = super::playlist_destination::choose(ui, library, Some(list)) {
+                actions.copy_tracks = Some((
+                    dest,
+                    targets
+                        .iter()
+                        .map(|&i| playlist.tracks[i].clone())
+                        .collect(),
+                ));
+            }
+        });
+        if crate::ui::navigation::action(ui, &format!("Toggle favorite{suffix}"), "Favorites")
+            .clicked()
+        {
+            actions.favorite_many = Some(targets.clone());
+            ui.close();
+        }
+        ui.menu_button(format!("Rating{suffix}"), |ui| {
+            for stars in (1..=5u8).rev() {
+                let label = format!(
+                    "{}{}",
+                    "★".repeat(usize::from(stars)),
+                    "☆".repeat(usize::from(5 - stars))
+                );
+                if ui.button(label).clicked() {
+                    actions.rate_many = Some((targets.clone(), stars));
+                    ui.close();
+                }
+            }
+            if ui.button("No rating").clicked() {
+                actions.rate_many = Some((targets.clone(), 0));
+                ui.close();
+            }
+        });
+        let mut plugin_entries = plugins.menus().peekable();
+        if plugin_entries.peek().is_some() {
+            ui.menu_button("Plugins", |ui| {
+                for (plugin, items) in plugin_entries {
+                    for item in items {
+                        if ui.button(item).clicked() {
+                            actions.plugin_menu = Some((plugin, item.clone(), targets.clone()));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        }
+        if row_is_stream
+            && !crate::services::unavailable(path)
+            && ui.button("Copy stream address").clicked()
+        {
+            ui.ctx().copy_text(crate::stream::url(path).to_owned());
+            ui.close();
+        }
+        if !files.is_empty() {
+            ui.separator();
+            let suffix = &file_suffix;
+            let targets = &files;
+            if ui.button(format!("Edit tags…{suffix}")).clicked() {
+                actions.tag_many = Some(targets.clone());
+                ui.close();
+            }
+            let idle = tag_idle;
+            if ui
+                .add_enabled(
+                    idle,
+                    egui::Button::new(format!("Look up tags online…{suffix}")),
+                )
+                .clicked()
+            {
+                actions.musicbrainz_many = Some(targets.clone());
+                ui.close();
+            }
+            ui.add_enabled_ui(idle, |ui| {
+                ui.menu_button("Cover", |ui| {
+                    if ui.button(format!("Embed image…{suffix}")).clicked() {
+                        actions.cover_many = Some(targets.clone());
+                        ui.close();
+                    }
+                    if ui.button("Save embedded cover to folder").clicked() {
+                        actions.extract_many = Some(targets.clone());
+                        ui.close();
+                    }
+                });
+            });
+            if ui
+                .add_enabled(
+                    rename_idle,
+                    egui::Button::new(format!("Rename / move files…{suffix}")),
+                )
+                .clicked()
+            {
+                actions.rename_many = Some(targets.clone());
+                ui.close();
+            }
+            if ui
+                .add_enabled(convert_idle, egui::Button::new(format!("Convert…{suffix}")))
+                .clicked()
+            {
+                actions.convert_many = Some(targets.clone());
+                ui.close();
+            }
+            ui.menu_button("Analyze", |ui| {
+                let idle = tools_idle;
+                if ui
+                    .add_enabled(idle, egui::Button::new(format!("Dynamic range{suffix}")))
+                    .clicked()
+                {
+                    actions.tool_many =
+                        Some((crate::ui::tools::Kind::DynamicRange, targets.clone()));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new(format!("Check files{suffix}")))
+                    .clicked()
+                {
+                    actions.tool_many = Some((crate::ui::tools::Kind::Check, targets.clone()));
+                    ui.close();
+                }
+                let abx = if targets.len() == 1 {
+                    "ABX compare with…"
+                } else {
+                    "ABX compare"
+                };
+                if ui
+                    .add_enabled(targets.len() <= 2, egui::Button::new(abx))
+                    .on_disabled_hover_text("Select one or two files")
+                    .clicked()
+                {
+                    actions.abx_pair = Some(targets.clone());
+                    ui.close();
+                }
+            });
+        }
+        ui.separator();
+        if ui
+            .add_enabled(relink_idle, egui::Button::new("Find missing files…"))
+            .clicked()
+        {
+            actions.find_missing = true;
+            ui.close();
+        }
+        if !row_is_stream && crate::ui::navigation::action(ui, "Properties", "About").clicked() {
+            actions.properties = Some(path.clone());
+            ui.close();
+        }
+        if !row_is_stream
+            && crate::ui::navigation::action(ui, "Open containing folder", "Folder").clicked()
+        {
+            actions.folder = Some(path.clone());
+            ui.close();
+        }
+        ui.separator();
+        if playlist.smart_query.is_none()
+            && crate::ui::navigation::action(ui, &format!("Remove from playlist{suffix}"), "Remove")
+                .clicked()
+        {
+            actions.remove_many = Some(targets.clone());
+            ui.close();
+        }
+        if playlist.smart_query.is_none() && playlist.sort == Sort::Added {
+            if ui
+                .add_enabled(index > 0, egui::Button::new("Move up"))
+                .clicked()
+            {
+                actions.edit = Some((index, TrackEdit::Move(index - 1)));
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    index + 1 < playlist.tracks.len(),
+                    egui::Button::new("Move down"),
+                )
+                .clicked()
+            {
+                actions.edit = Some((index, TrackEdit::Move(index + 1)));
+                ui.close();
+            }
+        }
+    }
+    fn apply_row_actions(&mut self, list: usize, actions: RowActions, ctx: &egui::Context) {
+        let playlist = &self.library.playlists[list];
+        let tag_paths = actions.tag_many.map(|indices| {
             indices
                 .iter()
                 .filter_map(|&index| playlist.tracks.get(index).cloned())
                 .collect::<Vec<_>>()
         });
-        if widths_changed {
+        if actions.widths_changed {
             self.save();
         }
-        if let Some((dest, tracks)) = copy_tracks {
-            self.add_selected_songs(dest, tracks, ui.ctx());
+        if let Some((dest, tracks)) = actions.copy_tracks {
+            self.add_selected_songs(dest, tracks, ctx);
         }
-        if let Some(indices) = enqueue_many {
+        if let Some(indices) = actions.enqueue_many {
             self.enqueue_tracks(list, &indices);
         }
-        if let Some(indices) = favorite_many {
+        if let Some(indices) = actions.favorite_many {
             let ids: Vec<_> = indices
                 .iter()
                 .filter_map(|&index| self.library.track_id((list, index)))
@@ -1216,71 +1313,71 @@ impl Player {
                 self.toggle_favorite_id(id);
             }
         }
-        if let Some((plugin, item, indices)) = plugin_menu {
-            self.run_plugin_menu(plugin, &item, list, &indices, ui.ctx());
+        if let Some((plugin, item, indices)) = actions.plugin_menu {
+            self.run_plugin_menu(plugin, &item, list, &indices, ctx);
         }
-        if let Some((indices, stars)) = rate_many {
-            self.rate_tracks(list, &indices, stars, ui.ctx());
+        if let Some((indices, stars)) = actions.rate_many {
+            self.rate_tracks(list, &indices, stars, ctx);
         }
         if let Some(paths) = tag_paths {
             self.open_tag_editor(paths);
         }
-        if let Some(indices) = rename_many {
+        if let Some(indices) = actions.rename_many {
             self.open_rename_dialog(list, &indices);
         }
-        if let Some(indices) = convert_many {
-            self.open_convert_dialog(list, &indices, ui.ctx());
+        if let Some(indices) = actions.convert_many {
+            self.open_convert_dialog(list, &indices, ctx);
         }
-        if let Some((kind, indices)) = tool_many {
-            self.open_tool(kind, list, &indices, ui.ctx());
+        if let Some((kind, indices)) = actions.tool_many {
+            self.open_tool(kind, list, &indices, ctx);
         }
-        if let Some(indices) = abx_pair {
+        if let Some(indices) = actions.abx_pair {
             self.open_abx(list, &indices);
         }
-        if let Some(indices) = musicbrainz_many {
-            self.open_musicbrainz(list, &indices, ui.ctx());
+        if let Some(indices) = actions.musicbrainz_many {
+            self.open_musicbrainz(list, &indices, ctx);
         }
-        if let Some(indices) = cover_many {
-            self.embed_cover_into(list, &indices, ui.ctx());
+        if let Some(indices) = actions.cover_many {
+            self.embed_cover_into(list, &indices, ctx);
         }
-        if let Some(indices) = extract_many {
-            self.extract_covers(list, &indices, ui.ctx());
+        if let Some(indices) = actions.extract_many {
+            self.extract_covers(list, &indices, ctx);
         }
-        if let Some(indices) = remove_many {
+        if let Some(indices) = actions.remove_many {
             self.remove_tracks(list, &indices);
             self.clear_track_selection();
         }
-        if let Some((index, change)) = edit {
+        if let Some((index, change)) = actions.edit {
             self.edit_track((list, index), change);
             if matches!(change, TrackEdit::Reorder(_)) {
                 self.clear_track_selection();
             }
-        } else if let Some(index) = play
+        } else if let Some(index) = actions.play
             && let Some(id) = self.library.track_id((list, index))
         {
             self.start(id, ctx);
         }
-        if let Some(path) = properties {
+        if let Some(path) = actions.properties {
             self.open_track_properties(path, ctx);
         }
-        if let Some(id) = video {
+        if let Some(id) = actions.video {
             self.edit_video(id);
         }
         #[cfg(windows)]
-        if let Some(id) = spotify_play {
+        if let Some(id) = actions.spotify_play {
             self.start(id, ctx);
         }
-        if let Some((id, old)) = link_audio
+        if let Some((id, old)) = actions.link_audio
             && let Some(file) = rfd::FileDialog::new()
                 .add_filter("Audio", &crate::library::dialog_extensions(true))
                 .pick_file()
         {
             self.apply_relinks(vec![(id, old, file)], ctx);
         }
-        if find_missing {
+        if actions.find_missing {
             self.find_missing(list, ctx);
         }
-        if let Some(path) = folder {
+        if let Some(path) = actions.folder {
             self.open_containing_folder(path);
         }
     }
