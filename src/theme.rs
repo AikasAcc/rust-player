@@ -679,7 +679,7 @@ impl AccentFade {
             self.to = target;
             self.start = now;
         }
-        (shown, hold || shown != target)
+        (shown, shown != target)
     }
 }
 
@@ -723,18 +723,27 @@ impl crate::Player {
             && !theme.is_xp()
         {
             let now = ctx.input(|i| i.time);
-            let (mixed, active) = ctx.data_mut(|d| {
-                d.get_temp_mut_or_insert_with(egui::Id::new("cover palette"), || AccentFade {
-                    from: theme.accent,
-                    to: theme.accent,
-                    start: now,
-                    missing: None,
-                })
-                .sample(theme.accent, sample.is_none(), now)
+            let (mixed, active, wake) = ctx.data_mut(|d| {
+                let fade =
+                    d.get_temp_mut_or_insert_with(egui::Id::new("cover palette"), || AccentFade {
+                        from: theme.accent,
+                        to: theme.accent,
+                        start: now,
+                        missing: None,
+                    });
+                let (mixed, active) = fade.sample(theme.accent, sample.is_none(), now);
+                let wake = fade
+                    .missing
+                    .filter(|_| fade.to != theme.accent)
+                    .map(|since| since + 0.35 - now)
+                    .filter(|delay| *delay > 0.);
+                (mixed, active, wake)
             });
             theme.accent = mixed;
             if active {
                 ctx.request_repaint();
+            } else if let Some(delay) = wake {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay));
             }
         } else {
             ctx.data_mut(|d| d.remove::<AccentFade>(egui::Id::new("cover palette")));
@@ -791,6 +800,18 @@ mod tests {
     use super::{NamedTheme, Theme};
     use crate::{ThemeDraft, background};
 
+    #[test]
+    fn missing_cover_holds_without_continuous_repaints() {
+        let mut fade = super::AccentFade {
+            from: [50; 3],
+            to: [50; 3],
+            start: 0.,
+            missing: None,
+        };
+        assert_eq!(fade.sample([100; 3], true, 1.), ([50; 3], false));
+        assert_eq!(fade.sample([100; 3], true, 1.36), ([50; 3], true));
+        assert_eq!(fade.sample([100; 3], true, 2.3), ([100; 3], false));
+    }
     #[test]
     fn retargeting_starts_at_the_visible_color() {
         let mut fade = super::AccentFade {

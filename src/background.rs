@@ -528,10 +528,12 @@ impl Preview {
                 if animate {
                     self.freeze_transition(now);
                     // Hold the outgoing texture while the next cover is being decoded.
-                    self.fade_start = Some(if self.source.is_none() {
-                        now + 0.35
-                    } else {
-                        now + 1.5
+                    self.fade_start = self.previous.as_ref().map(|_| {
+                        if self.source.is_none() {
+                            now + 0.35
+                        } else {
+                            now + 1.5
+                        }
                     });
                 }
                 self.clip = None;
@@ -716,9 +718,16 @@ impl Preview {
             .clip
             .as_ref()
             .and_then(|clip| clip.frames.get(self.frame));
-        let progress = self.progress(ui.input(|i| i.time));
-        if self.fade_start.is_some() && progress < 1. {
-            if power_save {
+        let now = ui.input(|i| i.time);
+        let progress = self.progress(now);
+        if let Some(start) = self.fade_start
+            && progress < 1.
+        {
+            // The decoder wakes the UI if a new image arrives before the hold ends.
+            if start > now {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(start - now));
+            } else if power_save {
                 ui.ctx().request_repaint_after(FRAME_INTERVAL);
             } else {
                 ui.ctx().request_repaint();

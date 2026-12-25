@@ -2,6 +2,7 @@
 
 ## v0.14.1
 
+- The spectrum reuses frequency bands at the same sample rate. While waiting for new artwork, the player avoids repeatedly redrawing a static accent or background.
 - Artwork colors and playlist backgrounds fade smoothly when tracks change, including when you skip again during a transition.
 - Profile imports reset converter paths and plugin permissions, remove CLAP slots from active settings and saved presets, reject network paths and turn off remote control, DLNA and online integrations. Review the import dialog before replacing a profile.
 - Rust Player now verifies an Ed25519 signature as well as SHA-256 before installing an update. Update preferences are unchanged.

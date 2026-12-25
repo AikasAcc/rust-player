@@ -44,24 +44,34 @@ static ROOTS: std::sync::LazyLock<[(f32, f32); FFT_SIZE / 2]> = std::sync::LazyL
     })
 });
 
-/// In-place radix-2 FFT on full or half sized buffers.
+// Permute while applying the window so the transform needs no swap pass.
+const REVERSED: [usize; FFT_SIZE / 2] = {
+    let mut bins = [0; FFT_SIZE / 2];
+    let mut i: usize = 0;
+    while i < bins.len() {
+        bins[i] = i.reverse_bits() >> (usize::BITS - bins.len().ilog2());
+        i += 1;
+    }
+    bins
+};
+
+#[cfg(test)]
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
-    debug_assert!((n == FFT_SIZE || n == FFT_SIZE / 2) && im.len() == n);
-    let roots = &*ROOTS;
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
         if i < j {
             re.swap(i, j);
             im.swap(i, j);
         }
     }
+    butterflies(re, im);
+}
+
+fn butterflies(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert!((n == FFT_SIZE || n == FFT_SIZE / 2) && im.len() == n);
+    let roots = &*ROOTS;
     let mut len = 2;
     while len <= n {
         let half = len / 2;
@@ -88,6 +98,7 @@ pub struct Spectrum {
     re: Vec<f32>,
     im: Vec<f32>,
     hann: Vec<f32>,
+    layout: Option<BandLayout>,
     /// Bar heights between 0 and 1.
     pub levels: [f32; BANDS],
     pub trace: [f32; FFT_SIZE],
@@ -109,6 +120,7 @@ impl Default for Spectrum {
             re: vec![0.0; FFT_SIZE / 2],
             im: vec![0.0; FFT_SIZE / 2],
             hann,
+            layout: None,
             levels: [0.0; BANDS],
             trace: [0.; FFT_SIZE],
             fps: 0.,
@@ -150,11 +162,11 @@ impl Spectrum {
     // Reconstruct conjugate pairs in place. The display never uses Nyquist.
     fn real_fft(&mut self) {
         let n = FFT_SIZE / 2;
-        for i in 0..n {
-            self.re[i] = self.window[2 * i] * self.hann[2 * i];
-            self.im[i] = self.window[2 * i + 1] * self.hann[2 * i + 1];
+        for (i, &bin) in REVERSED.iter().enumerate() {
+            self.re[bin] = self.window[2 * i] * self.hann[2 * i];
+            self.im[bin] = self.window[2 * i + 1] * self.hann[2 * i + 1];
         }
-        fft(&mut self.re, &mut self.im);
+        butterflies(&mut self.re, &mut self.im);
         self.re[0] += self.im[0];
         self.im[0] = 0.;
         let roots = &*ROOTS;
@@ -178,7 +190,14 @@ impl Spectrum {
     /// Bars rise at once and fall smoothly over `seconds` since the last call.
     pub fn analyse(&mut self, rate: u32, seconds: f32) {
         self.real_fft();
-        let targets = bands(&self.re, &self.im, rate);
+        if self
+            .layout
+            .as_ref()
+            .is_none_or(|layout| layout.rate != rate)
+        {
+            self.layout = Some(BandLayout::new(rate));
+        }
+        let targets = self.layout.as_ref().unwrap().levels(&self.re, &self.im);
         // Capture packets arrive more slowly than a high-refresh display.
         let attack = 1. - (-seconds / 0.009).exp();
         for (level, target) in self.levels.iter_mut().zip(targets) {
@@ -202,30 +221,47 @@ impl Spectrum {
     }
 }
 
-/// Bar heights from an FFT of `FFT_SIZE` Hann-windowed samples.
-fn bands(re: &[f32], im: &[f32], rate: u32) -> [f32; BANDS] {
-    let rate = rate.max(1) as f32;
-    let bin_hz = rate / FFT_SIZE as f32;
-    let high = HIGH_HZ.min(rate * 0.48).max(LOW_HZ * 2.0);
-    let ratio = high / LOW_HZ;
-    let edge = |band: usize| LOW_HZ * ratio.powf(band as f32 / BANDS as f32);
-    let last_bin = FFT_SIZE / 2 - 1;
-    std::array::from_fn(|band| {
-        let (low, high) = (edge(band), edge(band + 1));
-        let first = ((low / bin_hz).floor() as usize).clamp(1, last_bin);
-        let end = ((high / bin_hz).ceil() as usize).clamp(first + 1, last_bin + 1);
-        let magnitude = (first..end)
-            .map(|bin| re[bin] * re[bin] + im[bin] * im[bin])
-            .fold(0.0_f32, f32::max)
-            .sqrt();
-        // A full-scale sine reads 0 dB: Hann halves the amplitude, one side of
-        // the spectrum holds the other half.
-        let amplitude = magnitude * 4.0 / FFT_SIZE as f32;
-        let centre = (low * high).sqrt();
-        let db =
-            20.0 * amplitude.max(1e-9).log10() + TILT_DB_PER_OCTAVE * (centre / 1_000.0).log2();
-        ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
-    })
+// Band edges and equalization are fixed until the sample rate changes.
+struct BandLayout {
+    rate: u32,
+    bins: [(usize, usize, f32); BANDS],
+}
+
+impl BandLayout {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            bins: {
+                let rate = rate.max(1) as f32;
+                let bin_hz = rate / FFT_SIZE as f32;
+                let high = HIGH_HZ.min(rate * 0.48).max(LOW_HZ * 2.0);
+                let ratio = high / LOW_HZ;
+                let edge = |band: usize| LOW_HZ * ratio.powf(band as f32 / BANDS as f32);
+                let last_bin = FFT_SIZE / 2 - 1;
+                std::array::from_fn(|band| {
+                    let (low, high) = (edge(band), edge(band + 1));
+                    let first = ((low / bin_hz).floor() as usize).clamp(1, last_bin);
+                    let end = ((high / bin_hz).ceil() as usize).clamp(first + 1, last_bin + 1);
+                    let tilt = TILT_DB_PER_OCTAVE * ((low * high).sqrt() / 1_000.0).log2();
+                    (first, end, tilt)
+                })
+            },
+        }
+    }
+
+    fn levels(&self, re: &[f32], im: &[f32]) -> [f32; BANDS] {
+        self.bins.map(|(first, end, tilt)| {
+            let magnitude = (first..end)
+                .map(|bin| re[bin] * re[bin] + im[bin] * im[bin])
+                .fold(0.0_f32, f32::max)
+                .sqrt();
+            // A full-scale sine reads 0 dB: Hann halves the amplitude, one side of
+            // the spectrum holds the other half.
+            let amplitude = magnitude * 4.0 / FFT_SIZE as f32;
+            let db = 20.0 * amplitude.max(1e-9).log10() + tilt;
+            ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+        })
+    }
 }
 
 /// Peaks kept per track for the waveform seekbar.
@@ -436,6 +472,20 @@ mod tests {
         (0..FFT_SIZE)
             .map(|i| amplitude * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin())
             .collect()
+    }
+
+    #[test]
+    fn layout_follows_rate_changes() {
+        let mut cached = Spectrum::default();
+        for rate in [44100, 44100, 96000, 8000, 384000, 44100] {
+            let mut fresh = Spectrum::default();
+            cached.clear();
+            cached.window = sine(1000., rate, 0.5);
+            fresh.window.clone_from(&cached.window);
+            cached.analyse(rate, 0.016);
+            fresh.analyse(rate, 0.016);
+            assert_eq!(cached.levels, fresh.levels);
+        }
     }
 
     #[test]
