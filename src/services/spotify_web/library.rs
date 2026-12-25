@@ -105,11 +105,8 @@ impl Scan {
             // A hidden WebView suspends virtual scrolling. Keep the viewport off the client area.
             v.set_bounds(wry::Rect {
                 position: PhysicalPosition::new(-1400, 0).into(),
-                size: PhysicalSize::new(
-                    1200u32,
-                    if self.list.is_some() { 2200u32 } else { 780u32 },
-                )
-                .into(),
+                // Keep more virtualized sidebar rows mounted during catalog scans.
+                size: PhysicalSize::new(1200u32, 2200u32).into(),
             })
             .map_err(|_| "Spotify library unavailable.")?;
             v.set_visible(true)

@@ -64,7 +64,31 @@
   let scroll=anchor.parentElement;
   while (scroll && !(scroll.clientHeight>0 && scroll.scrollHeight>scroll.clientHeight+1 && /auto|scroll/.test(getComputedStyle(scroll).overflowY))) scroll=scroll.parentElement;
   const end=!scroll || scroll.scrollTop+scroll.clientHeight>=scroll.scrollHeight-2;
-  if (scroll && !library && total > 1) {
+  if (library) {
+    // The sidebar is virtualized. An initial, partially populated grid can
+    // look complete for several polls while Spotify restores the library.
+    const now = performance.now();
+    const scan = window.__rpCatalogScan ??= { pass: 0 };
+    const signature = JSON.stringify([scroll?.scrollHeight, rows.map(r => r.id)]);
+    if (!end || signature !== scan.signature) {
+      scan.signature = signature;
+      scan.since = now;
+    }
+    const settled = end && now - scan.since >= 1500;
+    if (settled && !scan.pass && scroll && scroll.scrollHeight > scroll.clientHeight) {
+      scan.pass = 1;
+      scan.since = now;
+      // Recheck the tail only. Replaying a long catalog from the start
+      // would consume the host's no-progress timeout without adding IDs.
+      scroll.scrollTop = Math.max(0, scroll.scrollTop - scroll.clientHeight);
+    } else if (!end) {
+      scroll.scrollTop += Math.max(1, Math.floor(scroll.clientHeight * 0.55));
+    } else if (settled) {
+      return {path:"/collection/playlists",rows,end:true,total};
+    }
+    return {path:"/collection/playlists",rows,end:false,total};
+  }
+  if (scroll && total > 1) {
     // A tall viewport can scroll past still-loading rows. Advance only through
     // contiguous rendered tracks, and revisit the first gap if necessary.
     const cursor = window.__rustPlayerScan ??= {path, next:2};
@@ -98,5 +122,5 @@
       return {path,rows,end:false,total};
     }
   } else if (!end) scroll.scrollTop+=Math.max(1,Math.floor(scroll.clientHeight*0.66));
-  return {path:library ? "/collection/playlists" : path,rows,end,total};
+  return {path,rows,end,total};
 })()
