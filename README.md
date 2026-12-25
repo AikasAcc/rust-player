@@ -33,7 +33,7 @@ The [release page](https://github.com/AikasAcc/rust-player/releases/tag/v0.14.0)
 ## Updates
 
 - Click **Update** next to the logo to download, verify and restart. The small **×** dismisses that version only. Restore it or hide the button for all versions under **Settings → General → Updates**.
-- Automatic updates are enabled by default when startup checks are enabled. The player downloads stable releases in the background, checks SHA-256 and installs a completed update on exit without reopening. Turn automatic updates off to keep manual installation. Hiding the button does not disable automatic updates.
+- Automatic updates are enabled by default when startup checks are enabled. The player downloads stable releases in the background, checks the pinned Ed25519 signature and SHA-256 and installs a completed update on exit without reopening. Turn automatic updates off to keep manual installation. Hiding the button does not disable automatic updates. Builds without a release key reject all installations. See [update signing](docs/UPDATE-SIGNING.md).
 
 This build includes the Windows updater. Use **Settings → General** to check for
 updates and install a verified release in a writable folder. A temporary copy
@@ -87,7 +87,7 @@ What differs from Windows:
 - CD ripping reads `/dev/sr0` to `/dev/sr9`. Your user needs to be in the group
   that owns the drive (usually `cdrom` or `optical`).
 - In-app updates download the release asset `Rust-Player-v<version>-linux-x86_64`,
-  check its SHA-256 digest and replace the running binary. The folder of the
+  check its [release signature](docs/UPDATE-SIGNING.md) and SHA-256 digest and replace the running binary. The folder of the
   binary must be writable.
 - Last.fm and other tokens are kept in `credentials.json` in the data folder,
   readable only by your user (mode 0600), instead of the Windows Credential

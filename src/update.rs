@@ -1,6 +1,7 @@
 #[cfg(windows)]
 pub(crate) mod windows;
 use crate::artwork;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui;
 use serde::Deserialize;
 use std::{
@@ -186,8 +187,9 @@ impl State {
     pub fn install(&mut self, restart: bool) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             let current = std::env::current_exe().map_err(|error| error.to_string())?;
-            let (staged, digest) = staged_download(self)?;
-            let installed = install_binary(&staged, &digest, &current);
+            let (staged, proof) = staged_download(self)?;
+            let installed =
+                verify_proof(&proof).and_then(|digest| install_binary(&staged, digest, &current));
             let _ = std::fs::remove_file(&staged);
             installed?;
             if restart {
@@ -215,7 +217,7 @@ impl State {
         })?;
         // The child must never see a path that this process can delete while
         // it is reading. Persist the verified download before spawning it.
-        let (staged, digest) = staged_download(self)?;
+        let (staged, proof) = staged_download(self)?;
         let started = Command::new(&updater)
             .arg("--internal-update")
             .args((!restart).then_some("--no-restart"))
@@ -223,8 +225,8 @@ impl State {
             .arg(std::process::id().to_string())
             .arg("--source")
             .arg(&staged)
-            .arg("--digest")
-            .arg(&digest)
+            .arg("--proof")
+            .arg(&proof)
             .arg("--target")
             .arg(&current)
             .spawn();
@@ -351,7 +353,70 @@ fn release_from(release: ApiRelease, current: &str) -> Result<Option<Release>, S
     }))
 }
 
+fn trusted_key(pem: &str) -> Result<[u8; 32], String> {
+    let error =
+        || "Update installation disabled: no valid Ed25519 release key configured.".to_owned();
+    let body = pem
+        .trim()
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")
+        .and_then(|v| v.strip_suffix("-----END PUBLIC KEY-----"))
+        .ok_or_else(error)?;
+    let der = STANDARD
+        .decode(body.split_whitespace().collect::<String>())
+        .map_err(|_| error())?;
+    der.strip_prefix(&[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0])
+        .and_then(|key| key.try_into().ok())
+        .ok_or_else(error)
+}
+
+fn verify_proof(proof: &str) -> Result<&str, String> {
+    verify_for(
+        proof,
+        &trusted_key(include_str!("update/public.pem"))?,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+fn verify_for<'a>(proof: &'a str, key: &[u8; 32], current: &str) -> Result<&'a str, String> {
+    let invalid = || "Invalid or missing release signature.".to_owned();
+    let (version, rest) = proof.split_once(':').ok_or_else(invalid)?;
+    let (digest, signature) = rest.split_once(':').ok_or_else(invalid)?;
+    if !newer(version, current)
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+        || signature.len() != 88
+    {
+        return Err(invalid());
+    }
+    let bytes = STANDARD.decode(signature).map_err(|_| invalid())?;
+    let message = format!("rust-player-update-v1\n{}\n{digest}\n", asset_name(version));
+    check_signature(key, message.as_bytes(), &bytes)?;
+    Ok(digest)
+}
+fn check_signature(key: &[u8; 32], message: &[u8], signature: &[u8]) -> Result<(), String> {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(message, signature)
+        .map_err(|_| "Release signature verification failed.".to_owned())
+}
+
 fn download_release(release: &Release) -> Result<(tempfile::TempPath, String), String> {
+    trusted_key(include_str!("update/public.pem"))?;
+    let signature = artwork::https_agent_with_timeout(std::time::Duration::from_secs(20))
+        .get(format!("{}.sig", release.download_url))
+        .header("User-Agent", "Rust-Player-Updater")
+        .call()
+        .map_err(|e| format!("Release signature unavailable: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(64)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?;
+    let proof = format!(
+        "{}:{}:{}",
+        release.version,
+        release.sha256,
+        STANDARD.encode(signature)
+    );
+    verify_proof(&proof)?;
     // Full release binaries can take minutes on a slow connection.
     let mut response = artwork::https_agent_with_timeout(std::time::Duration::from_secs(300))
         .get(&release.download_url)
@@ -367,7 +432,7 @@ fn download_release(release: &Release) -> Result<(tempfile::TempPath, String), S
         .limit(MAX_INSTALLER_BYTES)
         .reader();
     let staged = stream_verified(reader, &release.sha256)?;
-    Ok((staged, release.sha256.clone()))
+    Ok((staged, proof))
 }
 
 /// Copy a bounded reader to a temporary file while computing its digest. The
@@ -445,6 +510,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rejects_unsigned_and_tampered_updates() {
+        // Public verification data only, RFC 8032 section 7.1, test 1.
+        let hex = |s: &str| {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let key: [u8; 32] = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+            .try_into()
+            .unwrap();
+        let signature = hex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        );
+        assert!(check_signature(&key, b"", &signature).is_ok());
+        assert!(check_signature(&key, b"changed", &signature).is_err());
+        assert!(trusted_key("").is_err());
+        let hash = "aa".repeat(32);
+        assert!(verify_for(&hash, &key, "0.1.0").is_err());
+        assert!(
+            verify_for(
+                &format!("v1.0.0:{hash}:{}", STANDARD.encode(signature)),
+                &key,
+                "0.1.0"
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn compares_release_versions() {
         assert!(newer("v0.4.2", "0.4.1"));

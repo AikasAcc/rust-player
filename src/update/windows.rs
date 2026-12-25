@@ -88,7 +88,8 @@ fn replace() -> Result<(), Box<dyn std::error::Error>> {
     }
     let source = PathBuf::from(arg("--source")?);
     let target = PathBuf::from(arg("--target")?);
-    let expected = arg("--digest")?;
+    let proof = arg("--proof")?;
+    let expected = super::verify_proof(proof.to_str().ok_or("Invalid update proof")?)?;
     let pid: u32 = arg("--wait-pid")?.to_string_lossy().parse()?;
     if !target
         .extension()
@@ -115,11 +116,7 @@ fn replace() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     // Verify while copying: a wrong digest discards the staged file instead
     // of reading the installer twice.
-    digest::copy_verified(
-        fs::File::open(&source)?,
-        &mut staged,
-        &expected.to_string_lossy(),
-    )?;
+    digest::copy_verified(fs::File::open(&source)?, &mut staged, expected)?;
     staged.as_file().sync_all()?;
     unsafe {
         match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {

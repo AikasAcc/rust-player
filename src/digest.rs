@@ -1,50 +1,9 @@
 use std::io::{Read, Write};
-#[cfg(windows)]
-use windows::Security::Cryptography::{
-    Core::{CryptographicHash, HashAlgorithmProvider},
-    CryptographicBuffer,
-};
-
-/// Incremental SHA-256 over the Windows CNG provider. Streaming keeps a large
-/// update download out of memory and produces the same hex digest as a single
-/// buffer hash would.
-#[cfg(windows)]
-struct Hasher {
-    hash: CryptographicHash,
-}
-
-#[cfg(windows)]
-impl Hasher {
-    fn new() -> Result<Self, String> {
-        let provider =
-            HashAlgorithmProvider::OpenAlgorithm(&"SHA256".into()).map_err(|e| e.to_string())?;
-        let hash = provider.CreateHash().map_err(|e| e.to_string())?;
-        Ok(Self { hash })
-    }
-
-    fn update(&mut self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let buffer = CryptographicBuffer::CreateFromByteArray(bytes).map_err(|e| e.to_string())?;
-        self.hash.Append(&buffer).map_err(|e| e.to_string())
-    }
-
-    fn finish(&self) -> Result<String, String> {
-        let value = self.hash.GetValueAndReset().map_err(|e| e.to_string())?;
-        CryptographicBuffer::EncodeToHexString(&value)
-            .map(|hex| hex.to_string())
-            .map_err(|e| e.to_string())
-    }
-}
-
-/// Incremental SHA-256 with ring, the hash rustls already uses.
-#[cfg(not(windows))]
+/// Shared SHA-256 implementation for both update targets.
 struct Hasher {
     context: ring::digest::Context,
 }
 
-#[cfg(not(windows))]
 impl Hasher {
     fn new() -> Result<Self, String> {
         Ok(Self {
