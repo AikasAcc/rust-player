@@ -1,88 +1,116 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Community themes for Rust Player.">
-    <title>Rust Player Themes</title>
-    <link rel="stylesheet" href="styles.css">
-  </head>
-  <body>
-    <main>
-      <a class="brand" href="https://github.com/AikasAcc/rust-player">Rust Player</a>
-      <section class="hero">
-        <p class="eyebrow">COMMUNITY THEMES</p>
-        <h1>Community gallery</h1>
-        <p class="intro">Download a palette for Rust Player or share your own with the community.</p>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/AikasAcc/rust-player/issues/new?template=theme-submission.yml">Submit a theme</a>
-          <a class="button" href="https://github.com/AikasAcc/rust-player/releases/latest">Get Rust Player</a>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Preview, download and share Rust Player themes.">
+  <title>Theme gallery · Rust Player</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="styles.css?v=gallery-3">
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="https://github.com/AikasAcc/rust-player"><img width="28" height="28" src="icon.png" alt="">Rust Player</a>
+      <a class="help" href="#install">How to install</a>
+      <a class="get" href="https://github.com/AikasAcc/rust-player/releases/latest">Get Rust Player <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      <a class="button" href="https://github.com/AikasAcc/rust-player/issues/new?template=theme-submission.yml"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> Submit a theme</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <h1>Theme gallery</h1>
+    <article id="aika">
+      <a class="stage" href="aika.png" aria-label="Enlarge aika theme screenshot" aria-haspopup="dialog">
+        <img src="aika.png" width="1430" height="908" style="display:block;width:100%;height:auto;object-fit:contain" fetchpriority="high" alt="Full Rust Player window with the aika theme, album artwork and queue">
+        <span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></span>
+      </a>
+      <div class="feature">
+        <div class="tag">Community pick</div>
+        <h2>aika theme</h2>
+        <a class="author" href="https://github.com/AikasAcc/rust-player/issues/10">by AikasAcc <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        <p>Charcoal panels and a soft pink accent. Artwork matching gives this preview its red highlights.</p>
+        <div class="swatches" aria-label="Palette colors">
+          <div><i style="background:#111113"></i>#111113</div>
+          <div><i style="background:#1c1c20"></i>#1C1C20</div>
+          <div><i style="background:#f4f3f7"></i>#F4F3F7</div>
+          <div><i style="background:#ff92fc"></i>#FF92FC</div>
         </div>
-      </section>
-
-      <article id="aika" class="theme-card community">
-        <a href="https://github.com/AikasAcc/rust-player/issues/10" aria-label="View aika theme submission">
-          <img width="1430" height="908" src="https://github.com/user-attachments/assets/e76088e4-9544-48bf-adf5-c7c1b84ed3c5" alt="Rust Player in charcoal with pink accents">
-        </a>
-        <div class="theme-copy">
-          <p class="eyebrow">COMMUNITY THEME</p>
-          <h2>aika theme</h2>
-          <p>By <a href="https://github.com/AikasAcc">AikasAcc</a></p>
-          <p>Charcoal surfaces with a pink accent. Imports as <strong>main</strong>.</p>
-          <div class="downloads">
-            <a class="button" href="themes/aika.rust-player-theme.json" download aria-label="Download aika theme">Download</a>
-            <a href="themes/aika.rust-player-theme.json" aria-label="View aika theme JSON">View JSON</a>
-          </div>
+        <div class="links">
+          <a class="button primary" href="themes/aika.rust-player-theme.json" download aria-label="Download aika theme palette"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> Download theme</a>
+          <a class="text" href="themes/aika.rust-player-theme.json" aria-label="View aika theme JSON">JSON <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        </div>
+        <small>Appears as <b>main</b> after import.</small>
+      </div>
+    </article>
+    <section>
+      <h2>Starter themes</h2>
+      <div class="grid">
+      <article class="card studio" style="--background:#0e121b;--surface:#191f2d;--accent:#5ca1ff;--text:#ecf0f7">
+        <div class="sample" aria-hidden="true">
+          <div class="album"></div>
+          <div class="now"><strong>Night Transit</strong><small>North Arcade</small><span class="meter"></span></div>
+        </div>
+        <div class="info">
+          <h3>Studio</h3>
+          <p>Comfortable · 10 px corners</p>
+          <div class="links">
+          <a class="button " href="themes/studio.rust-player-theme.json" download aria-label="Download Studio palette"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> Download</a>
+          <a class="text" href="themes/studio.rust-player-theme.json" aria-label="View Studio JSON">JSON <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        </div>
         </div>
       </article>
-
-      <section aria-labelledby="themes-heading">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">STARTER COLLECTION</p>
-            <h2 id="themes-heading">Featured themes</h2>
-          </div>
-          <p>Palettes include colors and layout settings. Your wallpaper and font stay on your device.</p>
+      <article class="card ocean" style="--background:#0a1823;--surface:#132b3a;--accent:#30becc;--text:#e5f4f9">
+        <div class="sample" aria-hidden="true">
+          <div class="album"></div>
+          <div class="now"><strong>Deep Water</strong><small>North Arcade</small><span class="meter"></span></div>
         </div>
-        <div class="themes">
-          <article class="theme-card studio">
-            <div class="preview"><span>Rust Player</span><b>Midnight focus</b><i></i><i></i><i></i></div>
-            <div class="theme-copy"><h3>Studio</h3><p>A calm blue-black palette built for long listening sessions.</p></div>
-            <div class="downloads">
-              <a class="button" href="themes/studio.rust-player-theme.json" download aria-label="Download Studio palette">Download</a>
-              <a href="themes/studio.rust-player-theme.json" aria-label="View Studio JSON">View JSON</a>
-            </div>
-          </article>
-          <article class="theme-card ocean">
-            <div class="preview"><span>Rust Player</span><b>Deep water</b><i></i><i></i><i></i></div>
-            <div class="theme-copy"><h3>Ocean</h3><p>Cool cyan highlights over a deep teal workspace.</p></div>
-            <div class="downloads">
-              <a class="button" href="themes/ocean.rust-player-theme.json" download aria-label="Download Ocean palette">Download</a>
-              <a href="themes/ocean.rust-player-theme.json" aria-label="View Ocean JSON">View JSON</a>
-            </div>
-          </article>
-          <article class="theme-card xp">
-            <div class="preview"><span>Rust Player</span><b>Windows XP</b><i></i><i></i><i></i></div>
-            <div class="theme-copy"><h3>Windows XP</h3><p>An optimistic blue-and-green throwback with stronger borders.</p></div>
-            <div class="downloads">
-              <a class="button" href="themes/windows-xp.rust-player-theme.json" download aria-label="Download Windows XP palette">Download</a>
-              <a href="themes/windows-xp.rust-player-theme.json" aria-label="View Windows XP JSON">View JSON</a>
-            </div>
-          </article>
+        <div class="info">
+          <h3>Ocean</h3>
+          <p>Comfortable · 10 px corners</p>
+          <div class="links">
+          <a class="button " href="themes/ocean.rust-player-theme.json" download aria-label="Download Ocean palette"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> Download</a>
+          <a class="text" href="themes/ocean.rust-player-theme.json" aria-label="View Ocean JSON">JSON <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
         </div>
-      </section>
-
-      <section class="how" aria-labelledby="how-heading">
-        <p class="eyebrow">HOW IT WORKS</p>
-        <h2 id="how-heading">Using and sharing palettes</h2>
-        <ol>
-          <li><b>Download</b><span>Choose a palette above and save the JSON file.</span></li>
-          <li><b>Import</b><span>Go to Settings → Appearance → Themes → Import palette… and select the file. Choose Apply.</span></li>
-          <li><b>Share</b><span>Choose Export palette… in the same menu. Paste the JSON into the <a href="https://github.com/AikasAcc/rust-player/issues/new?template=theme-submission.yml">submission form</a>. A screenshot is optional.</span></li>
-        </ol>
-      </section>
-    </main>
-    <footer>Rust Player themes are reviewed through GitHub before appearing in this gallery.</footer>
-  </body>
+        </div>
+      </article>
+      <article class="card windows-xp" style="--background:#d2e8ff;--surface:#7eb8ed;--accent:#389738;--text:#002a68">
+        <div class="sample" aria-hidden="true">
+          <div class="album"></div>
+          <div class="now"><strong>Daybreak</strong><small>North Arcade</small><span class="meter"></span></div>
+        </div>
+        <div class="info">
+          <h3>Windows XP</h3>
+          <p>Compact · 6 px corners</p>
+          <div class="links">
+          <a class="button " href="themes/windows-xp.rust-player-theme.json" download aria-label="Download Windows XP palette"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> Download</a>
+          <a class="text" href="themes/windows-xp.rust-player-theme.json" aria-label="View Windows XP JSON">JSON <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        </div>
+        </div>
+      </article>
+      </div>
+    </section>
+    <section id="install">
+      <div><h2>How to install</h2><p>Download a theme and open <strong>Settings → Appearance → Themes</strong> in Rust Player. Choose <strong>Import palette…</strong>, select the JSON file and click <strong>Apply</strong>.</p></div>
+      <div><h2>Share your theme</h2><p>Choose <strong>Export palette…</strong> in the same menu. Paste the JSON into the <a href="https://github.com/AikasAcc/rust-player/issues/new?template=theme-submission.yml">submission form</a> and add an optional screenshot. Fonts and wallpapers stay on your device.</p></div>
+    </section>
+  </main>
+  <footer class="wrap"><a href="https://github.com/AikasAcc/rust-player">Rust Player on GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a><a href="https://github.com/AikasAcc/rust-player/releases/latest">Download Rust Player <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a></footer>
+  <dialog aria-label="aika theme preview">
+    <form method="dialog"><button aria-label="Close preview"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button></form>
+    <img src="aika.png" width="1430" height="908" alt="aika theme at full size">
+  </dialog>
+  <script>
+    const preview = document.querySelector('dialog');
+    if (preview.showModal) {
+      document.querySelector('.stage').addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        preview.showModal();
+      });
+      preview.addEventListener('click', event => {
+        if (event.target === preview) preview.close();
+      });
+    }
+  </script>
+</body>
 </html>
-
