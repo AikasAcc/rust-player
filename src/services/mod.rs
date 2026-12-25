@@ -276,7 +276,10 @@ impl Services {
     pub(crate) fn sync_widgets(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
         self.embedded.sync(frame, ctx, volume);
         #[cfg(windows)]
-        self.youtube.discover.sync_spotify(frame, ctx);
+        {
+            self.youtube.discover.sync_spotify(frame, ctx);
+            self.youtube.discover.sync_uploads(frame, ctx);
+        }
         #[cfg(windows)]
         {
             self.spotify_player

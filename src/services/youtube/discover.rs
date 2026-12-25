@@ -48,6 +48,8 @@ type Pending<T> = Option<(Arc<()>, mpsc::Receiver<Result<T>>)>;
 pub(in crate::services) struct Discovery {
     #[cfg(windows)]
     sp_job: Option<spotify::Job>,
+    #[cfg(windows)]
+    sc_job: Option<soundcloud::catalog::Job>,
     spotify: bool,
     sp_artists: bool,
     sp_albums: bool,
@@ -1018,6 +1020,10 @@ impl Discovery {
             self.message.clear();
         }
         if !more {
+            #[cfg(windows)]
+            {
+                self.sc_job = None;
+            }
             self.sc_profile = None;
             self.external.clear();
             self.play_request = None;

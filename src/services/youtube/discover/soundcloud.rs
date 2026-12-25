@@ -3,6 +3,8 @@ use super::{
     Duration, Hit, PREFIX, Page, PathBuf, Result, TrackId, Value, Weak, artwork_url, stream,
 };
 
+#[cfg(windows)]
+pub(super) mod catalog;
 pub(super) struct External {
     pub source: String,
     pub title: String,
@@ -12,6 +14,8 @@ pub(super) struct Profile {
     pub slug: String,
     id: Option<u64>,
     count: Option<u64>,
+    #[cfg(windows)]
+    known: Option<std::collections::HashSet<String>>,
     pub name: String,
     pub avatar: Option<PathBuf>,
 }
@@ -49,6 +53,8 @@ fn profile(html: &str, slug: &str) -> Option<(Profile, Vec<String>)> {
         Profile {
             slug: slug.into(),
             id: user["id"].as_u64(),
+            #[cfg(windows)]
+            known: None,
             count: user["track_count"].as_u64(),
             name,
             avatar,
@@ -260,7 +266,7 @@ fn feed(body: &str, slug: &str, artist: &Profile) -> Vec<(String, Hit)> {
     rows
 }
 
-fn uploads(slug: &str, artist: &Profile, mut paths: Vec<String>) -> (Vec<Hit>, Vec<String>) {
+fn uploads(slug: &str, artist: &mut Profile, mut paths: Vec<String>) -> (Vec<Hit>, Vec<String>) {
     let rss = artist
         .id
         .and_then(|id| {
@@ -281,6 +287,10 @@ fn uploads(slug: &str, artist: &Profile, mut paths: Vec<String>) -> (Vec<Hit>, V
                 .into_iter()
                 .filter(|p| seen.insert(p.clone())),
         );
+    }
+    #[cfg(windows)]
+    if artist.count.is_some_and(|count| count > seen.len() as u64) {
+        artist.known = Some(seen);
     }
     (hits, paths)
 }
@@ -315,10 +325,10 @@ pub(super) fn search(
         rest.lines().map(str::to_owned).collect()
     } else if let Some(slug) = handle(query)
         && let Ok(body) = fetch(&format!("https://soundcloud.com/{slug}/tracks"))
-        && let Some((artist, paths)) = profile(&body, &slug)
+        && let Some((mut artist, paths)) = profile(&body, &slug)
         && !paths.is_empty()
     {
-        let (rss, remaining) = uploads(&slug, &artist, paths);
+        let (rss, remaining) = uploads(&slug, &mut artist, paths);
         hits = rss;
         sc_profile = Some(artist);
         remaining
@@ -462,6 +472,8 @@ mod tests {
             slug: "test".into(),
             id: Some(1),
             count: None,
+            #[cfg(windows)]
+            known: None,
             name: "Test".into(),
             avatar: None,
         };
