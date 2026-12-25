@@ -1,0 +1,10 @@
+[package]
+name = "paste"
+version = "1.0.16"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Local compatibility re-export of pastey for lofty and egui_dock"
+
+[dependencies]
+pastey = "0.2.4"
