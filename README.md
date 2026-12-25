@@ -228,7 +228,7 @@ The local-first lyrics workflow takes inspiration from [OpenLyrics](https://gith
 
 Open **Settings → Appearance** to preview a preset or edit the background, panel and button, text, and accent colors. **Choose font…** previews a local TTF or OTF as the interface font. **Apply** saves the theme and font path for the next start. **Cancel** or closing Settings restores the last applied theme. If a font file becomes unavailable, the player uses its default font.
 
-Browse and share palettes through the [Rust Player community theme gallery](https://aikasacc.github.io/rust-player/). Community submissions include their color and layout settings so they can be recreated in the Theme Editor.
+Browse and share palettes through the [Rust Player community theme gallery](https://aikasacc.github.io/rust-player/). Download a JSON file and choose **Settings → Appearance → Themes → Import palette…**, then **Apply**. To share your palette, use **Export palette…** and paste the JSON into the [submission form](https://github.com/AikasAcc/rust-player/issues/new?template=theme-submission.yml).
 
 Use **Saved themes** to save your current colors, font and playlist background under a name, then load, update, rename, duplicate or delete it. Changes in the editor take effect permanently with **Apply**.
 
