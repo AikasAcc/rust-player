@@ -12,10 +12,10 @@ pub enum Side {
 }
 
 impl Side {
-    pub fn egui(self) -> eframe::egui::panel::Side {
+    pub fn panel(self, id: &'static str) -> eframe::egui::Panel {
         match self {
-            Self::Left => eframe::egui::panel::Side::Left,
-            Self::Right => eframe::egui::panel::Side::Right,
+            Self::Left => eframe::egui::Panel::left(id),
+            Self::Right => eframe::egui::Panel::right(id),
         }
     }
 }

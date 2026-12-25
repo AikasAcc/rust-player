@@ -1,14 +1,14 @@
 use crate::*;
 impl Player {
-    pub(crate) fn inspector(&mut self, ctx: &egui::Context) {
+    pub(crate) fn inspector(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let Some(side) = self.library.layout.inspector.side() else {
             return;
         };
-        egui::SidePanel::new(side.egui(), "now_playing")
-            .default_width(235.0)
-            .min_width(185.0)
+        side.panel("now_playing")
+            .default_size(235.0)
+            .min_size(185.0)
             .frame(desk_surface(ctx))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.add_space(4.0);
                 if super::polish::enabled(ui) {
                     let count = self.queue_count();

@@ -9,11 +9,11 @@ impl Player {
                 _ => false,
             }
     }
-    pub(crate) fn header(&mut self, ctx: &egui::Context) {
+    pub(crate) fn header(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let focus_search =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::K));
         let xp = self.display_theme().is_xp();
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+        egui::Panel::top("header").show_inside(root, |ui| {
             super::polish::band(ui, false);
             let [mut brand, mut search_ui, mut actions] =
                 desk_sections(ui, 46.0, (ui.available_width() - 510.0).clamp(212.0, 356.0));
@@ -1197,7 +1197,7 @@ impl Player {
                 area,
                 egui::TextEdit::singleline(query)
                     .id(id)
-                    .frame(false)
+                    .frame(egui::Frame::NONE)
                     .vertical_align(egui::Align::Center)
                     .margin(egui::Margin::ZERO)
                     .char_limit(if online { 120 } else { usize::MAX })
@@ -1269,8 +1269,8 @@ fn search_text_and_placeholder_are_vertically_centered() {
                 "Search this playlist"
             };
             let mut center = 0.;
-            let output = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let output = ctx.run_ui(Default::default(), |root| {
+                egui::CentralPanel::default().show_inside(root, |ui| {
                     center = Player::search_strip(ui, &mut query, online, false)
                         .0
                         .center()

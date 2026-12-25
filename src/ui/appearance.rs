@@ -291,8 +291,8 @@ mod tests {
             for (_, mut theme) in theme::Theme::PRESETS {
                 let initial = theme;
                 apply_ui_chrome(&ctx, theme);
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ctx.run_ui(egui::RawInput::default(), |root| {
+                    egui::CentralPanel::default().show_inside(root, |ui| {
                         let area = egui::Rect::from_min_size(
                             ui.available_rect_before_wrap().min,
                             egui::vec2(width, 800.),

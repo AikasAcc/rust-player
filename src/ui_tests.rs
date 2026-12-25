@@ -46,10 +46,10 @@ impl TestPlayer {
             .with_step_dt(step_dt)
             .with_pixels_per_point(scale)
             .with_size(egui::vec2(1120.0, 680.0))
-            .build_state(
-                |ctx, player: &mut Option<Player>| {
+            .build_ui_state(
+                |root, player: &mut Option<Player>| {
                     if let Some(player) = player {
-                        player.frame(ctx);
+                        player.frame(root);
                     }
                 },
                 None,
@@ -1080,7 +1080,8 @@ fn a_script_panel_draws_the_playing_track_and_its_clicks_control_playback() {
         .dock
         .as_mut()
         .unwrap()
-        .set_active_tab(tab);
+        .set_active_tab(tab)
+        .unwrap();
     test.settle();
     assert!(test.has("Choose script…"));
 }
@@ -2246,13 +2247,13 @@ fn design_finish_switches_tabs_and_respects_accessibility() {
     assert!(!t.player().library.flat_surfaces);
     t.player().library.reduce_motion = true;
     t.settle();
-    assert_eq!(t.harness.ctx.style().animation_time, 0.);
+    assert_eq!(t.harness.ctx.global_style().animation_time, 0.);
     assert!(!t.player().library.cover_fades_enabled());
     assert_eq!(t.player().background.fade_duration.0, 0);
     t.click("Allow cover transitions with reduced motion");
     assert!(t.player().library.cover_fades_enabled());
     assert_eq!(t.player().background.fade_duration.0, 850);
-    assert_eq!(t.harness.ctx.style().animation_time, 0.);
+    assert_eq!(t.harness.ctx.global_style().animation_time, 0.);
     t.click("Allow cover transitions with reduced motion");
     assert_eq!(t.player().background.fade_duration.0, 0);
 }

@@ -139,7 +139,7 @@ fn symbol(p: &egui::Painter, c: Pos2, label: &str, color: Color32) {
                     texture.id(),
                     Rect::from_center_size(c, vec2(18., 18.)),
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                    ctx.style().visuals.selection.stroke.color,
+                    ctx.global_style().visuals.selection.stroke.color,
                 );
             }
         }

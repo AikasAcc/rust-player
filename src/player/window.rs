@@ -5,12 +5,12 @@ impl Player {
         self.status_timer.arm(&self.status);
     }
 
-    pub(crate) fn status_overlay(&self, ctx: &egui::Context) {
+    pub(crate) fn status_overlay(&self, root: &mut egui::Ui, ctx: &egui::Context) {
         if self.status.is_empty() {
             return;
         }
         // Use the space left after the header and transport, on either layout.
-        let bounds = ctx.available_rect().shrink(12.0);
+        let bounds = root.available_rect_before_wrap().shrink(12.0);
         let fade = self.status_timer.alpha_at(Instant::now());
         egui::Area::new(egui::Id::new("player-status"))
             .order(egui::Order::Foreground)

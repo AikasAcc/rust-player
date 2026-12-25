@@ -1310,7 +1310,8 @@ impl eframe::App for Player {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         // WinRT, device notifications and taskbar bitmaps are not needed
         // to draw the first frame. Keep the same UI thread for shell APIs.
         #[cfg(windows)]
@@ -1340,7 +1341,7 @@ impl eframe::App for Player {
             .startup_trace
             .as_ref()
             .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
-        self.frame(ctx);
+        self.frame(root);
         #[cfg(windows)]
         if self.dialogs.services.spotify_player.requested {
             if !self.dialogs.services.spotify_player.active
@@ -1404,15 +1405,16 @@ impl Player {
     }
 
     /// One frame of the whole window; the headless UI tests call it directly.
-    fn frame(&mut self, ctx: &egui::Context) {
+    fn frame(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
         let motion = if self.library.reduce_motion {
             0.0
         } else {
             0.12
         };
-        if ctx.style().animation_time != motion {
-            ctx.style_mut(|s| s.animation_time = motion);
+        if ctx.global_style().animation_time != motion {
+            ctx.global_style_mut(|s| s.animation_time = motion);
         }
         self.sleep_tick(ctx);
         self.setup.update(ctx);
@@ -1579,31 +1581,33 @@ impl Player {
             return;
         }
         if !self.library.flat_surfaces && !style.high_contrast && !style.is_xp() {
-            let surface = ctx.style().visuals.panel_fill;
+            let surface = ctx.global_style().visuals.panel_fill;
             ctx.layer_painter(egui::LayerId::background()).rect_filled(
                 ctx.content_rect(),
                 0.,
                 surface.lerp_to_gamma(egui::Color32::BLACK, 0.24),
             );
         }
-        self.header(ctx);
+        // Panels inherit the root style, which predates this frame's theme update.
+        root.set_style(ctx.global_style());
+        self.header(root, ctx);
         self.sleep_window(ctx);
 
         self.duplicates_ui(ctx);
 
         let controls = match self.library.layout.controls {
-            layout::Edge::Top => egui::TopBottomPanel::top("transport"),
-            layout::Edge::Bottom => egui::TopBottomPanel::bottom("transport"),
+            layout::Edge::Top => egui::Panel::top("transport"),
+            layout::Edge::Bottom => egui::Panel::bottom("transport"),
         };
-        controls.frame(desk_surface(ctx)).show(ctx, |ui| {
+        controls.frame(desk_surface(ctx)).show_inside(root, |ui| {
             ui::polish::band(ui, true);
             self.transport(ui, ctx);
             self.sleep_controls(ui);
         });
-        self.status_overlay(ctx);
+        self.status_overlay(root, ctx);
 
         {
-            self.video_ui(ctx);
+            self.video_ui(root, ctx);
             if self.search_open()
                 && (ctx.input(|i| {
                     i.key_pressed(egui::Key::Escape)
@@ -1614,32 +1618,32 @@ impl Player {
             }
         }
         if self.lyrics_expanded {
-            self.expanded_lyrics(ctx);
+            self.expanded_lyrics(root, ctx);
         } else if self.library.dock.is_some() && self.search_open() {
-            self.discovery_panel(ctx);
+            self.discovery_panel(root, ctx);
         } else if self.library.dock.is_some() {
-            self.dock_area(ctx);
+            self.dock_area(root, ctx);
         } else {
             let compact = self.compact_panels(ctx);
             let requested_sort = if (!compact && !self.sidebar_hidden)
                 || (compact && self.dialogs.compact_panel == 1)
             {
-                self.sidebar(ctx)
+                self.sidebar(root, ctx)
             } else {
                 None
             };
             let video = self.dialogs.services.embedded.row.is_some();
             if !video && (!compact || self.dialogs.compact_panel == 2) {
-                self.inspector(ctx);
+                self.inspector(root, ctx);
             }
             if self.search_open() {
-                self.discovery_panel(ctx);
+                self.discovery_panel(root, ctx);
             } else if self.dialogs.services.web_open {
-                self.dialogs.services.browser_panel(ctx);
+                self.dialogs.services.browser_panel(root);
             } else if self.album_list.open {
-                self.album_list_panel(ctx);
+                self.album_list_panel(root);
             } else {
-                self.playlist_panel(ctx, requested_sort);
+                self.playlist_panel(root, ctx, requested_sort);
             }
         }
 
@@ -1757,7 +1761,7 @@ fn desk_sections(ui: &mut egui::Ui, height: f32, center_width: f32) -> [egui::Ui
 use ui::navigation::item as navigation_item;
 
 fn desk_surface(ctx: &egui::Context) -> egui::Frame {
-    let style = ctx.style();
+    let style = ctx.global_style();
     let visuals = &style.visuals;
     if ctx.data(|d| {
         d.get_temp::<bool>(egui::Id::new("desk finish"))
@@ -2614,7 +2618,7 @@ fn time(duration: Duration) -> String {
 
 fn apply_ui_chrome(ctx: &egui::Context, theme: theme::Theme) {
     ctx.set_visuals(theme.visuals());
-    ctx.style_mut(|style| {
+    ctx.global_style_mut(|style| {
         let (item_spacing, button_padding, interact_height) = match theme.density {
             theme::Density::Compact => (6.0, egui::vec2(8.0, 3.0), 27.0),
             theme::Density::Comfortable => (7.0, egui::vec2(9.0, 4.0), 28.0),

@@ -27,7 +27,11 @@ impl Player {
     pub(crate) fn mini_player(&mut self, root: &egui::Context) {
         let viewport = egui::ViewportId::from_hash_of("rust-player-mini");
         let builder = egui::ViewportBuilder::default()
-            .with_title("Rust Player · Mini player")
+            .with_title(if root.embed_viewports() {
+                "Mini player"
+            } else {
+                "Rust Player · Mini player"
+            })
             .with_inner_size([318.0, 380.0])
             .with_min_inner_size([248.0, 226.0])
             .with_always_on_top();
@@ -90,7 +94,8 @@ impl Player {
         // display data crosses viewports. Apply commands on the main UI thread.
         let always_show = self.library.mini_always_show;
         let reduce_motion = self.library.reduce_motion;
-        root.show_viewport_deferred(viewport, builder, move |ctx, class| {
+        root.show_viewport_deferred(viewport, builder, move |mini, class| {
+            let ctx = &mini.ctx().clone();
             let mut command = None;
             let mut seek = None;
             let mut toggle_favorite = false;
@@ -239,17 +244,15 @@ impl Player {
                     }
                 }
             };
-            if class == egui::ViewportClass::Embedded {
-                egui::Window::new("Mini player")
-                    .open(&mut open)
-                    .default_size([318.0, 380.0])
-                    .show(ctx, content);
+            if class == egui::ViewportClass::EmbeddedWindow {
+                content(mini);
+                open = !mini.should_close() && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
             } else if ctx
                 .input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
             {
                 open = false;
             } else {
-                egui::CentralPanel::default().show(ctx, &mut content);
+                egui::CentralPanel::default().show_inside(mini, &mut content);
             }
             if !open || command.is_some() || seek.is_some() || toggle_favorite {
                 ctx.data_mut(|d| {

@@ -448,7 +448,7 @@ impl Player {
         }
         show
     }
-    pub(crate) fn video_ui(&mut self, ctx: &egui::Context) {
+    pub(crate) fn video_ui(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         if let Some(rx) = self.dialogs.services.youtube.audio_match.take() {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -580,7 +580,7 @@ impl Player {
         }
         host.video_rect = None;
         if host.row.is_some() {
-            let available = ctx.available_rect().width();
+            let available = root.available_rect_before_wrap().width();
             let reserve = if self.dialogs.settings_page.is_some() {
                 480.
             } else {
@@ -588,10 +588,10 @@ impl Player {
             };
             let max_width = (available * 0.58).min(available - reserve).max(224.);
             let expanded = self.lyrics_expanded;
-            egui::SidePanel::right("youtube-video")
-                .default_width(364.)
-                .width_range(224.0..=max_width)
-                .show(ctx, |ui| {
+            egui::Panel::right("youtube-video")
+                .default_size(364.)
+                .size_range(224.0..=max_width)
+                .show_inside(root, |ui| {
                     let host = &mut self.dialogs.services.embedded;
                     let youtube = &mut self.dialogs.services.youtube;
                     let lyrics = &mut youtube.lyrics;

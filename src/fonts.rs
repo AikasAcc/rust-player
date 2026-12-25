@@ -1,4 +1,5 @@
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
+use skrifa::MetadataProvider;
 use std::{
     fs::File,
     io::{self, Read},
@@ -59,7 +60,7 @@ fn system_fallbacks() -> &'static [(String, Vec<u8>)] {
             .iter()
             .filter_map(|file| {
                 let bytes = read_font(&directory.join(file)).ok()?;
-                ttf_parser::Face::parse(&bytes, 0).ok()?;
+                skrifa::FontRef::from_index(&bytes, 0).ok()?;
                 Some((format!("system_{file}"), bytes))
             })
             .collect()
@@ -81,7 +82,10 @@ fn brand_font() -> Option<&'static Arc<FontData>> {
             .join(directory)
             .join("Guifx v2 Transports.ttf");
         let bytes = read_font(&path).ok()?;
-        ttf_parser::Face::parse(&bytes, 0).ok()?.glyph_index('>')?;
+        skrifa::FontRef::from_index(&bytes, 0)
+            .ok()?
+            .charmap()
+            .map('>')?;
         Some(Arc::new(FontData::from_owned(bytes)))
     });
     if let Some(font) = found {
@@ -158,7 +162,7 @@ pub fn load(path: Option<&Path>) -> io::Result<FontDefinitions> {
 
 pub(crate) fn add_custom(fonts: &mut FontDefinitions, path: &Path) -> io::Result<()> {
     let bytes = read_font(path)?;
-    ttf_parser::Face::parse(&bytes, 0)
+    skrifa::FontRef::from_index(&bytes, 0)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Unreadable TTF or OTF font"))?;
     let name = "custom_ui".to_owned();
     fonts
@@ -179,8 +183,8 @@ mod tests {
     #[test]
     fn bundled_fonts_select_vector_logo() {
         let ctx = eframe::egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            assert!(brand_family(ctx).is_none())
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            assert!(brand_family(ui.ctx()).is_none())
         });
     }
 
@@ -226,8 +230,8 @@ mod tests {
         let proportional = &fonts.families[&FontFamily::Proportional];
         let covered = proportional.iter().any(|name| {
             let data = &fonts.font_data[name];
-            ttf_parser::Face::parse(data.font.as_ref(), data.index)
-                .is_ok_and(|face| SAMPLE.chars().all(|c| face.glyph_index(c).is_some()))
+            skrifa::FontRef::from_index(data.font.as_ref(), data.index)
+                .is_ok_and(|face| SAMPLE.chars().all(|c| face.charmap().map(c).is_some()))
         });
         assert!(covered, "no proportional font covers {SAMPLE:?}");
     }

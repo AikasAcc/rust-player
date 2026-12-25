@@ -1,12 +1,15 @@
 use crate::*;
 impl Player {
-    pub(crate) fn sidebar(&mut self, ctx: &egui::Context) -> Option<Sort> {
+    pub(crate) fn sidebar(&mut self, root: &mut egui::Ui, ctx: &egui::Context) -> Option<Sort> {
         let mut requested_sort = None;
-        egui::SidePanel::new(self.library.layout.sidebar.egui(), "playlists")
-            .default_width(176.0)
-            .min_width(125.0)
+        self.library
+            .layout
+            .sidebar
+            .panel("playlists")
+            .default_size(176.0)
+            .min_size(125.0)
             .frame(desk_surface(ctx))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 if self.display_theme().is_xp() {
                     let rect = ui.max_rect().expand2(egui::vec2(10.0, 6.0));
                     theme::gradient(
@@ -46,7 +49,7 @@ impl Player {
     pub(crate) fn library_section(&mut self, ui: &mut egui::Ui) -> Option<Sort> {
         let mut requested_sort = None;
         let mut play = None;
-        ui.add_space(6.0);
+        ui.add_space(2.0);
         let label = RichText::new("LIBRARY")
             .strong()
             .small()

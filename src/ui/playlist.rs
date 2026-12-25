@@ -72,7 +72,12 @@ impl Player {
         self.request_index(list, ctx);
         self.save_view();
     }
-    pub(crate) fn playlist_panel(&mut self, ctx: &egui::Context, requested_sort: Option<Sort>) {
+    pub(crate) fn playlist_panel(
+        &mut self,
+        root: &mut egui::Ui,
+        ctx: &egui::Context,
+        requested_sort: Option<Sort>,
+    ) {
         let background = self
             .theme_draft
             .as_ref()
@@ -83,11 +88,13 @@ impl Player {
             self.playing.as_ref().and_then(Playing::cover),
             ctx,
         );
-        let mut frame = egui::Frame::central_panel(&ctx.style());
+        let mut frame = egui::Frame::central_panel(&ctx.global_style());
         frame.inner_margin.bottom = 0;
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            self.playlist_view(ui, requested_sort, &background)
-        });
+        egui::CentralPanel::default()
+            .frame(frame)
+            .show_inside(root, |ui| {
+                self.playlist_view(ui, requested_sort, &background)
+            });
     }
 
     /// The selected playlist with its columns, filter and rows.

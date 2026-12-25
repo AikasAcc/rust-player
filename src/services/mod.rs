@@ -256,14 +256,14 @@ enum Reply {
     VideoAdded(Result<(List, std::path::PathBuf)>),
 }
 impl Services {
-    pub(crate) fn browser_panel(&mut self, ctx: &egui::Context) {
+    pub(crate) fn browser_panel(&mut self, root: &mut egui::Ui) {
         #[cfg(windows)]
         {
             if self.web.open_requested {
                 self.open = false;
                 self.web.open_requested = false;
             }
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(root, |ui| {
                 if self.web.panel(ui, self.web_service) {
                     self.tab = self.web_service;
                     self.open = true;
@@ -271,7 +271,7 @@ impl Services {
             });
         }
         #[cfg(not(windows))]
-        let _ = ctx;
+        let _ = root;
     }
     pub(crate) fn sync_widgets(&mut self, frame: &eframe::Frame, ctx: &egui::Context, volume: f32) {
         self.embedded.sync(frame, ctx, volume);

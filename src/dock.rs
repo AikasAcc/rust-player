@@ -134,8 +134,13 @@ pub fn contains(state: &DockState<Tab>, kind: Kind) -> bool {
 pub fn focus(state: &mut DockState<Tab>, kind: Kind) -> bool {
     match state.find_tab_from(|tab| tab.kind == kind) {
         Some(found) => {
-            state.set_active_tab(found);
-            state.set_focused_node_and_surface((found.0, found.1));
+            if state.set_active_tab(found).is_err() {
+                return false;
+            }
+            state.set_focused_node_and_surface(egui_dock::NodePath {
+                surface: found.surface,
+                node: found.node,
+            });
             true
         }
         None => false,

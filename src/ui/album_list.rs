@@ -103,8 +103,8 @@ impl Player {
         self.album_list.start_build(format, generation, items, ctx);
     }
 
-    pub(crate) fn album_list_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    pub(crate) fn album_list_panel(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             crate::ui::navigation::transition(ui, "album tree");
             self.album_list_view(ui)
         });

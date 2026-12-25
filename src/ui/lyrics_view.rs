@@ -1,10 +1,10 @@
 use crate::*;
 
 impl Player {
-    pub(crate) fn expanded_lyrics(&mut self, ctx: &egui::Context) {
+    pub(crate) fn expanded_lyrics(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let mut seek = None;
         let mut search = false;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             crate::ui::navigation::transition(ui, "lyrics");
             let tint = ui
                 .visuals()

@@ -771,7 +771,7 @@ impl crate::Player {
         if !self.library.playlist_art.accent {
             self.playlist_art.theme_accent = theme.accent;
         }
-        if ctx.style().visuals.selection.stroke.color != color(theme.accent) {
+        if ctx.global_style().visuals.selection.stroke.color != color(theme.accent) {
             ctx.set_visuals(theme.visuals());
         }
     }

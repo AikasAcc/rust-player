@@ -1406,7 +1406,7 @@ impl Player {
         }
         rect
     }
-    pub(crate) fn discovery_panel(&mut self, ctx: &egui::Context) {
+    pub(crate) fn discovery_panel(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let d = &mut self.dialogs.services.youtube.discover;
         if !d.open {
             return;
@@ -1423,8 +1423,8 @@ impl Player {
         let mut open = true;
         let focused = matches!(d.section, Section::Artist { .. });
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
-            .show(ctx, |ui| {crate::ui::navigation::transition(ui,("discover",&d.query,std::mem::discriminant(&d.section)));
+            .frame(egui::Frame::central_panel(&ctx.global_style()).inner_margin(16))
+            .show_inside(root, |ui| {crate::ui::navigation::transition(ui,("discover",&d.query,std::mem::discriminant(&d.section)));
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("‹ Back")

@@ -10,8 +10,8 @@ license = "MIT"
 xml-rs = "0.8.29"
 # Reuse one SIMD substring matcher across all indexed tracks in a search.
 memchr = "2.8"
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
-rfd = "0.15"
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.18"
 cpal = { version = "0.18", features = ["realtime"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "caf", "flac", "isomp4", "mkv", "mp1", "mp2", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 rtrb = "0.3.2"
@@ -27,7 +27,7 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 encoding_rs = "0.8"
 url = "2"
 rhai = { version = "1.23", default-features = false, features = ["std", "no_module", "no_float", "no_time"] }
-ttf-parser = "0.25"
+skrifa = "0.40"
 
 raw-window-handle = "0.6"
 bs1770 = "1.0.0"
@@ -42,7 +42,7 @@ wavpack = "0.4.0"
 notify = { version = "9", default-features = false }
 symphonia-opus = "0.1.3"
 symphonia-core-06 = { package = "symphonia-core", version = "0.6.1" }
-egui_dock = { version = "0.18", features = ["serde"] }
+egui_dock = { version = "0.19", features = ["serde"] }
 clack-host = "0.2.0"
 clack-extensions = { version = "0.2.0", features = ["clack-host", "gui", "state", "audio-ports", "params", "log", "latency", "timer"] }
 ring = "0.17"
@@ -68,7 +68,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls"] }
 # Linux: rustls with the system's root certificates, and X11 and Wayland windows.
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
-eframe = { version = "0.33", default-features = false, features = ["x11", "wayland"] }
+eframe = { version = "0.34", default-features = false, features = ["x11", "wayland"] }
 # Media keys and the desktop's player controls over MPRIS (pure-Rust D-Bus).
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 # Global hotkeys on X11 (pure-Rust X protocol).
@@ -80,8 +80,8 @@ libc = "0.2"
 [dev-dependencies]
 # Headless UI tests. kittest turns on egui's AccessKit support, and
 # egui-winit must then be built with it too; release builds are unchanged.
-egui_kittest = { version = "0.33", default-features = false }
-egui-winit = { version = "0.33", default-features = false, features = ["accesskit"] }
+egui_kittest = { version = "0.34", default-features = false }
+egui-winit = { version = "0.34", default-features = false, features = ["accesskit"] }
 # The archive tests build a 7z file.
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "util"] }
 

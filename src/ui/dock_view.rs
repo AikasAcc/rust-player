@@ -1,12 +1,12 @@
 use crate::dock::{self, Kind, Tab};
 use crate::*;
-use egui_dock::{DockArea, DockState, NodeIndex, SurfaceIndex, TabViewer};
+use egui_dock::{DockArea, DockState, NodePath, TabViewer};
 
 struct Viewer<'a> {
     player: &'a mut Player,
     background: background::Settings,
     editing: bool,
-    added: Vec<(SurfaceIndex, NodeIndex, Kind)>,
+    added: Vec<(NodePath, Kind)>,
     done_editing: bool,
 }
 
@@ -34,24 +34,18 @@ impl TabViewer for Viewer<'_> {
         ui.push_id((tab.kind, tab.id), |ui| self.panel(ui, tab));
     }
 
-    fn context_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        _tab: &mut Tab,
-        _surface: SurfaceIndex,
-        _node: NodeIndex,
-    ) {
+    fn context_menu(&mut self, ui: &mut egui::Ui, _tab: &mut Tab, _path: NodePath) {
         if ui.button("Done editing layout").clicked() {
             self.done_editing = true;
             ui.close();
         }
     }
 
-    fn add_popup(&mut self, ui: &mut egui::Ui, surface: SurfaceIndex, node: NodeIndex) {
+    fn add_popup(&mut self, ui: &mut egui::Ui, path: NodePath) {
         ui.set_min_width(130.0);
         for kind in Kind::ALL {
             if ui.button(kind.title()).clicked() {
-                self.added.push((surface, node, kind));
+                self.added.push((path, kind));
                 ui.close();
             }
         }
@@ -118,7 +112,7 @@ impl Viewer<'_> {
 
 impl Player {
     /// Draws the free layout between the header and the controls.
-    pub(crate) fn dock_area(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dock_area(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let Some(mut state) = self.library.dock.clone() else {
             return;
         };
@@ -141,7 +135,7 @@ impl Player {
             added: Vec::new(),
             done_editing: false,
         };
-        let mut style = egui_dock::Style::from_egui(&ctx.style());
+        let mut style = egui_dock::Style::from_egui(&ctx.global_style());
         style.dock_area_padding = None;
         DockArea::new(&mut state)
             .id(egui::Id::new("free layout"))
@@ -153,7 +147,7 @@ impl Player {
             .tab_context_menus(editing)
             .show_leaf_close_all_buttons(false)
             .show_leaf_collapse_buttons(false)
-            .show(ctx, &mut viewer);
+            .show_inside(root, &mut viewer);
         let Viewer {
             added,
             done_editing,
@@ -162,9 +156,9 @@ impl Player {
         if done_editing {
             self.dock.editing = false;
         }
-        for (surface, node, kind) in added {
+        for (path, kind) in added {
             let tab = new_tab(&state, kind);
-            state.set_focused_node_and_surface((surface, node));
+            state.set_focused_node_and_surface(path);
             state.push_to_focused_leaf(tab);
         }
         if std::mem::take(&mut self.album_list.open) && !dock::focus(&mut state, Kind::AlbumList) {
