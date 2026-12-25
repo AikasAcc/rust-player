@@ -2247,6 +2247,14 @@ fn design_finish_switches_tabs_and_respects_accessibility() {
     t.player().library.reduce_motion = true;
     t.settle();
     assert_eq!(t.harness.ctx.style().animation_time, 0.);
+    assert!(!t.player().library.cover_fades_enabled());
+    assert_eq!(t.player().background.fade_duration.0, 0);
+    t.click("Allow cover transitions with reduced motion");
+    assert!(t.player().library.cover_fades_enabled());
+    assert_eq!(t.player().background.fade_duration.0, 850);
+    assert_eq!(t.harness.ctx.style().animation_time, 0.);
+    t.click("Allow cover transitions with reduced motion");
+    assert_eq!(t.player().background.fade_duration.0, 0);
 }
 
 #[test]

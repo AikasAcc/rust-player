@@ -735,7 +735,7 @@ impl crate::Player {
             theme.accent = accent;
         }
         if (self.library.artwork_accent || self.library.playlist_art.accent)
-            && !self.library.reduce_motion
+            && self.library.cover_fades_enabled()
             && self.library.accent_fade_ms.0 > 0
             && !theme.high_contrast
             && !theme.is_xp()

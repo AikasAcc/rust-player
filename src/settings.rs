@@ -599,30 +599,42 @@ impl Player {
                             }
                         }
                     });
-                    for (label, duration) in [
-                        ("Accent fade", &mut self.library.accent_fade_ms),
-                        ("Background fade", &mut self.library.background_fade_ms),
-                    ] {
-                        changed |= ui
-                            .add(
-                                egui::Slider::new(
-                                    &mut duration.0,
-                                    0..=crate::theme::FadeDuration::MAX_MS,
-                                )
-                                .step_by(50.)
-                                .suffix(" ms")
-                                .text(label),
-                            )
-                            .changed();
-                    }
-                    ui.weak("0 ms switches instantly. For the background, choose Current song cover in Wallpaper.");
                     changed |= ui
                         .checkbox(&mut self.library.reduce_motion, "Reduce motion")
                         .changed();
                     if self.library.reduce_motion {
-                        ui.weak("Reduce motion turns off both transitions.");
+                        changed |= ui
+                            .checkbox(
+                                &mut self.library.allow_reduced_cover_fades,
+                                "Allow cover transitions with reduced motion",
+                            )
+                            .changed();
+                    }
+                    let enabled = self.library.cover_fades_enabled();
+                    ui.add_enabled_ui(enabled, |ui| {
+                        for (label, duration) in [
+                            ("Accent fade", &mut self.library.accent_fade_ms),
+                            ("Background fade", &mut self.library.background_fade_ms),
+                        ] {
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut duration.0,
+                                        0..=crate::theme::FadeDuration::MAX_MS,
+                                    )
+                                    .step_by(50.)
+                                    .suffix(" ms")
+                                    .text(label),
+                                )
+                                .changed();
+                        }
+                    });
+                    if !enabled {
+                        ui.weak("Cover transitions are off. Allow them above or turn off Reduce motion.");
                     } else if self.display_theme().is_xp() || self.display_theme().high_contrast {
                         ui.weak("This theme turns off accent transitions.");
+                    } else {
+                        ui.weak("0 ms switches instantly. For the background, choose Current song cover in Wallpaper.");
                     }
                     ui.separator();
                     ui.strong("Album covers");

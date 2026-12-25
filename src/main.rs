@@ -1538,7 +1538,11 @@ impl Player {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
-        self.background.fade_duration = self.library.background_fade_ms;
+        self.background.fade_duration = if self.library.cover_fades_enabled() {
+            self.library.background_fade_ms
+        } else {
+            crate::theme::FadeDuration(0)
+        };
         self.update_accent(ctx);
         let style = self.display_theme();
         ui::polish::set_liquid(ctx, !self.library.satin_only);

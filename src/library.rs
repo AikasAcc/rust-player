@@ -891,6 +891,8 @@ pub struct Library {
     #[serde(default)]
     pub reduce_motion: bool,
     #[serde(default)]
+    pub allow_reduced_cover_fades: bool,
+    #[serde(default)]
     pub accent_fade_ms: crate::theme::FadeDuration,
     #[serde(default)]
     pub background_fade_ms: crate::theme::FadeDuration,
@@ -1022,6 +1024,7 @@ impl Default for Library {
             spectrum_limit_30: false,
             spectrum_smooth: false,
             reduce_motion: false,
+            allow_reduced_cover_fades: false,
             accent_fade_ms: Default::default(),
             background_fade_ms: Default::default(),
             window_corners: Default::default(),
@@ -1072,6 +1075,10 @@ impl Default for Library {
 }
 
 impl Library {
+    pub(crate) fn cover_fades_enabled(&self) -> bool {
+        !self.reduce_motion || self.allow_reduced_cover_fades
+    }
+
     /// Saved theme to preselect in the editor. Older libraries have no stored
     /// selection yet; in that case show the most recently saved theme.
     pub fn saved_theme_index(&self) -> Option<usize> {

@@ -507,8 +507,7 @@ impl Preview {
         };
         let animate = self.fade_duration.0 > 0
             && settings.enabled
-            && settings.source == SourceKind::CurrentCover
-            && ctx.style().animation_time > 0.;
+            && settings.source == SourceKind::CurrentCover;
         let now = ctx.input(|i| i.time);
         if !animate
             || self
