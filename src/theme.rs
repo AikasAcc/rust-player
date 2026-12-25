@@ -651,11 +651,43 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     a.max(b) / a.min(b)
 }
 
+pub(crate) fn cover_ease(seconds: f64) -> f32 {
+    let t = (seconds / 0.85).clamp(0., 1.) as f32;
+    t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy)]
+struct AccentFade {
+    from: [u8; 3],
+    to: [u8; 3],
+    start: f64,
+    missing: Option<f64>,
+}
+impl AccentFade {
+    fn sample(&mut self, mut target: [u8; 3], missing: bool, now: f64) -> ([u8; 3], bool) {
+        let hold = missing && now - *self.missing.get_or_insert(now) < 0.35;
+        if !missing {
+            self.missing = None;
+        }
+        if hold {
+            target = self.to;
+        }
+        let progress = cover_ease(now - self.start);
+        let shown = blend(self.from, self.to, progress);
+        if target != self.to {
+            self.from = shown;
+            self.to = target;
+            self.start = now;
+        }
+        (shown, hold || shown != target)
+    }
+}
+
 impl crate::Player {
     pub(crate) fn update_accent(&mut self, ctx: &egui::Context) {
         let mut theme = self.display_theme();
         self.playlist_art.theme_accent = theme.accent;
-        if let Some(sample) = if self.library.playlist_art.accent {
+        let sample = if self.library.playlist_art.accent {
             let i = self.library.selected;
             self.playlist_art.accent(
                 ctx,
@@ -672,13 +704,15 @@ impl crate::Player {
                 .and_then(|c| c.accent)
         } else {
             None
-        } && let Some(accent) = [
-            sample,
-            blend(sample, theme.text, 0.33),
-            blend(sample, theme.text, 0.6),
-        ]
-        .into_iter()
-        .find(|&c| contrast(c, theme.background) >= 3. && contrast(c, theme.surface) >= 3.)
+        };
+        if let Some(sample) = sample
+            && let Some(accent) = [
+                sample,
+                blend(sample, theme.text, 0.33),
+                blend(sample, theme.text, 0.6),
+            ]
+            .into_iter()
+            .find(|&c| contrast(c, theme.background) >= 3. && contrast(c, theme.surface) >= 3.)
         {
             theme.accent = accent;
         }
@@ -688,18 +722,22 @@ impl crate::Player {
             && !theme.high_contrast
             && !theme.is_xp()
         {
-            // Interpolate the displayed palette only. The saved theme is unchanged.
-            let mixed = std::array::from_fn(|i| {
-                ctx.animate_value_with_time(
-                    egui::Id::new(("artwork accent", i)),
-                    f32::from(theme.accent[i]),
-                    0.32,
-                )
-                .round() as u8
+            let now = ctx.input(|i| i.time);
+            let (mixed, active) = ctx.data_mut(|d| {
+                d.get_temp_mut_or_insert_with(egui::Id::new("cover palette"), || AccentFade {
+                    from: theme.accent,
+                    to: theme.accent,
+                    start: now,
+                    missing: None,
+                })
+                .sample(theme.accent, sample.is_none(), now)
             });
-            if contrast(mixed, theme.background) >= 3. && contrast(mixed, theme.surface) >= 3. {
-                theme.accent = mixed;
+            theme.accent = mixed;
+            if active {
+                ctx.request_repaint();
             }
+        } else {
+            ctx.data_mut(|d| d.remove::<AccentFade>(egui::Id::new("cover palette")));
         }
         if !self.library.playlist_art.accent {
             self.playlist_art.theme_accent = theme.accent;
@@ -753,6 +791,18 @@ mod tests {
     use super::{NamedTheme, Theme};
     use crate::{ThemeDraft, background};
 
+    #[test]
+    fn retargeting_starts_at_the_visible_color() {
+        let mut fade = super::AccentFade {
+            from: [0; 3],
+            to: [200; 3],
+            start: 0.,
+            missing: None,
+        };
+        assert_eq!(fade.sample([255; 3], true, 0.425).0, [100; 3]);
+        assert_eq!(fade.sample([0; 3], false, 0.425).0, [100; 3]);
+        assert_eq!(fade.sample([0; 3], false, 1.3), ([0; 3], false));
+    }
     #[test]
     fn only_the_original_xp_preset_is_upgraded() {
         let mut original = Theme::OLD_XP;

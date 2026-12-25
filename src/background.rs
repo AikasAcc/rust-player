@@ -410,6 +410,7 @@ struct Effect {
     animated: bool,
 }
 
+#[derive(Clone)]
 struct Frame {
     base: egui::TextureHandle,
     blurred: Option<egui::TextureHandle>,
@@ -429,6 +430,8 @@ pub struct Preview {
     receiver: Option<mpsc::Receiver<Result<Clip, String>>>,
     cancellation: Option<Arc<AtomicBool>>,
     clip: Option<Clip>,
+    previous: Option<Frame>,
+    fade_start: Option<f64>,
     frame: usize,
     elapsed: f64,
     camera_phase: f64,
@@ -467,6 +470,18 @@ impl Preview {
             blur: settings.blur.min(MAX_BLUR),
             animated: settings.animate_blur,
         };
+        let animate = settings.enabled
+            && settings.source == SourceKind::CurrentCover
+            && ctx.style().animation_time > 0.;
+        let now = ctx.input(|i| i.time);
+        if !animate
+            || self
+                .fade_start
+                .is_some_and(|t| crate::theme::cover_ease(now - t) >= 1.)
+        {
+            self.previous = None;
+            self.fade_start = None;
+        }
         let changed_source = source != self.source;
         if changed_source || (source.is_some() && effect != self.effect) {
             if let Some(cancel) = self.cancellation.take() {
@@ -476,11 +491,32 @@ impl Preview {
             self.effect = effect;
             self.receiver = None;
             if changed_source {
+                if animate {
+                    if let Some(frame) = self
+                        .clip
+                        .as_ref()
+                        .and_then(|clip| clip.frames.get(self.frame))
+                        && (self.previous.is_none()
+                            || self
+                                .fade_start
+                                .is_none_or(|t| crate::theme::cover_ease(now - t) >= 0.5))
+                    {
+                        self.previous = Some(frame.clone());
+                    }
+                    // Hold the outgoing texture while the next cover is being decoded.
+                    self.fade_start = Some(if self.source.is_none() {
+                        now + 0.35
+                    } else {
+                        now + 1.5
+                    });
+                }
                 self.clip = None;
                 self.frame = 0;
                 self.elapsed = 0.0;
-                self.motion_time = 0.0;
-                self.liquid_time = 0.0;
+                if !animate {
+                    self.motion_time = 0.;
+                    self.liquid_time = 0.;
+                }
                 self.updated_at = None;
             }
             self.status.clear();
@@ -533,6 +569,9 @@ impl Preview {
                     self.receiver = None;
                     match result {
                         Ok(clip) => {
+                            if animate && self.clip.is_none() {
+                                self.fade_start = Some(now);
+                            }
                             self.frame = self.frame.min(clip.frames.len() - 1);
                             self.clip = Some(clip);
                             self.status.clear();
@@ -649,21 +688,68 @@ impl Preview {
                 ui.painter().add(Shape::mesh(mesh));
             }
         };
-        let Some(frame) = self
+        let current = self
             .clip
             .as_ref()
-            .and_then(|clip| clip.frames.get(self.frame))
-        else {
-            aurora();
-            if settings.motion == Motion::Aurora && settings.motion_amount > 0.0 {
-                ui.painter().rect_filled(
-                    ui.clip_rect(),
-                    0.0,
-                    Color32::from_black_alpha((settings.dim.clamp(0.0, 1.0) * 255.0) as u8),
-                );
+            .and_then(|clip| clip.frames.get(self.frame));
+        let progress = self.fade_start.map_or(1., |start| {
+            crate::theme::cover_ease(ui.input(|i| i.time) - start)
+        });
+        if self.fade_start.is_some() && progress < 1. {
+            if power_save {
+                ui.ctx().request_repaint_after(FRAME_INTERVAL);
+            } else {
+                ui.ctx().request_repaint();
             }
+        }
+        let opacity = settings.opacity.clamp(0., 1.);
+        let (old, new) = blend_opacity(opacity, progress);
+        let mut coverage = 0.;
+        if let Some(frame) = &self.previous {
+            coverage = if current.is_some() { 1. } else { 1. - progress };
+            self.paint_frame(
+                settings,
+                ui,
+                frame,
+                if current.is_some() {
+                    old
+                } else {
+                    opacity * coverage
+                },
+            );
+        }
+        if let Some(frame) = current {
+            coverage = if self.previous.is_some() {
+                1.
+            } else {
+                progress
+            };
+            self.paint_frame(settings, ui, frame, new);
+        }
+        aurora();
+        let rect = ui.clip_rect();
+        if settings.motion == Motion::Aurora && settings.motion_amount > 0. {
+            coverage = 1.;
+        }
+        ui.painter().rect_filled(
+            rect,
+            0.,
+            Color32::from_black_alpha((settings.dim.clamp(0., 1.) * 255. * coverage) as u8),
+        );
+        let strength = settings.liquid_strength.clamp(0., 1.) * coverage;
+        if settings.liquid && strength > 0. {
+            ui.painter().add(Shape::Mesh(Arc::new(glass_mesh(
+                rect,
+                (self.liquid_time / LIQUID_CYCLE) as f32,
+                strength,
+            ))));
+        }
+    }
+
+    fn paint_frame(&self, settings: &Settings, ui: &egui::Ui, frame: &Frame, opacity: f32) {
+        if opacity <= 0. {
             return;
-        };
+        }
         // The central panel clips to its outer edges. Its layout rect excludes
         // the padding reserved for controls and would leave an unpainted rim.
         let rect = ui.clip_rect();
@@ -673,7 +759,6 @@ impl Preview {
         let painter = ui.painter().with_clip_rect(rect);
         let size = frame.base.size_vec2();
         let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        let opacity = settings.opacity.clamp(0.0, 1.0);
         let blurred = frame.blurred.as_ref().filter(|_| settings.animate_blur);
         let (base, overlay) = blend_opacity(
             opacity,
@@ -736,15 +821,6 @@ impl Preview {
                     }
                 }
             }
-        }
-        aurora();
-        painter.rect_filled(
-            rect,
-            0.0,
-            Color32::from_black_alpha((settings.dim.clamp(0.0, 1.0) * 255.0) as u8),
-        );
-        if liquid {
-            painter.add(Shape::Mesh(Arc::new(glass_mesh(rect, phase, strength))));
         }
     }
 }
@@ -1153,6 +1229,24 @@ mod tests {
         assert_eq!(preview.status(), "No cover artwork for the current song.");
     }
 
+    #[test]
+    fn cover_transition_retains_one_frame_and_releases_it_after_fade() {
+        let ctx = egui::Context::default();
+        let cover = Cover::new(&ctx, RgbaImage::from_pixel(8, 8, Rgba([80, 50, 20, 255])));
+        let settings = Settings {
+            enabled: true,
+            source: SourceKind::CurrentCover,
+            ..Default::default()
+        };
+        let mut preview = Preview::default();
+        preview.source = Some(Source::Cover(cover.pixels.clone()));
+        preview.clip = Some(still_clip(&ctx, (*cover.pixels).clone(), preview.effect));
+        preview.update(&settings, None, &ctx);
+        assert!(preview.previous.is_some());
+        preview.fade_start = Some(-2.);
+        preview.update(&settings, None, &ctx);
+        assert!(preview.previous.is_none());
+    }
     #[test]
     fn blur_cycles_back_and_keeps_opaque_wallpaper_at_the_selected_opacity() {
         assert_eq!(blur_weight(0.0), 0.0);
