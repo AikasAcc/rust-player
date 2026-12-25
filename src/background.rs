@@ -430,7 +430,7 @@ pub struct Preview {
     receiver: Option<mpsc::Receiver<Result<Clip, String>>>,
     cancellation: Option<Arc<AtomicBool>>,
     clip: Option<Clip>,
-    previous: Option<Frame>,
+    previous: Option<Vec<(Frame, f32)>>,
     fade_start: Option<f64>,
     frame: usize,
     elapsed: f64,
@@ -451,6 +451,40 @@ impl Drop for Preview {
 }
 
 impl Preview {
+    fn progress(&self, now: f64) -> f32 {
+        self.fade_start
+            .map_or(1., |start| crate::theme::cover_ease(now - start))
+    }
+
+    /// Keep the visible mix on a second skip, even while the next cover loads.
+    fn freeze_transition(&mut self, now: f64) {
+        let amount = self.progress(now);
+        let mut layers = self.previous.take().unwrap_or_default();
+        for (_, weight) in &mut layers {
+            *weight *= 1. - amount;
+        }
+        layers.retain(|(_, w)| *w >= 1. / 255.);
+        if let Some(frame) = self
+            .clip
+            .as_ref()
+            .and_then(|clip| clip.frames.get(self.frame))
+            && amount > 0.
+        {
+            layers.push((frame.clone(), amount));
+        }
+        // Bound GPU texture retention even during a long burst of skips.
+        if layers.len() > 4 {
+            let least = layers
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+                .map_or(0, |(i, _)| i);
+            let (_, weight) = layers.remove(least);
+            layers[least.min(3)].1 += weight;
+        }
+        self.previous = (!layers.is_empty()).then_some(layers);
+    }
+
     pub fn status(&self) -> &str {
         &self.status
     }
@@ -492,17 +526,7 @@ impl Preview {
             self.receiver = None;
             if changed_source {
                 if animate {
-                    if let Some(frame) = self
-                        .clip
-                        .as_ref()
-                        .and_then(|clip| clip.frames.get(self.frame))
-                        && (self.previous.is_none()
-                            || self
-                                .fade_start
-                                .is_none_or(|t| crate::theme::cover_ease(now - t) >= 0.5))
-                    {
-                        self.previous = Some(frame.clone());
-                    }
+                    self.freeze_transition(now);
                     // Hold the outgoing texture while the next cover is being decoded.
                     self.fade_start = Some(if self.source.is_none() {
                         now + 0.35
@@ -692,9 +716,7 @@ impl Preview {
             .clip
             .as_ref()
             .and_then(|clip| clip.frames.get(self.frame));
-        let progress = self.fade_start.map_or(1., |start| {
-            crate::theme::cover_ease(ui.input(|i| i.time) - start)
-        });
+        let progress = self.progress(ui.input(|i| i.time));
         if self.fade_start.is_some() && progress < 1. {
             if power_save {
                 ui.ctx().request_repaint_after(FRAME_INTERVAL);
@@ -703,28 +725,26 @@ impl Preview {
             }
         }
         let opacity = settings.opacity.clamp(0., 1.);
-        let (old, new) = blend_opacity(opacity, progress);
-        let mut coverage = 0.;
-        if let Some(frame) = &self.previous {
-            coverage = if current.is_some() { 1. } else { 1. - progress };
-            self.paint_frame(
-                settings,
-                ui,
-                frame,
-                if current.is_some() {
-                    old
-                } else {
-                    opacity * coverage
-                },
-            );
+        let previous = self.previous.as_deref().unwrap_or_default();
+        let incoming = if current.is_some() { progress } else { 0. };
+        let outgoing = previous.iter().map(|(_, weight)| weight).sum::<f32>() * (1. - progress);
+        let mut coverage = (outgoing + incoming).clamp(0., 1.);
+        // Account for the opacity of every layer drawn above this one.
+        let mut transmission = 1. - opacity * coverage;
+        for (frame, weight) in previous {
+            let contribution = opacity * weight * (1. - progress);
+            transmission += contribution;
+            if contribution > 0. {
+                self.paint_frame(
+                    settings,
+                    ui,
+                    frame,
+                    (contribution / transmission).clamp(0., 1.),
+                );
+            }
         }
         if let Some(frame) = current {
-            coverage = if self.previous.is_some() {
-                1.
-            } else {
-                progress
-            };
-            self.paint_frame(settings, ui, frame, new);
+            self.paint_frame(settings, ui, frame, opacity * incoming);
         }
         aurora();
         let rect = ui.clip_rect();
@@ -1227,6 +1247,25 @@ mod tests {
         assert!(preview.source.is_none());
         assert!(preview.clip.is_none());
         assert_eq!(preview.status(), "No cover artwork for the current song.");
+    }
+
+    #[test]
+    fn rapid_skip_keeps_the_current_mix_and_bounds_retained_textures() {
+        let ctx = egui::Context::default();
+        let mut preview = Preview::default();
+        for i in 0..12 {
+            let pixels = RgbaImage::from_pixel(8, 8, Rgba([i, 0, 0, 255]));
+            preview.clip = Some(still_clip(&ctx, pixels, preview.effect));
+            preview.freeze_transition(0.425);
+            let mix = preview.previous.as_ref().unwrap();
+            assert!(mix.len() <= 4);
+            assert!((mix.iter().map(|(_, weight)| weight).sum::<f32>() - 1.).abs() < 1e-5);
+            if i == 1 {
+                assert_eq!(mix.len(), 2);
+                assert_eq!((mix[0].1, mix[1].1), (0.5, 0.5));
+            }
+            preview.fade_start = Some(0.);
+        }
     }
 
     #[test]
