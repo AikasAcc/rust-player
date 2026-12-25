@@ -1,5 +1,12 @@
 # Rust Player – Change Log
 
+## v0.14.1
+
+- Artwork colors and playlist backgrounds fade smoothly when tracks change, including when you skip again during a transition.
+- Profile imports reset converter paths and plugin permissions, remove CLAP slots from active settings and saved presets, reject network paths and turn off remote control, DLNA and online integrations. Review the import dialog before replacing a profile.
+- Rust Player now verifies an Ed25519 signature as well as SHA-256 before installing an update. Update preferences are unchanged.
+- Updated the JSON and font dependencies and split the playlist and transport UI into smaller modules.
+
 ## v0.14.0
 
 - Home brings together frequently played tracks, playlists and recent listening. Play or queue a featured track without leaving Home.
