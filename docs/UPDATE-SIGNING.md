@@ -1,22 +1,14 @@
 # Signing Rust Player updates
 
-The initial public key file disables installation. A maintainer needs OpenSSL 3 and a private folder outside the checkout. Run these once from the repository root in PowerShell. Use a fresh filename, choose a strong passphrase and keep a protected offline backup.
+The public key in src/update/public.pem is pinned at compile time. Install the first trusted build manually after independent verification. Existing SHA-only installations cannot authenticate that first upgrade.
+
+Use PowerShell 7 on the signing PC under the original Windows account. The default signer uses Cargo, Git for Windows OpenSSL 3 and the CurrentUser DPAPI vault at %LOCALAPPDATA%\RustPlayerSigning\release-ed25519.dpapi. It sends decrypted DER directly through a pipe. Never share the vault or run unreviewed scripts under this account. A vault copy alone does not provide portable recovery. Arrange an encrypted offline backup before relying on the key in production.
+
+For each release, finish packaging and any platform signing first. Sign both final raw executables from the repository root. Substitute the actual version. For a separately managed encrypted PEM key, provide -PrivateKey with its path outside the repository and have OpenSSL 3 on PATH.
 
 ```powershell
-$key = Join-Path $HOME 'rust-player-private.pem'
-if (Test-Path -LiteralPath $key) { throw 'Key already exists' }
-openssl genpkey -algorithm ED25519 -aes-256-cbc -out $key
-if ($LASTEXITCODE -ne 0) { throw 'Key creation failed' }
-openssl pkey -in $key -pubout -out src/update/public.pem
-```
-
-Review and commit only `src/update/public.pem` before building both platforms. Never send anyone the private key. Install the first trusted build manually after independent verification. Existing SHA-only installations cannot authenticate that first upgrade.
-
-For each release, finish packaging and any platform signing first. Sign the final raw executables on a trusted machine. Substitute the actual release version.
-
-```powershell
-./scripts/sign-update.ps1 -Asset ./Rust-Player-v0.14.1-Windows-x64.exe -PrivateKey $key
-./scripts/sign-update.ps1 -Asset ./Rust-Player-v0.14.1-linux-x86_64 -PrivateKey $key
+./scripts/sign-update.ps1 -Asset ./Rust-Player-v0.14.1-Windows-x64.exe
+./scripts/sign-update.ps1 -Asset ./Rust-Player-v0.14.1-linux-x86_64
 ```
 
 Publish each executable with its corresponding `.sig` sibling. The signature is raw Ed25519 over ASCII `rust-player-update-v1`, the exact asset filename and lowercase SHA-256 hex, each followed by LF. The updater verifies this against the pinned key and hashes the actual bytes during staging and replacement. Missing signatures block installation. Changing keys requires a transition release trusted by the previous key or a fresh manual installation.
