@@ -6,6 +6,12 @@ A desktop music player for **Windows x64** and **Linux x86_64**. Play local file
 
 ![Liquid Home with a demo library](docs/liquid-home.png)
 
+## Why I made Rust Player
+
+I originally built Rust Player just for myself. I wanted my local files, my Jellyfin library, and songs from streaming services in one queue.
+
+I'm not a big fan of AI, but I did use it to help build this player. I figured someone else might find it useful too, so I decided to share it here on GitHub as open source.
+
 ## Downloads
 
 | Platform | v0.14.0 | Getting started |
