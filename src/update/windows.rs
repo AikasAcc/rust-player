@@ -159,17 +159,34 @@ fn install_on_exit(staged: tempfile::NamedTempFile, target: &Path, exe: &Path) -
     Ok(())
 }
 
-fn replace_target(staged: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
-    staged.persist(target).map(drop).map_err(|error| {
+fn replace_target(mut staged: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    // Readers without FILE_SHARE_DELETE can briefly block MoveFileExW.
+    // Retry the same verified file, never delete the installed version.
+    let mut delays = [25, 50, 100, 200, 400, 800].into_iter();
+    loop {
+        let error = match staged.persist(target) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if matches!(error.error.raw_os_error(), Some(5 | 32 | 33))
+            && let Some(delay) = delays.next()
+            && target
+                .metadata()
+                .is_ok_and(|m| m.is_file() && !m.permissions().readonly())
+        {
+            staged = error.file;
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            continue;
+        }
         let kind = error.error.kind();
-        io::Error::new(
+        return Err(io::Error::new(
             kind,
             format!(
                 "Could not replace the player. Close other instances and check write access. {}",
                 error.error
             ),
-        )
-    })
+        ));
+    }
 }
 
 fn install(staged: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
@@ -263,6 +280,29 @@ mod tests {
         assert!(!tmp.exists());
         drop(lock);
         assert_eq!(fs::read(target)?, b"previous");
+        Ok(())
+    }
+
+    #[test]
+    fn short_lived_reader_allows_verified_install() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("player.exe");
+        fs::write(&target, b"previous")?;
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&target)?;
+        let mut staged = tempfile::NamedTempFile::new_in(dir.path())?;
+        staged.write_all(b"verified")?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(reader);
+        });
+        let result = replace_target(staged, &target);
+        release.join().unwrap();
+        result?;
+        assert_eq!(fs::read(target)?, b"verified");
         Ok(())
     }
 
