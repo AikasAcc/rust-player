@@ -17,12 +17,15 @@
   if (library) {
     // Current Spotify renders playlist URIs inside a virtual library grid,
     // alongside an unrelated navigation bar and links in the main view.
-    const grid = Array.from(document.querySelectorAll('[role="grid"]')).find(el =>
-      !main.contains(el) && el.querySelector('[id*="spotify:"],[aria-labelledby*="spotify:"]'));
+    const grids = Array.from(document.querySelectorAll('[role="grid"]'))
+      .filter(el => !main.contains(el));
+    // Keep scanning the library even when the visible rows contain only
+    // albums or artists. Never fall back to recommendations in the main view.
+    const grid = grids.find(el => el.hasAttribute("aria-rowcount"))
+      || grids.find(el => el.querySelector('[id*="spotify:"],[aria-labelledby*="spotify:"]'));
     const root = grid || document.querySelector('[data-testid="left-sidebar"],[data-testid="your-library"]')
-      || document.querySelector('[id*="spotify:playlist:"]')?.closest('nav,aside,[role="grid"]')
-      || (links(main,"playlist").length ? main : null);
-    anchor = grid?.querySelector('[role="row"]');
+      || document.querySelector('[id*="spotify:playlist:"]')?.closest('nav,aside,[role="grid"]');
+    anchor = grid?.querySelector('[role="row"]') || grid;
     if (!root) return null;
     for (const el of root.querySelectorAll('[id*="spotify:playlist:"],[aria-labelledby*="spotify:playlist:"]')) {
       const match = (el.id+" "+el.getAttribute("aria-labelledby")).match(/spotify:playlist:([a-zA-Z0-9]{22})/);
@@ -31,7 +34,7 @@
       if (match && title && !seen.has(match[1])) {
         seen.add(match[1]);
         rows.push({id:match[1],title,cover:art(card)});
-        anchor = card;
+        anchor ||= card;
       }
     }
     for (const link of links(root,"playlist")) {
@@ -69,24 +72,46 @@
     // look complete for several polls while Spotify restores the library.
     const now = performance.now();
     const scan = window.__rpCatalogScan ??= { pass: 0 };
+    if (scroll && !scan.started) {
+      scan.started = true;
+      if (scroll.scrollTop > 0) {
+        scroll.scrollTop = 0;
+        return {path:"/collection/playlists",rows:[],end:false,total};
+      }
+    }
+    const grid = anchor.closest('[role="grid"]');
+    const count = Number(grid?.getAttribute("aria-rowcount"));
+    if (scroll && count > 0) {
+      // The DOM can still describe the previous viewport after a scroll.
+      // Wait until the center row actually exists before advancing again.
+      const middle = Math.ceil(count * (scroll.scrollTop + scroll.clientHeight / 2) / scroll.scrollHeight);
+      if (!grid.querySelector('[aria-rowindex="' + middle + '"]')) {
+        return {path:"/collection/playlists",rows,end:false,total};
+      }
+    }
+    const edge = scan.pass ? !scroll || scroll.scrollTop <= 1 : end;
     const signature = JSON.stringify([scroll?.scrollHeight, rows.map(r => r.id)]);
-    if (!end || signature !== scan.signature) {
+    if (!edge || signature !== scan.signature) {
       scan.signature = signature;
       scan.since = now;
     }
-    const settled = end && now - scan.since >= 1500;
-    if (settled && !scan.pass && scroll && scroll.scrollHeight > scroll.clientHeight) {
+    if (edge && now - scan.since >= 1000) {
+      if (scan.pass || !scroll || scroll.scrollHeight <= scroll.clientHeight) {
+        return {path:"/collection/playlists",rows,end:true,total};
+      }
       scan.pass = 1;
       scan.since = now;
-      // Recheck the tail only. Replaying a long catalog from the start
-      // would consume the host's no-progress timeout without adding IDs.
-      scroll.scrollTop = Math.max(0, scroll.scrollTop - scroll.clientHeight);
-    } else if (!end) {
-      scroll.scrollTop += Math.max(1, Math.floor(scroll.clientHeight * 0.55));
-    } else if (settled) {
-      return {path:"/collection/playlists",rows,end:true,total};
     }
-    return {path:"/collection/playlists",rows,end:false,total};
+    if (scroll && (!edge || scan.pass && scroll.scrollTop > 1)) {
+      // Only count confirmed movement, not repeated polls of pending rows.
+      if (scan.top !== scroll.scrollTop) {
+        scan.top = scroll.scrollTop;
+        scan.step = (scan.step || 0) + 1;
+      }
+      const step = Math.max(1, Math.floor(scroll.clientHeight * 0.6));
+      scroll.scrollTop = Math.max(0, scroll.scrollTop + (scan.pass ? -step : step));
+    }
+    return {path:"/collection/playlists",rows,end:false,total,scan_step:scan.step};
   }
   if (scroll && total > 1) {
     // A tall viewport can scroll past still-loading rows. Advance only through

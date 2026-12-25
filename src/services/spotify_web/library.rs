@@ -13,6 +13,8 @@ struct Batch {
     total: usize,
     #[serde(default)]
     unavailable: usize,
+    #[serde(default)]
+    scan_step: u16,
 }
 #[derive(serde::Deserialize)]
 struct Row {
@@ -35,6 +37,7 @@ pub(super) struct Scan {
     last: Option<Instant>,
     progress: Option<Instant>,
     end_count: u8,
+    scan_step: u16,
     lists: Vec<List>,
     seen: HashSet<String>,
     published: usize,
@@ -56,6 +59,12 @@ impl Scan {
     fn accept(&mut self, b: Batch) -> Result<bool, &'static str> {
         if b.path != self.route() && !(self.list.is_none() && b.path == "/collection") {
             return Ok(false);
+        }
+        // A catalog can contain hundreds of album-only rows between playlists.
+        // Rechecking those rows in reverse should not trigger the idle timeout.
+        if self.list.is_none() && b.scan_step > self.scan_step && b.scan_step <= 4096 {
+            self.scan_step = b.scan_step;
+            self.progress = Some(Instant::now());
         }
         let before = self.seen.len() + self.songs.len();
         for r in b.rows {
@@ -297,7 +306,25 @@ mod tests {
             rows: indices.iter().copied().map(row).collect(),
             total: 4,
             unavailable: 0,
+            scan_step: 0,
             end: true,
+        }
+    }
+    #[test]
+    fn catalog_movement_counts_once_even_without_playlist_rows() {
+        let mut scan = Scan::default();
+        for step in [2, 2, 1, 4097] {
+            let mut page = batch(&[]);
+            page.path = scan.route();
+            page.end = false;
+            page.scan_step = step;
+            let previous = scan.progress;
+            assert!(!scan.accept(page).unwrap());
+            assert_eq!(scan.scan_step, 2);
+            assert!(scan.progress.is_some());
+            if previous.is_some() {
+                assert_eq!(scan.progress, previous);
+            }
         }
     }
     #[test]
