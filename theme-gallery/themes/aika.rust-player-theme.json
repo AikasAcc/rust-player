@@ -1,0 +1,33 @@
+{
+  "format": "rust-player-theme",
+  "version": 1,
+  "name": "main",
+  "theme": {
+    "background": [
+      17,
+      17,
+      19
+    ],
+    "surface": [
+      28,
+      28,
+      32
+    ],
+    "text": [
+      244,
+      243,
+      247
+    ],
+    "accent": [
+      255,
+      146,
+      252
+    ],
+    "density": "Comfortable",
+    "corner_radius": 9,
+    "font_scale_percent": 100,
+    "surface_strength_percent": 70,
+    "accent_strength_percent": 36,
+    "high_contrast": false
+  }
+}

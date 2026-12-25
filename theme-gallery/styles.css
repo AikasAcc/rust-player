@@ -24,3 +24,11 @@ footer { border-top: 1px solid var(--line); padding: 28px 0 42px; font-size: .9r
 .studio { --swatch: #5ca1ff; }
 .ocean { --swatch: #30becc; }
 .xp { --swatch: #389738; }
+
+.community { display: grid; grid-template-columns: 55% 1fr; align-items: center; margin-bottom: 48px; background: #1c1c20; color: #f4f3f7; }
+.community img { display: block; width: 100%; height: auto; }
+.community .theme-copy { padding: clamp(20px, 4vw, 44px); }
+.community .downloads { padding: 0; }
+.community .eyebrow, .community a:not(.button) { color: #ff92fc; }
+.community .button { background: #ff92fc; color: #111113; }
+@media (max-width: 720px) { .community { grid-template-columns: 1fr; } }
