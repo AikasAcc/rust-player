@@ -1819,6 +1819,13 @@ fn appearance_sections_keep_preview_until_cancel() {
     test.click("Midnight");
     test.click("Wallpaper");
     assert!(test.has_text("Use a playlist background"));
+    test.click("Adjust cover transitions in Player");
+    for label in ["Accent fade", "Background fade"] {
+        test.harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, label);
+        test.harness
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, label);
+    }
     test.click("Colors & type");
     assert!(test.has_text("Typography"));
     assert!(test.player().theme_draft.as_ref().unwrap().theme != before);
@@ -2201,6 +2208,28 @@ fn design_settings_search_opens_layout() {
 }
 
 #[test]
+fn independent_cover_fades_round_trip_and_default_for_older_profiles() {
+    let mut t = TestPlayer::new();
+    let mut data = serde_json::to_value(&t.player().library).unwrap();
+    for field in ["accent_fade_ms", "background_fade_ms"] {
+        data.as_object_mut().unwrap().remove(field);
+    }
+    let mut library: crate::library::Library = serde_json::from_value(data).unwrap();
+    assert_eq!(
+        (library.accent_fade_ms.0, library.background_fade_ms.0),
+        (850, 850)
+    );
+    library.accent_fade_ms.0 = 0;
+    library.background_fade_ms.0 = 2350;
+    let saved: crate::library::Library =
+        serde_json::from_slice(&serde_json::to_vec(&library).unwrap()).unwrap();
+    assert_eq!(
+        (saved.accent_fade_ms.0, saved.background_fade_ms.0),
+        (0, 2350)
+    );
+}
+
+#[test]
 fn design_finish_switches_tabs_and_respects_accessibility() {
     let mut t = TestPlayer::new();
     t.click("Track");
@@ -2210,6 +2239,7 @@ fn design_finish_switches_tabs_and_respects_accessibility() {
     t.click("Settings");
     t.click("Appearance");
     t.click("Player");
+    assert!(t.has_text("Cover transitions"));
     t.click("Subtle gloss and accent lighting");
     assert!(t.player().library.flat_surfaces);
     t.click("Subtle gloss and accent lighting");

@@ -891,6 +891,10 @@ pub struct Library {
     #[serde(default)]
     pub reduce_motion: bool,
     #[serde(default)]
+    pub accent_fade_ms: crate::theme::FadeDuration,
+    #[serde(default)]
+    pub background_fade_ms: crate::theme::FadeDuration,
+    #[serde(default)]
     pub window_corners: crate::window_chrome::Corners,
     /// Draw the track's waveform in the seekbar. Off by default.
     pub waveform_seekbar: bool,
@@ -1018,6 +1022,8 @@ impl Default for Library {
             spectrum_limit_30: false,
             spectrum_smooth: false,
             reduce_motion: false,
+            accent_fade_ms: Default::default(),
+            background_fade_ms: Default::default(),
             window_corners: Default::default(),
             waveform_seekbar: false,
             crossfade_seconds: 0,

@@ -651,9 +651,26 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     a.max(b) / a.min(b)
 }
 
-pub(crate) fn cover_ease(seconds: f64) -> f32 {
-    let t = (seconds / 0.85).clamp(0., 1.) as f32;
-    t * t * (3. - 2. * t)
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FadeDuration(pub u16);
+
+impl Default for FadeDuration {
+    fn default() -> Self {
+        Self(850)
+    }
+}
+
+impl FadeDuration {
+    pub const MAX_MS: u16 = 5000;
+
+    pub fn progress(self, seconds: f64) -> f32 {
+        if self.0 == 0 {
+            return 1.;
+        }
+        let t = (seconds * 1000. / f64::from(self.0.min(Self::MAX_MS))).clamp(0., 1.) as f32;
+        t * t * (3. - 2. * t)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -662,6 +679,7 @@ struct AccentFade {
     to: [u8; 3],
     start: f64,
     missing: Option<f64>,
+    duration: FadeDuration,
 }
 impl AccentFade {
     fn sample(&mut self, mut target: [u8; 3], missing: bool, now: f64) -> ([u8; 3], bool) {
@@ -672,7 +690,7 @@ impl AccentFade {
         if hold {
             target = self.to;
         }
-        let progress = cover_ease(now - self.start);
+        let progress = self.duration.progress(now - self.start);
         let shown = blend(self.from, self.to, progress);
         if target != self.to {
             self.from = shown;
@@ -718,7 +736,7 @@ impl crate::Player {
         }
         if (self.library.artwork_accent || self.library.playlist_art.accent)
             && !self.library.reduce_motion
-            && !self.library.flat_surfaces
+            && self.library.accent_fade_ms.0 > 0
             && !theme.high_contrast
             && !theme.is_xp()
         {
@@ -730,7 +748,9 @@ impl crate::Player {
                         to: theme.accent,
                         start: now,
                         missing: None,
+                        duration: self.library.accent_fade_ms,
                     });
+                fade.duration = self.library.accent_fade_ms;
                 let (mixed, active) = fade.sample(theme.accent, sample.is_none(), now);
                 let wake = fade
                     .missing
@@ -807,11 +827,27 @@ mod tests {
             to: [50; 3],
             start: 0.,
             missing: None,
+            duration: Default::default(),
         };
         assert_eq!(fade.sample([100; 3], true, 1.), ([50; 3], false));
         assert_eq!(fade.sample([100; 3], true, 1.36), ([50; 3], true));
         assert_eq!(fade.sample([100; 3], true, 2.3), ([100; 3], false));
     }
+    #[test]
+    fn custom_accent_duration_controls_the_visible_color() {
+        let mut fade = super::AccentFade {
+            from: [0; 3],
+            to: [200; 3],
+            start: 0.,
+            missing: None,
+            duration: super::FadeDuration(3000),
+        };
+        assert_eq!(fade.sample([200; 3], false, 1.5), ([100; 3], true));
+        assert_eq!(fade.sample([200; 3], false, 3.), ([200; 3], false));
+        assert_eq!(super::FadeDuration(0).progress(0.), 1.);
+        assert_eq!(super::FadeDuration(u16::MAX).progress(5.), 1.);
+    }
+
     #[test]
     fn retargeting_starts_at_the_visible_color() {
         let mut fade = super::AccentFade {
@@ -819,6 +855,7 @@ mod tests {
             to: [200; 3],
             start: 0.,
             missing: None,
+            duration: Default::default(),
         };
         assert_eq!(fade.sample([255; 3], true, 0.425).0, [100; 3]);
         assert_eq!(fade.sample([0; 3], false, 0.425).0, [100; 3]);

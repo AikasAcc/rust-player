@@ -432,6 +432,7 @@ pub struct Preview {
     clip: Option<Clip>,
     previous: Option<Vec<(Frame, f32)>>,
     fade_start: Option<f64>,
+    pub(crate) fade_duration: crate::theme::FadeDuration,
     frame: usize,
     elapsed: f64,
     camera_phase: f64,
@@ -453,7 +454,7 @@ impl Drop for Preview {
 impl Preview {
     fn progress(&self, now: f64) -> f32 {
         self.fade_start
-            .map_or(1., |start| crate::theme::cover_ease(now - start))
+            .map_or(1., |start| self.fade_duration.progress(now - start))
     }
 
     /// Keep the visible mix on a second skip, even while the next cover loads.
@@ -504,14 +505,15 @@ impl Preview {
             blur: settings.blur.min(MAX_BLUR),
             animated: settings.animate_blur,
         };
-        let animate = settings.enabled
+        let animate = self.fade_duration.0 > 0
+            && settings.enabled
             && settings.source == SourceKind::CurrentCover
             && ctx.style().animation_time > 0.;
         let now = ctx.input(|i| i.time);
         if !animate
             || self
                 .fade_start
-                .is_some_and(|t| crate::theme::cover_ease(now - t) >= 1.)
+                .is_some_and(|t| self.fade_duration.progress(now - t) >= 1.)
         {
             self.previous = None;
             self.fade_start = None;
@@ -1256,6 +1258,18 @@ mod tests {
         assert!(preview.source.is_none());
         assert!(preview.clip.is_none());
         assert_eq!(preview.status(), "No cover artwork for the current song.");
+    }
+
+    #[test]
+    fn custom_background_fade_respects_duration_and_pending_cover() {
+        let mut preview = Preview::default();
+        preview.fade_start = Some(1.);
+        preview.fade_duration = crate::theme::FadeDuration(2000);
+        assert_eq!(preview.progress(0.5), 0.);
+        assert_eq!(preview.progress(2.), 0.5);
+        assert_eq!(preview.progress(3.), 1.);
+        preview.fade_duration = crate::theme::FadeDuration(0);
+        assert_eq!(preview.progress(1.), 1.);
     }
 
     #[test]

@@ -216,7 +216,9 @@ impl Player {
             });
         } else if tab == AppearanceTab::Wallpaper {
             section(ui, "Playlist background", |ui| {
-                ui.weak("Use a wallpaper or let the current album artwork set the mood.");
+                if ui.link("Adjust cover transitions in Player").clicked() {
+                    self.dialogs.appearance_tab = AppearanceTab::Display;
+                }
                 draft
                     .background
                     .settings(ui, &mut draft.copy_background, self.background.status());

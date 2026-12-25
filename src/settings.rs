@@ -56,7 +56,7 @@ fn destinations(query: &str) -> impl Iterator<Item = (Page, AppearanceTab, &'sta
       (Page::Appearance,Header,"Appearance · Header & icon","title logo branding name symbol"),
       (Page::Appearance,Wallpaper,"Appearance · Wallpaper","image background blur hintergrund"),
       (Page::Appearance,Layout,"Appearance · Layout & compact mode","sidebar queue panels window corners rounding dock compact mode kompakt"),
-      (Page::Appearance,Display,"Appearance · Artwork & player","liquid satin gloss glass glossy polish finish surfaces album accent source covers playlist visuals spectrum waveform animation reduce motion fps queue akzent player online artwork spotify color"),
+      (Page::Appearance,Display,"Appearance · Player","transitions duration fade übergang übergangsdauer dauer farbe background hintergrund subtle and lighting liquid satin gloss glass glossy polish finish surfaces album accent source covers playlist visuals spectrum waveform animation reduce motion fps queue akzent player online artwork spotify color"),
       (Page::Columns,Themes,"Columns · Titles & groups","format headers alt tab spalten"),
       (Page::Hotkeys,Themes,"Hotkeys · Keyboard shortcuts","keys tastatur"),
       (Page::Converter,Themes,"Converter · Formats","convert export codec"),
@@ -580,19 +580,7 @@ impl Player {
                         ui.weak("This theme uses its own surface style.");
                     }
                     ui.separator();
-                    ui.strong("Album covers");
-                    changed |= ui
-                        .checkbox(
-                            &mut self.library.track_artwork,
-                            "Show album covers beside track titles",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut self.library.queue_artwork,
-                            "Show album covers in the queue",
-                        )
-                        .changed();
+                    ui.strong("Cover transitions");
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Accent source");
                         let mut source = if self.library.playlist_art.accent {
@@ -611,6 +599,45 @@ impl Player {
                             }
                         }
                     });
+                    for (label, duration) in [
+                        ("Accent fade", &mut self.library.accent_fade_ms),
+                        ("Background fade", &mut self.library.background_fade_ms),
+                    ] {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(
+                                    &mut duration.0,
+                                    0..=crate::theme::FadeDuration::MAX_MS,
+                                )
+                                .step_by(50.)
+                                .suffix(" ms")
+                                .text(label),
+                            )
+                            .changed();
+                    }
+                    ui.weak("0 ms switches instantly. For the background, choose Current song cover in Wallpaper.");
+                    changed |= ui
+                        .checkbox(&mut self.library.reduce_motion, "Reduce motion")
+                        .changed();
+                    if self.library.reduce_motion {
+                        ui.weak("Reduce motion turns off both transitions.");
+                    } else if self.display_theme().is_xp() || self.display_theme().high_contrast {
+                        ui.weak("This theme turns off accent transitions.");
+                    }
+                    ui.separator();
+                    ui.strong("Album covers");
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.track_artwork,
+                            "Show album covers beside track titles",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.library.queue_artwork,
+                            "Show album covers in the queue",
+                        )
+                        .changed();
                     changed |= ui
                         .checkbox(
                             &mut self.library.playlist_art.header,
@@ -644,9 +671,6 @@ impl Player {
                             &mut self.library.mini_always_show,
                             "Mini player · Always show controls",
                         )
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.library.reduce_motion, "Reduce motion")
                         .changed();
                     changed |= ui
                         .checkbox(
