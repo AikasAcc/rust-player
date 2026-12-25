@@ -117,7 +117,88 @@ fn export(
     tmp.persist(path)?;
     Ok(missing)
 }
+// Paths occur in both JSON values and map keys (including playback history).
+fn network_path(value: &str) -> bool {
+    let v = value.trim_start();
+    let v = if v.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        &v[5..]
+    } else {
+        v
+    };
+    matches!(v.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+        && !v
+            .starts_with(r"\\?\")
+            .then(|| &v[4..])
+            .is_some_and(|p| matches!(p.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]))
+}
+fn check_paths(value: &serde_json::Value) -> io::Result<()> {
+    use serde_json::Value;
+    match value {
+        Value::String(s) if network_path(s) => Err(io::Error::other(
+            "Network paths are not allowed in profiles",
+        )),
+        Value::Array(a) => a.iter().try_for_each(check_paths),
+        Value::Object(o) => o.iter().try_for_each(|(k, v)| {
+            if network_path(k) {
+                Err(invalid())
+            } else {
+                check_paths(v)
+            }
+        }),
+        _ => Ok(()),
+    }
+}
+fn secure_import(l: &mut Library, root: &Path) {
+    l.converter.flac = None;
+    l.converter.lame = None;
+    l.converter.opusenc = None;
+    l.converter.ffmpeg = None;
+    l.converter.destination = None;
+    l.fpcalc_path = None;
+    l.ffmpeg_decoding = false;
+    l.archives = false;
+    l.audio_dsp.plugins.clear();
+    for preset in &mut l.dsp_presets {
+        preset.settings.plugins.clear();
+    }
+    for plugin in &mut l.plugins {
+        plugin.enabled = false;
+        plugin.allow_changes = false;
+    }
+    if let Some(dock) = &mut l.dock {
+        for (_, tab) in dock.iter_all_tabs_mut() {
+            tab.script = None;
+        }
+    }
+    l.remote = Default::default();
+    l.dlna.server = false;
+    l.dlna.renderer = false;
+    l.dlna.openhome = false;
+    l.discord_enabled = false;
+    l.discord_local_upload = false;
+    l.lastfm_enabled = false;
+    l.lastfm_now_playing = false;
+    l.online_lyrics = false;
+    l.online_artwork = false;
+    l.deezer_artwork = false;
+    l.rating_tags = false;
+    l.auto_save_lyrics = false;
+    l.restore_last_track = false;
+    l.global_hotkeys.clear();
+    for playlist in &mut l.playlists {
+        playlist.watch_folder = None;
+    }
+    let current: Library = fs::File::open(root.join(FILES[0]))
+        .ok()
+        .and_then(|f| serde_json::from_reader(f).ok())
+        .unwrap_or_default();
+    l.check_for_updates = current.check_for_updates;
+    l.automatic_updates = current.automatic_updates;
+}
 fn prepare(root: &Path, path: &Path) -> io::Result<TempDir> {
+    if network_path(&path.to_string_lossy()) {
+        return Err(invalid());
+    }
     let mut zip = ZipArchive::new(fs::File::open(path)?)?;
     let stage = tempfile::Builder::new()
         .prefix("imported-")
@@ -143,6 +224,8 @@ fn prepare(root: &Path, path: &Path) -> io::Result<TempDir> {
         return Err(invalid());
     }
     let mut l: Library = serde_json::from_slice(&data)?;
+    secure_import(&mut l, root);
+    check_paths(&serde_json::to_value(&l)?)?;
     assets(&mut l, |p| {
         if !p.starts_with("assets") {
             return Ok(());
@@ -169,6 +252,7 @@ fn prepare(root: &Path, path: &Path) -> io::Result<TempDir> {
     fs::write(dir.join(FILES[0]), serde_json::to_vec(&l)?)?;
     for name in &FILES[1..3] {
         let bytes = read(name)?;
+        check_paths(&serde_json::from_slice(&bytes)?)?;
         if *name == FILES[1] {
             serde_json::from_slice::<Listening>(&bytes)?;
         } else {
@@ -185,7 +269,7 @@ fn prepare(root: &Path, path: &Path) -> io::Result<TempDir> {
             if data.len() > 1024 * 1024 {
                 return Err(invalid());
             }
-            serde_json::from_slice::<serde_json::Value>(&data)?;
+            check_paths(&serde_json::from_slice(&data)?)?;
             fs::write(dir.join(name), data)?;
         }
     }
@@ -238,7 +322,7 @@ impl Player {
                 state.ready = None;
             }
         } else if let Some(path) = state.pending.clone() {
-            ui.label(format!("Replace your profile with {} on exit? Only import trusted backups. Enabled plugins and their permissions will be restored.",path.display()));
+            ui.label(format!("Replace your profile with {} on exit? Only import trusted backups. CLAP slots, tool paths, panel scripts, watched folders and global shortcuts are removed. Script plugins and permissions, external decoding, remote control, DLNA, online services, automatic writes and playback restore are disabled. Network paths are rejected.",path.display()));
             ui.horizontal(|ui| {
                 if ui.button("Replace profile on exit").clicked() {
                     match prepare(root, &path) {
@@ -334,6 +418,86 @@ mod tests {
                 .flatten()
                 .any(|e| fs::read(e.path().join("library.json")).is_ok_and(|v| v == b"old"))
         );
+    }
+    #[test]
+    fn untrusted_profile_cannot_enable_code_or_network_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut l = Library::default();
+        l.converter.ffmpeg = Some(r"\\host\evil.exe".into());
+        l.converter.flac = l.converter.ffmpeg.clone();
+        l.converter.lame = l.converter.ffmpeg.clone();
+        l.converter.opusenc = l.converter.ffmpeg.clone();
+        l.fpcalc_path = l.converter.ffmpeg.clone();
+        l.remote.enabled = true;
+        l.dlna.server = true;
+        l.dlna.renderer = true;
+        l.dlna.openhome = true;
+        l.discord_local_upload = true;
+        l.audio_dsp.plugins.push(crate::audio::clap::Slot {
+            key: 1,
+            path: "evil.clap".into(),
+            id: "x".into(),
+            name: "evil".into(),
+            enabled: true,
+            state: vec![1],
+        });
+        l.dsp_presets.push(crate::audio::dsp::Preset {
+            name: "evil".into(),
+            settings: l.audio_dsp.clone(),
+        });
+        let script = root.join("evil.rhai");
+        fs::write(&script, b"test").unwrap();
+        l.plugins.push(crate::plugins::PluginConfig {
+            path: script,
+            enabled: true,
+            allow_changes: true,
+        });
+        let path = root.join("evil.zip");
+        export(
+            root,
+            &path,
+            &l,
+            &Listening::default(),
+            &PlayQueue::default(),
+        )
+        .unwrap();
+        let stage = prepare(root, &path).unwrap();
+        let safe: Library =
+            serde_json::from_slice(&fs::read(stage.path().join(FILES[0])).unwrap()).unwrap();
+        assert!(
+            [
+                safe.converter.ffmpeg,
+                safe.converter.lame,
+                safe.converter.flac,
+                safe.converter.opusenc,
+                safe.fpcalc_path
+            ]
+            .iter()
+            .all(Option::is_none)
+        );
+        assert!(
+            safe.audio_dsp.plugins.is_empty() && safe.dsp_presets[0].settings.plugins.is_empty()
+        );
+        assert!(!safe.plugins[0].enabled && !safe.plugins[0].allow_changes);
+        assert!(
+            !safe.remote.enabled
+                && !safe.dlna.server
+                && !safe.dlna.renderer
+                && !safe.dlna.openhome
+                && !safe.discord_local_upload
+        );
+        l.playlists[0].tracks.push(r"\\host\share\x.mp3".into());
+        export(
+            root,
+            &path,
+            &l,
+            &Listening::default(),
+            &PlayQueue::default(),
+        )
+        .unwrap();
+        assert!(prepare(root, &path).is_err());
+        assert!(check_paths(&serde_json::json!({"//host/share":1})).is_err());
     }
     #[test]
     fn rejects_broken_backup() {
