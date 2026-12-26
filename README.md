@@ -2,7 +2,7 @@
 
 A desktop music player for **Windows x64** and **Linux x86_64**. Play local files and Jellyfin libraries, search music services, and keep songs from different sources in one queue.
 
-[Latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [What's new in v0.14.0](docs/RELEASE-NOTES-0.14.1.md) · [Audio settings](#audio-output) · [Themes](#themes) · [Troubleshooting](#known-limits-and-troubleshooting)
+[Latest release](https://github.com/AikasAcc/rust-player/releases/latest) · [What's new in v0.14.2](docs/RELEASE-NOTES-0.14.2.md) · [Audio settings](#audio-output) · [Themes](#themes) · [Troubleshooting](#known-limits-and-troubleshooting)
 
 ![Liquid Home with a demo library](docs/liquid-home.png)
 

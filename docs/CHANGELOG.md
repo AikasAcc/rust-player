@@ -1,5 +1,11 @@
 # Rust Player – Change Log
 
+## v0.14.2
+
+- Queue songs directly from YouTube Music, SoundCloud and Spotify search results. Click **+ Add** or right-click a song and choose **Add to Play Queue**. Spotify playback is available on Windows.
+- Keep your playlist unchanged. Queued songs play in the order you choose, then playback returns to the previous playlist or search results, including shuffle order.
+- Pending search entries survive a new search and a player restart. You can queue the same song more than once.
+
 ## v0.14.1
 
 - The spectrum reuses frequency bands at the same sample rate. While waiting for new artwork, the player avoids repeatedly redrawing a static accent or background.
