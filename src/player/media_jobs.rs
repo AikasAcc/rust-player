@@ -305,7 +305,29 @@ impl Player {
         Ok(())
     }
 
+    pub(crate) fn queue_origin(&self, id: TrackId) -> Option<TrackId> {
+        (self.play_queue.current_search == Some(id))
+            .then(|| self.order_id().or(self.play_queue.resume_search))
+            .flatten()
+    }
+
     pub(crate) fn adjacent_embed_track(&self, id: TrackId, delta: isize) -> Option<TrackId> {
+        if delta == 1
+            && let Some((_, track)) = self.play_queue.next()
+        {
+            return Some(track);
+        }
+        let id = if let Some(origin) = self.queue_origin(id) {
+            if delta < 0 {
+                return Some(origin);
+            }
+            if delta == 0 {
+                return Some(id);
+            }
+            origin
+        } else {
+            id
+        };
         if self.order_id() == Some(id) {
             #[cfg(windows)]
             if delta == 1 && self.dialogs.services.embedded.spotify {

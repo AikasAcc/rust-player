@@ -280,6 +280,18 @@ impl Player {
         self.library.track_id((list, index))
     }
 
+    // A queued library track must go through the normal open request so that
+    // its entry is consumed exactly once, including after an embedded song.
+    pub(crate) fn advance_embedded(&mut self, next: TrackId, ctx: &egui::Context) {
+        if self.play_queue.next().is_some_and(|(_, id)| id == next)
+            && self.library.locate(next).is_some()
+        {
+            self.step(1, ctx);
+        } else {
+            self.start(next, ctx);
+        }
+    }
+
     pub(crate) fn step(&mut self, offset: isize, ctx: &egui::Context) {
         if self.step_pending(offset, ctx) {
             return;
@@ -447,6 +459,7 @@ impl Player {
         let id = host.spotify_anchor.or(host.row).filter(|_| host.spotify)?;
         (self.order_id() == Some(id)
             || self.library.locate(id).is_some()
+            || self.play_queue.current_search == Some(id)
             || self.discovery_neighbor(id, 0).is_some())
         .then_some(id)
     }

@@ -364,7 +364,7 @@ impl Player {
             }
             if (!sequential || left <= 0.55) && (web || self.shared_fades()) {
                 if web {
-                    self.start(next, ctx);
+                    self.advance_embedded(next, ctx);
                 } else {
                     // Keep the normal candidate order, including manually queued songs.
                     self.step(1, ctx);

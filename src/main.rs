@@ -1564,7 +1564,7 @@ impl Player {
             let next = self.adjacent_embed_track(id, 1);
             self.dialogs.services.embedded.close();
             if let Some(next) = next {
-                self.start(next, ctx);
+                self.advance_embedded(next, ctx);
             } else {
                 #[cfg(windows)]
                 if was_spotify {

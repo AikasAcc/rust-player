@@ -215,7 +215,7 @@ impl Player {
         let keep = (self.library.shuffle || self.queue_order_edited)
             && self.order_list.is_some()
             && self.order.contains(&id);
-        self.stop_playback(keep);
+        self.stop_playback(keep || self.play_queue.search_path(id).is_some());
     }
     fn play_video(&mut self, id: TrackId, video: String, ctx: &egui::Context) {
         if self.library.youtube_audio_only {
@@ -284,6 +284,14 @@ impl Player {
         } else {
             self.dialogs.services.embedded.play(key, id);
         }
+        if let Some(path) = self.play_queue.take_search(id) {
+            self.play_queue.current_search = Some(id);
+            self.dialogs.services.embedded.detached_path = Some(path);
+            self.save_queue();
+        } else {
+            self.play_queue.current_search = None;
+            self.play_queue.resume_search = self.discovery_neighbor(id, 0);
+        }
         self.update_embedded_metadata(id, ctx);
         if self.library.match_levels {
             self.tick_levels(ctx);
@@ -315,6 +323,10 @@ impl Player {
             return;
         };
         if self.library.youtube_audio_only {
+            // Local matching never reaches play_embedded.
+            if self.play_queue.take_search(id).is_some() {
+                self.save_queue();
+            }
             self.stop();
             let paths = super::native::audio_paths(&self.library);
             let indexed = self.indexer.request(paths.clone(), ctx);

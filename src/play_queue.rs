@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     io::ErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -12,6 +12,8 @@ struct Entry {
     id: u64,
     track: TrackId,
     title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -27,6 +29,10 @@ pub(super) enum LoadError {
 pub(super) struct PlayQueue {
     entries: VecDeque<Entry>,
     next_id: u64,
+    #[serde(skip)]
+    pub(crate) current_search: Option<TrackId>,
+    #[serde(skip)]
+    pub(crate) resume_search: Option<TrackId>,
 }
 
 impl PlayQueue {
@@ -38,6 +44,17 @@ impl PlayQueue {
         };
         let mut queue: Self = serde_json::from_slice(&bytes)
             .map_err(|error| LoadError::Invalid(error.to_string()))?;
+        // Search rows are self-contained service entries, never local file paths.
+        queue.entries.retain(|e| {
+            e.source.as_deref().is_none_or(|path| {
+                track_open::embedded_path(path) && crate::stream::media(path).is_some()
+            })
+        });
+        for e in &mut queue.entries {
+            if e.source.is_some() {
+                e.track = TrackId(rand::random());
+            }
+        }
         let mut seen = std::collections::HashSet::with_capacity(queue.entries.len());
         let mut highest = 0;
         for entry in &queue.entries {
@@ -62,14 +79,44 @@ impl PlayQueue {
     }
 
     pub fn push(&mut self, track: TrackId, title: String) {
+        self.push_entry(track, title, None);
+    }
+
+    fn push_entry(&mut self, track: TrackId, title: String, source: Option<PathBuf>) {
         // Load establishes a high water mark. Moving or removing rows cannot
         // invalidate it, so bulk insertion no longer scans every preceding ID.
         if self.next_id == u64::MAX {
             self.renumber();
         }
         let id = self.next_id;
-        self.entries.push_back(Entry { id, track, title });
+        self.entries.push_back(Entry {
+            id,
+            track,
+            title,
+            source,
+        });
         self.next_id += 1;
+    }
+
+    pub(crate) fn push_search(&mut self, source: PathBuf, title: String) {
+        // Each occurrence has its own identity, even for consecutive repeats.
+        self.push_entry(TrackId(rand::random()), title, Some(source));
+    }
+
+    pub(crate) fn search_path(&self, id: TrackId) -> Option<&Path> {
+        self.entries
+            .iter()
+            .find(|e| e.track == id)?
+            .source
+            .as_deref()
+    }
+
+    pub(crate) fn take_search(&mut self, id: TrackId) -> Option<PathBuf> {
+        let index = self
+            .entries
+            .iter()
+            .position(|e| e.track == id && e.source.is_some())?;
+        self.entries.remove(index)?.source
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -108,7 +155,7 @@ impl PlayQueue {
     }
 
     pub fn retain(&mut self, keep: impl Fn(TrackId) -> bool) {
-        self.entries.retain(|e| keep(e.track));
+        self.entries.retain(|e| e.source.is_some() || keep(e.track));
     }
 
     /// Stable IDs held in the added section, for fresh metadata lookups.
@@ -164,6 +211,8 @@ fn drop_target(from: Option<usize>, target: usize) -> usize {
 
 impl Player {
     pub(super) fn clear_order(&mut self) {
+        self.play_queue.resume_search = None;
+        self.play_queue.current_search = None;
         self.order_list = None;
         self.order.clear();
         self.cursor = usize::MAX;
@@ -190,7 +239,9 @@ impl Player {
     /// library are dropped with the result instead of being tried.
     pub(super) fn queue_candidates(&self, request: &mut track_open::Request) {
         for entry in &self.play_queue.entries {
-            if self.library.locate(entry.track).is_none() {
+            if let Some(path) = &entry.source {
+                request.add_search_candidate(entry.track, entry.id, path);
+            } else if self.library.locate(entry.track).is_none() {
                 request.drop_stale_queue_entry(entry.id);
             } else {
                 self.add_candidate(
@@ -394,23 +445,31 @@ impl Player {
                                         title,
                                     )
                                 };
-                            let (list, track) = match row {
+                            let (location, source) = match row {
                                 QueueRow::Added(_) => {
-                                    let Some(location) =
-                                        self.library.locate(self.play_queue.entries[index].track)
-                                    else {
-                                        continue;
-                                    };
-                                    location
+                                    let entry = &self.play_queue.entries[index];
+                                    (self.library.locate(entry.track), entry.source.as_deref())
                                 }
-                                QueueRow::Playlist(track) => track,
+                                QueueRow::Playlist(track) => (Some(track), None),
                             };
-                            let metadata = self
-                                .views
-                                .get(&list)
-                                .and_then(|view| view.tracks.get(track));
-                            let artist = metadata.map_or("", |info| info.artist.as_str());
-                            let duration = metadata.and_then(|info| info.duration).map(crate::time);
+                            let Some(path) = source.or_else(|| {
+                                location.map(|(list, i)| {
+                                    self.library.playlists[list].tracks[i].as_path()
+                                })
+                            }) else {
+                                continue;
+                            };
+                            let metadata =
+                                location.and_then(|(list, i)| self.views.get(&list)?.tracks.get(i));
+                            let song = source.and_then(crate::stream::media);
+                            let artist = metadata
+                                .map(|info| info.artist.as_str())
+                                .or_else(|| song.as_ref().map(|s| s.artist.as_str()))
+                                .unwrap_or_default();
+                            let duration = metadata
+                                .and_then(|info| info.duration)
+                                .or_else(|| song.as_ref().and_then(|s| s.duration))
+                                .map(crate::time);
                             let title = metadata.map_or(title.as_ref(), |info| info.title.as_str());
                             let (rect, _) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), height),
@@ -493,7 +552,7 @@ impl Player {
                                     label + egui::vec2(side * 0.5, 0.0),
                                     egui::Vec2::splat(side),
                                 );
-                                let path = &self.library.playlists[list].tracks[track];
+
                                 if let Some(texture) = self.thumbs.get(ui.ctx(), path) {
                                     egui::Image::new((texture, cover.size()))
                                         .corner_radius(4)

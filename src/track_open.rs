@@ -74,6 +74,15 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn add_search_candidate(&mut self, id: TrackId, entry: u64, path: &std::path::Path) {
+        self.candidates.push(Candidate {
+            youtube_fallback: false,
+            id,
+            path: path.to_owned(),
+            then: Then::Queued(entry),
+            label: "Skipped queued track",
+        });
+    }
     pub(crate) fn new(exhausted: Exhausted) -> Self {
         Self {
             candidates: Vec::new(),
@@ -359,7 +368,11 @@ impl Player {
         then: Then,
         label: &'static str,
     ) {
-        match self.library.track_path(id) {
+        match self
+            .library
+            .track_path(id)
+            .or_else(|| self.play_queue.search_path(id))
+        {
             Some(path) => request.candidates.push(Candidate {
                 youtube_fallback: !self.library.youtube_audio_only
                     && self.youtube_fallback(id).is_some(),
@@ -483,7 +496,11 @@ impl Player {
         if let Some((index, None)) = &outcome.opened {
             let candidate = &request.candidates[*index];
             if request.restore.is_some() && !request.autoplay
-                || self.library.track_path(candidate.id) != Some(candidate.path.as_path())
+                || self
+                    .library
+                    .track_path(candidate.id)
+                    .or_else(|| self.play_queue.search_path(candidate.id))
+                    != Some(candidate.path.as_path())
             {
                 return;
             }
@@ -494,10 +511,15 @@ impl Player {
             if candidate.youtube_fallback {
                 self.mark_missing(candidate.id);
             }
-            if !resolved.consumed.is_empty() {
-                for entry in resolved.consumed {
-                    self.play_queue.take(entry);
+            // The selected search row owns its URL until the service starts.
+            let search = self.play_queue.search_path(candidate.id).is_some();
+            let mut changed = false;
+            for entry in resolved.consumed {
+                if !search || candidate.then != Then::Queued(entry) {
+                    changed |= self.play_queue.take(entry).is_some();
                 }
+            }
+            if changed {
                 self.save_queue();
             }
             self.cancel_video_request();
@@ -706,7 +728,7 @@ impl Player {
     }
 }
 
-fn embedded_path(path: &std::path::Path) -> bool {
+pub(crate) fn embedded_path(path: &std::path::Path) -> bool {
     crate::services::eligible(path)
         || crate::services::widget_track(path).is_some()
         || (cfg!(windows) && crate::services::web_track(path))

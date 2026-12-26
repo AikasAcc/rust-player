@@ -1330,16 +1330,19 @@ impl Player {
         {
             return Some(path);
         }
-        self.library.track_path(id).or_else(|| {
-            self.dialogs
-                .services
-                .youtube
-                .discover
-                .playing
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| r.path.as_path())
-        })
+        self.library
+            .track_path(id)
+            .or_else(|| self.play_queue.search_path(id))
+            .or_else(|| {
+                self.dialogs
+                    .services
+                    .youtube
+                    .discover
+                    .playing
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.path.as_path())
+            })
     }
     pub(crate) fn plan_discovery(&mut self, id: TrackId) {
         let d = &mut self.dialogs.services.youtube.discover;
@@ -1415,6 +1418,7 @@ impl Player {
         let mut play = None;
         let mut play_album = false;
         let mut add = None;
+        let mut enqueue = None;
         let accounts = &mut self.dialogs.services.accounts;
         let mut remote_add = None;
         #[cfg(windows)]
@@ -1736,6 +1740,11 @@ impl Player {
                                 }
                                 let mut destinations = |ui: &mut egui::Ui| {
                                     ui.set_min_width(170.);
+                                    if ui.button("Add to Play Queue").clicked() {
+                                        enqueue = Some(idx);
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     ui.strong("Add to playlist");
                                     egui::ScrollArea::vertical().max_height(250.).show(ui, |ui| {
                                         let mut count = 0;
@@ -1796,7 +1805,7 @@ impl Player {
                                                 egui::Align::Center,
                                             )),
                                         |ui| {
-                                            ui.menu_button(if show_grid { "+" } else { "+ Add" }, &mut destinations).response.on_hover_text("Add to playlist");
+                                            ui.menu_button(if show_grid { "+" } else { "+ Add" }, &mut destinations).response.on_hover_text("Add to queue or playlist");
                                         },
                                     );
                                     if !show_grid && row.width() > 285. {
@@ -1997,6 +2006,12 @@ impl Player {
                     .map(|_| (list, path));
                 Ok(crate::services::Reply::VideoAdded(result))
             });
+        } else if let Some(idx) = enqueue {
+            let r = &d.rows[idx];
+            self.play_queue
+                .push_search(r.playlist_path(), r.song.title.clone());
+            self.save_queue();
+            self.show_notice("Added to Play Queue");
         } else if let Some((idx, list)) = add {
             let r = &d.rows[idx];
             let path = r.playlist_path();
@@ -2007,6 +2022,22 @@ impl Player {
     pub(super) fn youtube_queue(&mut self, ui: &mut egui::Ui, id: TrackId) -> Option<TrackId> {
         #[cfg(windows)]
         let id = self.spotify_queue_row().unwrap_or(id);
+        let id = self.queue_origin(id).unwrap_or(id);
+        if !self.play_queue.is_empty() {
+            if self.discovery_neighbor(id, 1).is_none() {
+                self.queue_panel(ui);
+                return None;
+            }
+            let height =
+                (ui.available_height() * 0.45).min((self.play_queue.len() + 1) as f32 * 55.);
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), height),
+                )),
+                |ui| self.queue_panel(ui),
+            );
+        }
         let library_order = self.order_id() == Some(id);
         let d = &mut self.dialogs.services.youtube.discover;
         let start = if library_order {
@@ -2427,6 +2458,130 @@ mod tests {
         p.toggle_favorite();
         assert!(!p.current_is_favorite());
     }
+    #[test]
+    fn search_add_menu_queues_without_saving_or_starting() {
+        let mut t = crate::ui_tests::TestPlayer::with_library(|_| {});
+        let d = &mut t.player().dialogs.services.youtube.discover;
+        d.open = true;
+        d.submitted = "Example".into();
+        let mut rows = vec![];
+        insert(
+            &mut rows,
+            "video/abcdefghijk",
+            stream::MediaTrack {
+                title: "Example".into(),
+                artist: "Test".into(),
+                ..Default::default()
+            },
+        );
+        let path = rows[0].playlist_path();
+        d.rows = Arc::new(rows);
+        t.settle();
+        t.click("+ Add");
+        t.click("Add to Play Queue");
+        t.click("‹ Back");
+        let p = t.player();
+        assert!(p.transport_id().is_none());
+        assert!(p.library.playlists[0].tracks.is_empty());
+        assert_eq!(p.play_queue.len(), 1);
+        assert_eq!(
+            p.video_path(p.play_queue.next().unwrap().1),
+            Some(path.as_path())
+        );
+    }
+
+    #[test]
+    fn search_queue_resumes_discovery_after_duplicate_requests() {
+        let mut t = crate::ui_tests::TestPlayer::with_library(|_| {});
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let mut rows = vec![];
+        for key in ["video/abcdefghijk", "video/12345678901"] {
+            insert(
+                &mut rows,
+                key,
+                stream::MediaTrack {
+                    title: key.into(),
+                    artist: "Test".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let first = rows[0].id;
+        let next = rows[1].id;
+        p.dialogs.services.youtube.discover.playing = Arc::new(rows);
+        p.start(first, &ctx);
+        let path = stream::media_entry(
+            "https://music-service.invalid/soundcloud/track/4321",
+            &stream::MediaTrack {
+                title: "Outside".into(),
+                artist: "Test".into(),
+                ..Default::default()
+            },
+        );
+        for _ in 0..2 {
+            p.play_queue.push_search(path.clone(), "Outside".into());
+        }
+        let mut last = first;
+        for left in [1, 0] {
+            p.run_transport_command(crate::taskbar::Command::Next, &ctx);
+            let id = p.transport_id().unwrap();
+            assert_ne!(id, last);
+            assert_eq!(p.video_path(id), Some(path.as_path()));
+            assert_eq!(p.play_queue.len(), left);
+            last = id;
+        }
+        p.run_transport_command(crate::taskbar::Command::Next, &ctx);
+        assert_eq!(p.transport_id(), Some(next));
+        assert!(p.library.playlists[0].tracks.is_empty());
+    }
+
+    #[test]
+    fn search_queue_survives_reload_and_resumes_playlist() {
+        let mut t = crate::ui_tests::TestPlayer::with_library(|lib| lib.shuffle = true);
+        let ctx = t.harness.ctx.clone();
+        let p = t.player();
+        let mut rows = vec![];
+        for key in [
+            "video/abcdefghijk",
+            "video/12345678901",
+            "video/xyz12345678",
+        ] {
+            insert(
+                &mut rows,
+                key,
+                stream::MediaTrack {
+                    title: key.into(),
+                    artist: "Test".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let hit = rows.pop().unwrap();
+        p.append_to_playlist(0, rows.iter().map(Hit::playlist_path).collect(), &ctx);
+        let first = p.library.track_id((0, 0)).unwrap();
+        let second = p.library.track_id((0, 1)).unwrap();
+        p.plan(first);
+        p.play_queue
+            .push_search(hit.playlist_path(), hit.song.title.clone());
+        p.play_queue
+            .push_search(PathBuf::from(r"\\server\bad"), "Bad".into());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("queue.json");
+        std::fs::write(&file, serde_json::to_vec(&p.play_queue).unwrap()).unwrap();
+        p.play_queue = crate::play_queue::PlayQueue::load(&file).unwrap();
+        p.play_queue.retain(|_| false);
+        assert_eq!(p.play_queue.len(), 1);
+        let queued = p.play_queue.next().unwrap().1;
+        p.step(1, &ctx);
+        t.wait_for("queued video", |p| p.transport_id() == Some(queued));
+        let p = t.player();
+        assert_eq!(p.video_path(queued), Some(hit.path.as_path()));
+        assert!(p.play_queue.is_empty());
+        assert_eq!(p.adjacent_embed_track(queued, 1), Some(second));
+        assert_eq!(p.library.playlists[0].tracks.len(), 2);
+    }
+
     #[test]
     fn discovery_play_and_save() {
         let mut t = crate::ui_tests::TestPlayer::with_library(|_| {});

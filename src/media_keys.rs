@@ -371,7 +371,7 @@ impl Player {
                             1
                         };
                         if let Some(next) = self.adjacent_embed_track(id, step) {
-                            self.start(next, ctx);
+                            self.advance_embedded(next, ctx);
                         }
                         return;
                     }
@@ -407,7 +407,7 @@ impl Player {
                         1
                     };
                     if let Some(next) = self.adjacent_embed_track(id, step) {
-                        self.start(next, ctx);
+                        self.advance_embedded(next, ctx);
                     }
                 }
                 Command::Shuffle => self.toggle_shuffle(),
