@@ -10,9 +10,11 @@ Licenses that apply to a built binary can depend on the selected features and th
 final dependency graph, so this notice does not assign a single license to the
 whole application.
 
-The direct dependencies are eframe/egui, rfd, CPAL, Symphonia, rtrb, Rubato,
+The local compat/paste adapter re-exports pastey for Lofty and egui_dock.
+
+The direct dependencies include eframe/egui, rfd, CPAL, Symphonia, rtrb, Rubato,
 Lofty, image, Serde/serde_json, tempfile, walkdir, rand, ureq, encoding_rs, url,
-Rhai, ttf-parser, raw-window-handle, the Windows crate, bs1770, ape-decoder,
+Rhai, skrifa, ring, Playwire (Linux), raw-window-handle, the Windows crate, bs1770, ape-decoder,
 dsd-reader, dsd-pcm, id3, wavpack and symphonia-opus (MPL-2.0, with the
 Symphonia 0.6 core it is built on), notify (CC0-1.0), egui_dock (MIT),
 clack-host and clack-extensions (MIT OR Apache-2.0, the CLAP plugin host with

@@ -3,7 +3,9 @@
 ## Changes
 
 - The spectrum reuses frequency bands at the same sample rate. While waiting for new artwork, the player avoids repeatedly redrawing a static accent or background.
-- Artwork colors and playlist backgrounds fade smoothly when tracks change, including when you skip again during a transition.
+- Artwork colors and playlist backgrounds fade smoothly when tracks change, including when you skip again during a transition. Adjust the two fade durations independently in Settings.
+- On Windows, Spotify playlist discovery waits for delayed rows and SoundCloud can fill gaps in artist feeds.
+- Linux desktop controls now use Playwire and zbus 6. The player publishes track metadata and playback state over MPRIS.
 - Profile imports reset converter paths and plugin permissions, remove CLAP slots from active settings and saved presets, reject network paths and turn off remote control, DLNA and online integrations. Review the import dialog before replacing a profile.
 - Rust Player now verifies an Ed25519 signature as well as SHA-256 before installing an update. Update preferences are unchanged.
 - Updated the JSON and font dependencies and split the playlist and transport UI into smaller modules.
