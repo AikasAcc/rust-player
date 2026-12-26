@@ -70,7 +70,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 eframe = { version = "0.34", default-features = false, features = ["x11", "wayland"] }
 # Media keys and the desktop's player controls over MPRIS (pure-Rust D-Bus).
-souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+playwire = "2.2"
 # Global hotkeys on X11 (pure-Rust X protocol).
 x11rb = "0.13"
 # CD drive ioctls and file modes.
@@ -78,10 +78,8 @@ libc = "0.2"
 
 
 [dev-dependencies]
-# Headless UI tests. kittest turns on egui's AccessKit support, and
-# egui-winit must then be built with it too; release builds are unchanged.
+# kittest consumes egui accessibility data without an OS accessibility adapter.
 egui_kittest = { version = "0.34", default-features = false }
-egui-winit = { version = "0.34", default-features = false, features = ["accesskit"] }
 # The archive tests build a 7z file.
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "util"] }
 

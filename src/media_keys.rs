@@ -201,12 +201,26 @@ fn command_for_button(button: SystemMediaTransportControlsButton) -> Option<Comm
 /// (D-Bus). Nothing is exported until a track can play.
 #[cfg(not(windows))]
 pub struct MediaKeys {
-    controls: souvlaki::MediaControls,
+    controls: playwire::MediaControls,
     commands: Receiver<Command>,
     state: Option<(bool, bool, Buttons)>,
     metadata_dirty: bool,
-    has_metadata: bool,
-    cover_file: std::path::PathBuf,
+    published: playwire::PlaybackState,
+    cover: Option<tempfile::NamedTempFile>,
+    generation: u64,
+}
+
+#[cfg(not(windows))]
+fn media_command(event: playwire::Event) -> Option<Command> {
+    use playwire::Event;
+    Some(match event {
+        Event::Play => Command::Play,
+        Event::Pause | Event::Stop => Command::Pause,
+        Event::PlayPause => Command::PlayPause,
+        Event::Next => Command::Next,
+        Event::Previous => Command::Previous,
+        _ => return None,
+    })
 }
 
 #[cfg(not(windows))]
@@ -215,39 +229,26 @@ impl MediaKeys {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
             return Err("No D-Bus session bus for media keys".into());
         }
-        let mut controls = souvlaki::MediaControls::new(souvlaki::PlatformConfig {
-            display_name: "Rust Player",
-            dbus_name: "rust_player",
-            hwnd: None,
-        })
-        .map_err(|error| error.to_string())?;
+        let mut config = playwire::PlayerConfig::new("Rust Player");
+        config.bus_name = "rust_player".into();
         let (tx, commands) = mpsc::sync_channel(16);
         let ctx = ctx.clone();
-        controls
-            .attach(move |event| {
-                use souvlaki::MediaControlEvent as Event;
-                let command = match event {
-                    Event::Play => Command::Play,
-                    Event::Pause | Event::Stop => Command::Pause,
-                    Event::Toggle => Command::PlayPause,
-                    Event::Next => Command::Next,
-                    Event::Previous => Command::Previous,
-                    _ => return,
-                };
-                if tx.try_send(command).is_ok() {
-                    ctx.request_repaint();
-                }
-            })
-            .map_err(|error| error.to_string())?;
-        let cover_file =
-            std::env::temp_dir().join(format!("rust-player-cover-{}", std::process::id()));
+        let controls = playwire::MediaControls::new(config, move |event| {
+            if let Some(command) = media_command(event)
+                && tx.try_send(command).is_ok()
+            {
+                ctx.request_repaint();
+            }
+        })
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             controls,
             commands,
             state: None,
             metadata_dirty: false,
-            has_metadata: false,
-            cover_file,
+            published: playwire::PlaybackState::default(),
+            cover: None,
+            generation: 0,
         })
     }
 
@@ -263,68 +264,84 @@ impl MediaKeys {
         &mut self,
         enabled: bool,
         buttons: Buttons,
-        metadata: Option<&Media>,
+        playing: Option<&crate::Playing>,
+        volume: f32,
     ) -> Result<(), String> {
-        use souvlaki::MediaPlayback;
         let active = enabled && buttons.can_play;
-        let has_track = metadata.is_some();
-        let next_state = (active, has_track, buttons);
-        if self.state != Some(next_state) {
-            let playback = if active && buttons.playing {
-                MediaPlayback::Playing { progress: None }
-            } else if active && has_track {
-                MediaPlayback::Paused { progress: None }
-            } else {
-                MediaPlayback::Stopped
-            };
-            self.controls
-                .set_playback(playback)
-                .map_err(|error| error.to_string())?;
-            self.state = Some(next_state);
+        let current = playing.filter(|_| active);
+        let wanted = current.map(|p| &p.media);
+        let volume = f64::from(volume);
+        let next = (active, wanted.is_some(), buttons);
+        if !self.metadata_dirty && self.state == Some(next) && self.published.volume == volume {
+            return Ok(());
         }
-        let wanted = metadata.filter(|_| active);
-        if self.metadata_dirty || wanted.is_some() != self.has_metadata {
-            // A failed display update must not disable the media keys.
-            let _ = self.update_metadata(wanted);
-            self.metadata_dirty = false;
-            self.has_metadata = wanted.is_some();
+        if self.metadata_dirty || wanted.is_some() != self.published.track.is_some() {
+            self.generation = self.generation.wrapping_add(1);
+            self.cover = wanted.and_then(media_cover);
+            self.published.track = wanted.map(|media| playwire::Track {
+                id: self.generation.to_string(),
+                title: media.title.clone(),
+                artists: vec![media.artist.clone()],
+                album: media.album.clone(),
+                artwork_url: self
+                    .cover
+                    .as_ref()
+                    .and_then(|file| url::Url::from_file_path(file.path()).ok())
+                    .map(String::from)
+                    .unwrap_or_default(),
+                ..Default::default()
+            });
         }
-        Ok(())
-    }
-
-    fn update_metadata(&mut self, metadata: Option<&Media>) -> Result<(), String> {
-        let Some(media) = metadata else {
-            return self
-                .controls
-                .set_metadata(souvlaki::MediaMetadata::default())
-                .map_err(|error| error.to_string());
+        self.published.playing = active && buttons.playing;
+        self.published.shuffle = buttons.shuffle;
+        self.published.volume = volume;
+        self.published.duration = current.and_then(|p| p.duration);
+        self.published.position = current.map(|p| p.sink.get_pos()).unwrap_or_default();
+        self.published.capabilities = playwire::Capabilities {
+            can_go_next: active && buttons.next,
+            can_go_previous: active && buttons.previous,
+            can_seek: false,
         };
-        // MPRIS takes the cover as a file URL.
-        let cover_url = media
-            .cover
-            .as_deref()
-            .filter(|cover| cover.len() <= MAX_COVER_BYTES)
-            .and_then(|cover| std::fs::write(&self.cover_file, cover).ok())
-            .and_then(|()| url::Url::from_file_path(&self.cover_file).ok())
-            .map(String::from);
         self.controls
-            .set_metadata(souvlaki::MediaMetadata {
-                title: Some(&media.title),
-                artist: Some(&media.artist),
-                album: Some(&media.album),
-                cover_url: cover_url.as_deref(),
-                duration: None,
-            })
-            .map_err(|error| error.to_string())
+            .set_state(&self.published)
+            .map_err(|e| e.to_string())?;
+        self.state = Some(next);
+        self.metadata_dirty = false;
+        Ok(())
     }
 }
 
 #[cfg(not(windows))]
-impl Drop for MediaKeys {
-    fn drop(&mut self) {
-        let _ = self.controls.detach();
-        let _ = std::fs::remove_file(&self.cover_file);
-    }
+fn media_cover(media: &Media) -> Option<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let bytes = media
+        .cover
+        .as_deref()
+        .filter(|b| !b.is_empty() && b.len() <= MAX_COVER_BYTES)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("rust-player-cover-")
+        .tempfile()
+        .ok()?;
+    file.write_all(bytes).ok()?;
+    Some(file)
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn mpris_only_dispatches_supported_commands() {
+    use playwire::Event;
+    assert!(matches!(
+        media_command(Event::PlayPause),
+        Some(Command::PlayPause)
+    ));
+    assert!(matches!(media_command(Event::Stop), Some(Command::Pause)));
+    assert!(matches!(media_command(Event::Next), Some(Command::Next)));
+    assert!(matches!(
+        media_command(Event::Previous),
+        Some(Command::Previous)
+    ));
+    assert!(media_command(Event::OpenUri(String::new())).is_none());
+    assert!(media_command(Event::Quit).is_none());
 }
 
 impl Player {
@@ -417,7 +434,16 @@ impl Player {
             && let Err(error) = media_keys.refresh(
                 self.library.media_keys,
                 buttons,
+                #[cfg(windows)]
                 self.playing.as_ref().map(|playing| &playing.media),
+                #[cfg(not(windows))]
+                self.playing.as_ref(),
+                #[cfg(not(windows))]
+                if self.library.muted {
+                    0.0
+                } else {
+                    self.library.volume
+                },
             )
         {
             self.media_keys = Err(error.to_string());
