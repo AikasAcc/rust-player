@@ -1,5 +1,10 @@
 # Rust Player – Change Log
 
+## v0.14.3
+
+- Rust Player now processes playback events and advances the queue even when the main window is minimized or fully covered.
+- Jellyfin audio streams now have a 30-second timeout per read. Long tracks can keep the same connection open while data continues to arrive.
+
 ## v0.14.2
 
 - Queue songs directly from YouTube Music, SoundCloud and Spotify search results. Click **+ Add** or right-click a song and choose **Add to Play Queue**. Spotify playback is available on Windows.
