@@ -141,8 +141,23 @@ fn choose(
     }
 }
 
+// Some libraries append an explicit-content badge to the actual title tag.
+// Keep the original display tag and version qualifiers such as "(Live)".
+fn lookup_title(value: &str) -> &str {
+    let title = value.trim();
+    for badge in ["\u{1f174}\u{fe0f}", "\u{1f174}\u{fe0e}", "\u{1f174}"] {
+        if let Some(clean) = title
+            .strip_suffix(badge)
+            .or_else(|| title.strip_prefix(badge))
+        {
+            return clean.trim();
+        }
+    }
+    title
+}
+
 fn track_tags<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
-    let title = title.trim();
+    let title = lookup_title(title);
     let artist = artist.trim();
     if artist.is_empty() || artist.eq_ignore_ascii_case("unknown artist") {
         if let Some((a, t)) = title.split_once(" - ")
@@ -151,7 +166,7 @@ fn track_tags<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
             && !title.contains(['/', '\\'])
             && a.parse::<u32>().is_err()
         {
-            return (t.trim(), a.trim());
+            return (lookup_title(t), a.trim());
         }
         return (title, "");
     }
@@ -295,12 +310,16 @@ fn best_match(
     duration: Option<Duration>,
 ) -> Option<String> {
     let normalize = |value: &str| value.trim().to_lowercase();
-    let (title, artist, album) = (normalize(title), normalize(artist), normalize(album));
+    let (title, artist, album) = (
+        normalize(lookup_title(title)),
+        normalize(artist),
+        normalize(album),
+    );
     entries
         .into_iter()
         .filter_map(|entry| {
             if entry.instrumental
-                || normalize(&entry.track_name) != title
+                || normalize(lookup_title(&entry.track_name)) != title
                 || normalize(&entry.artist_name) != artist
             {
                 return None;
@@ -639,6 +658,41 @@ mod tests {
 
     fn error(error: &ureq::Error) -> String {
         search_error("LRCLIB", "lrclib.net", error)
+    }
+
+    #[test]
+    fn explicit_badges_do_not_block_lyrics_or_override_timing_checks() {
+        let title = "pray i die \u{1f174}\u{fe0f}";
+        assert_eq!(track_tags(title, "Lil Peep"), ("pray i die", "Lil Peep"));
+        assert_eq!(
+            track_tags("Lil Peep - \u{1f174} pray i die", ""),
+            ("pray i die", "Lil Peep")
+        );
+        assert_eq!(lookup_title("Song (Live) \u{1f174}"), "Song (Live)");
+        assert_eq!(lookup_title("Song E"), "Song E");
+        let entry = |seconds| Entry {
+            track_name: "pray i die".into(),
+            artist_name: "Lil Peep".into(),
+            album_name: Some("Lil Peep".into()),
+            duration: Some(seconds),
+            instrumental: false,
+            synced_lyrics: Some("[00:01.00]Test".into()),
+            plain_lyrics: Some("Test".into()),
+        };
+        let find = |entries| {
+            best_match(
+                entries,
+                title,
+                "Lil Peep",
+                "CALIFORNIA GIRLS",
+                Some(Duration::from_secs(182)),
+            )
+        };
+        assert_eq!(find(vec![entry(214.)]).as_deref(), Some("Test"));
+        assert_eq!(
+            find(vec![entry(214.), entry(182.)]).as_deref(),
+            Some("[00:01.00]Test")
+        );
     }
 
     #[test]

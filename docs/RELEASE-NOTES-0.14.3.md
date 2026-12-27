@@ -1,5 +1,6 @@
 ## Background playback and Jellyfin fixes
 
+- Lyrics searches ignore the 🅴 badge at the start or end of song titles. The displayed title stays unchanged. LRCLIB matches with a different duration can still supply plain lyrics.
 - Rust Player now processes playback events and advances the queue even when the main window is minimized or fully covered.
 - Jellyfin audio streams now have a 30-second timeout per read. Long tracks can keep the same connection open while data continues to arrive.
 
