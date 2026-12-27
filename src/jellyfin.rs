@@ -62,13 +62,25 @@ fn valid(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-pub(crate) fn agent() -> ureq::Agent {
+fn agent() -> ureq::Agent {
+    media_server_agent(false)
+}
+
+pub(crate) fn stream_agent() -> ureq::Agent {
+    media_server_agent(true)
+}
+
+fn media_server_agent(streaming: bool) -> ureq::Agent {
+    // A decoder reads at playback speed. Only metadata has a total body
+    // budget; an audio connection may stay open for the entire track.
+    let timeout = Duration::from_secs(30);
     ureq::Agent::config_builder()
         .max_redirects(0)
         .proxy(None)
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
-        .timeout_recv_body(Some(Duration::from_secs(30)))
+        .timeout_recv_body((!streaming).then_some(timeout))
+        .timeout_per_read(Some(timeout))
         .tls_config(crate::artwork::https_agent().config().tls_config().clone())
         .build()
         .new_agent()
@@ -335,8 +347,7 @@ pub(crate) fn transcode(
         .item_id(stream::url(path))
         .ok_or("Connect the matching Jellyfin account.")?;
     let ticks = position.as_nanos() / 100;
-    let response=agent().get(format!("{}/Audio/{song}/stream.mp3?Static=false&AudioCodec=mp3&AudioBitRate={rate}&EnableAutoStreamCopy=false&AllowAudioStreamCopy=false&EnableAudioVbrEncoding=false&MaxAudioChannels=2&StartTimeTicks={ticks}",account.base))
-.config().timeout_recv_body(None).build()
+    let response=stream_agent().get(format!("{}/Audio/{song}/stream.mp3?Static=false&AudioCodec=mp3&AudioBitRate={rate}&EnableAutoStreamCopy=false&AllowAudioStreamCopy=false&EnableAudioVbrEncoding=false&MaxAudioChannels=2&StartTimeTicks={ticks}",account.base))
 .header("Authorization",auth(&account.device,&account.token)).call().map_err(problem)?;
     if !response.status().is_success() {
         return Err("Jellyfin could not transcode this track.".into());
@@ -1247,6 +1258,18 @@ mod tests {
         assert!(base_url("http://user:pw@nas").is_err());
         assert!(base_url("https://nas?api_key=no").is_err());
         assert!(base_url("file:///C:/test").is_err());
+    }
+
+    #[test]
+    fn streaming_limits_stalled_reads_instead_of_track_length() {
+        let media = stream_agent();
+        let config = media.config();
+        assert_eq!(config.timeouts().recv_body, None);
+        assert_eq!(config.timeout_per_read(), Some(Duration::from_secs(30)));
+        assert_eq!(
+            agent().config().timeouts().recv_body,
+            Some(Duration::from_secs(30))
+        );
     }
 
     #[test]

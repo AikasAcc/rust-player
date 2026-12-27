@@ -40,7 +40,7 @@ impl HttpFile {
         let resolved = crate::jellyfin::resolve(url)?;
 
         let (agent, url, authorization) = match resolved {
-            Some((target, auth)) => (crate::jellyfin::agent(), target, Some(auth)),
+            Some((target, auth)) => (crate::jellyfin::stream_agent(), target, Some(auth)),
             None => (agent(), url.to_owned(), None),
         };
         let mut request = agent.get(&url);
