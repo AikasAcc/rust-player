@@ -460,7 +460,7 @@ impl Player {
         }
         show
     }
-    pub(crate) fn video_ui(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
+    pub(crate) fn poll_video_requests(&mut self, ctx: &egui::Context) {
         if let Some(rx) = self.dialogs.services.youtube.audio_match.take() {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -530,6 +530,10 @@ impl Player {
                 _ => {}
             }
         }
+    }
+
+    pub(crate) fn video_ui(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
+        self.poll_video_requests(ctx);
         if let Some((id, mut input, message)) = self.dialogs.services.youtube.edit.take()
             && let Some(path) = self.video_path(id)
         {

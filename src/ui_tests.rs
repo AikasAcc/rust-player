@@ -136,6 +136,19 @@ impl TestPlayer {
         self.wait_for("playback to start", |player| player.playing.is_some());
     }
 
+    /// Like eframe on an invisible window, run App::logic without App::ui.
+    pub(crate) fn logic_only(&mut self, minimized: bool, occluded: bool) {
+        let ctx = self.harness.ctx.clone();
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        viewport.minimized = Some(minimized);
+        viewport.occluded = Some(occluded);
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_ui(input, |ui| {
+            eframe::App::logic(self.player(), ui.ctx(), &mut frame)
+        });
+    }
+
     pub fn player(&mut self) -> &mut Player {
         self.harness.state_mut().as_mut().expect("player started")
     }
@@ -1986,6 +1999,49 @@ fn settings_resize_only_responds_to_primary_not_navigation_buttons() {
         } else {
             assert_eq!(bounds(&test), original);
             assert!(test.player().album_list.open);
+        }
+    }
+}
+
+#[test]
+fn minimized_local_playback_finishes_open_and_advances_without_ui() {
+    let _guard = audio_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["first.wav", "second.wav"].map(|name| {
+        let file = dir.path().join(name);
+        std::fs::write(&file, test_servers::wav(2.)).unwrap();
+        file
+    });
+    let mut test = TestPlayer::with_library(|l| {
+        l.shuffle = false;
+        l.gapless = false;
+        l.crossfade_seconds = 0;
+        l.playlists[0].sort = crate::library::Sort::Added;
+        l.playlists[0].tracks.extend(files);
+        l.rebuild_locations();
+    });
+    let ctx = test.harness.ctx.clone();
+    let p = test.player();
+    let first = p.library.track_id((0, 0)).unwrap();
+    let second = p.library.track_id((0, 1)).unwrap();
+    p.start(first, &ctx);
+    let start = Instant::now();
+    for target in [first, second] {
+        loop {
+            test.logic_only(true, false);
+            if test
+                .player()
+                .playing
+                .as_ref()
+                .is_some_and(|p| p.id == target && !p.sink.get_pos().is_zero())
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no minimized progress for {target:?}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 }

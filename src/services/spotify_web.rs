@@ -902,7 +902,7 @@ impl Player {
             ctx.request_repaint_after(interval);
         }
         let mut area = None;
-        if self.shown {
+        if self.shown && ctx.input(|i| i.viewport().visible() != Some(false)) {
             let mut open = true;
             egui::Window::new("Spotify · Web Player")
                 .open(&mut open)

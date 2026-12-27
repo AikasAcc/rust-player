@@ -1310,6 +1310,15 @@ impl eframe::App for Player {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // eframe skips App::ui for minimized and occluded windows. Keep the
+        // transport on its owning thread without drawing the player twice.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            self.background_playback(ctx);
+            self.sync_player_widgets(frame, ctx);
+        }
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         // WinRT, device notifications and taskbar bitmaps are not needed
@@ -1342,38 +1351,7 @@ impl eframe::App for Player {
             .as_ref()
             .is_some_and(|t| t.marks.last().is_some_and(|m| m.0 == "fonts_ready"));
         self.frame(root);
-        #[cfg(windows)]
-        if self.dialogs.services.spotify_player.requested {
-            if !self.dialogs.services.spotify_player.active
-                && !self.dialogs.services.embedded.spotify
-            {
-                // A pasted Spotify link belongs to the new source, not the
-                // transport we are about to stop.
-                let incoming = std::mem::take(&mut self.dialogs.services.spotify_player);
-                self.stop();
-                self.dialogs.services.spotify_player = incoming;
-                self.dialogs.services.web_open = false;
-            }
-            self.dialogs.services.open = false;
-        }
-        #[cfg(windows)]
-        {
-            self.dialogs.services.spotify_player.skip_ads = self.library.spotify_block_ads;
-            self.dialogs.services.spotify_player.mute_ads = self.library.spotify_mute_ads;
-        }
-        self.dialogs.services.sync_widgets(
-            _frame,
-            ctx,
-            if self.library.muted {
-                0.
-            } else {
-                (self.library.volume * self.dialogs.levels.gain()).min(1.)
-            },
-        );
-        #[cfg(windows)]
-        self.follow_spotify(ctx);
-        #[cfg(windows)]
-        self.prepare_spotify_next(_frame, ctx);
+        self.sync_player_widgets(_frame, ctx);
         #[cfg(windows)]
         if let Some(chrome) = &mut self.window_chrome {
             chrome.apply_corners(self.library.window_corners);
@@ -1397,6 +1375,139 @@ impl eframe::App for Player {
 }
 
 impl Player {
+    fn background_playback(&mut self, ctx: &egui::Context) {
+        self.sleep_tick(ctx);
+        self.lastfm.poll(ctx);
+        self.playback_commands(ctx);
+        self.poll_plugin_playback();
+        self.finish_imports(ctx);
+        self.finish_open_job(ctx);
+        self.finish_media_job(ctx);
+        self.finish_indexes(ctx);
+        self.finish_saves();
+        self.poll_local_playback(ctx);
+        self.poll_embedded_playback(ctx);
+        self.poll_video_requests(ctx);
+        self.poll_jellyfin(ctx);
+        self.finish_playback_tick(ctx);
+    }
+
+    fn playback_commands(&mut self, ctx: &egui::Context) {
+        self.account_audio(false);
+        self.update_audio(ctx);
+        self.sync_plugins(ctx);
+        self.update_window_title(ctx);
+        self.run_transport_commands(ctx);
+        self.sync_remote(ctx);
+        self.sync_dlna(ctx);
+        self.sync_global_hotkeys(ctx);
+        self.run_global_hotkeys(ctx);
+    }
+    fn poll_local_playback(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.playing.as_mut()
+            && (p.sink.failed || p.sink.empty())
+            && self
+                .library
+                .track_path(p.id)
+                .is_some_and(jellyfin::is_entry)
+            && (p.sink.failed || jellyfin::ended_early(p.duration, p.sink.get_pos()))
+        {
+            if !p.sink.failed || !p.sink.is_paused() {
+                p.sink.pause();
+                p.sink.failed = true;
+                self.status = "Jellyfin playback interrupted. Press Play to reconnect.".into();
+                self.sync_presence();
+            }
+        } else if self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.sink.empty())
+        {
+            if self.playing_sent_track()
+                || self
+                    .playing
+                    .as_ref()
+                    .is_some_and(|p| self.sleep.at_end(p.id))
+            {
+                self.stop();
+            } else {
+                self.advance_automatic(ctx);
+            }
+        }
+        self.poll_stream_title(ctx);
+        if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.dialogs.discord_settings && self.library.discord_enabled {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+    fn poll_embedded_playback(&mut self, ctx: &egui::Context) {
+        if let Some(message) = self.dialogs.services.embedded.poll(ctx) {
+            self.show_notice(message);
+        }
+        if self.dialogs.services.embedded.ended
+            && let Some(id) = self.dialogs.services.embedded.row
+        {
+            self.account_audio(true);
+            #[cfg(windows)]
+            let was_spotify = self.dialogs.services.embedded.spotify;
+            let next = self.adjacent_embed_track(id, 1);
+            self.dialogs.services.embedded.close();
+            if let Some(next) = next {
+                self.advance_embedded(next, ctx);
+            } else {
+                #[cfg(windows)]
+                if was_spotify {
+                    self.dialogs.services.spotify_player.close();
+                }
+            }
+        }
+        self.sync_video_state();
+        self.tick_levels(ctx);
+    }
+    fn finish_playback_tick(&mut self, ctx: &egui::Context) {
+        self.refresh_gapless();
+        self.preload_next(ctx);
+        self.flush_volume(ctx);
+        if !cfg!(windows) || ctx.cumulative_frame_nr() != 0 {
+            self.refresh_windows_controls();
+        }
+    }
+    fn sync_player_widgets(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.dialogs.services.spotify_player.requested {
+            if !self.dialogs.services.spotify_player.active
+                && !self.dialogs.services.embedded.spotify
+            {
+                // A pasted Spotify link belongs to the new source, not the
+                // transport we are about to stop.
+                let incoming = std::mem::take(&mut self.dialogs.services.spotify_player);
+                self.stop();
+                self.dialogs.services.spotify_player = incoming;
+                self.dialogs.services.web_open = false;
+            }
+            self.dialogs.services.open = false;
+        }
+        #[cfg(windows)]
+        {
+            self.dialogs.services.spotify_player.skip_ads = self.library.spotify_block_ads;
+            self.dialogs.services.spotify_player.mute_ads = self.library.spotify_mute_ads;
+        }
+        self.dialogs.services.sync_widgets(
+            frame,
+            ctx,
+            if self.library.muted {
+                0.
+            } else {
+                (self.library.volume * self.dialogs.levels.gain()).min(1.)
+            },
+        );
+        #[cfg(windows)]
+        self.follow_spotify(ctx);
+        #[cfg(windows)]
+        self.prepare_spotify_next(frame, ctx);
+    }
+
     fn start_device_monitor(&mut self, ctx: &egui::Context) {
         match audio::DeviceMonitor::new(ctx) {
             Ok(monitor) => self.audio_devices = Some(monitor),
@@ -1439,15 +1550,7 @@ impl Player {
         if std::mem::take(&mut self.restore_track) && self.library.restore_last_track {
             self.restore_playback(ctx);
         }
-        self.account_audio(false);
-        self.update_audio(ctx);
-        self.sync_plugins(ctx);
-        self.update_window_title(ctx);
-        self.run_transport_commands(ctx);
-        self.sync_remote(ctx);
-        self.sync_dlna(ctx);
-        self.sync_global_hotkeys(ctx);
-        self.run_global_hotkeys(ctx);
+        self.playback_commands(ctx);
         self.mouse_navigation(ctx);
         self.handle_shortcuts(ctx);
         self.handle_plugin_keys(ctx);
@@ -1503,43 +1606,7 @@ impl Player {
         {
             self.request_index(list, ctx);
         }
-        if let Some(p) = self.playing.as_mut()
-            && (p.sink.failed || p.sink.empty())
-            && self
-                .library
-                .track_path(p.id)
-                .is_some_and(jellyfin::is_entry)
-            && (p.sink.failed || jellyfin::ended_early(p.duration, p.sink.get_pos()))
-        {
-            if !p.sink.failed || !p.sink.is_paused() {
-                p.sink.pause();
-                p.sink.failed = true;
-                self.status = "Jellyfin playback interrupted. Press Play to reconnect.".into();
-                self.sync_presence();
-            }
-        } else if self
-            .playing
-            .as_ref()
-            .is_some_and(|playing| playing.sink.empty())
-        {
-            if self.playing_sent_track()
-                || self
-                    .playing
-                    .as_ref()
-                    .is_some_and(|p| self.sleep.at_end(p.id))
-            {
-                self.stop();
-            } else {
-                self.advance_automatic(ctx);
-            }
-        }
-        self.poll_stream_title(ctx);
-        if self.playing.as_ref().is_some_and(|p| !p.sink.is_paused()) {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        } else if self.dialogs.discord_settings && self.library.discord_enabled {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
-
+        self.poll_local_playback(ctx);
         self.background.fade_duration = if self.library.cover_fades_enabled() {
             self.library.background_fade_ms
         } else {
@@ -1552,28 +1619,7 @@ impl Player {
             ctx,
             !self.library.flat_surfaces && !style.high_contrast && !style.is_xp(),
         );
-        if let Some(message) = self.dialogs.services.embedded.poll(ctx) {
-            self.show_notice(message);
-        }
-        if self.dialogs.services.embedded.ended
-            && let Some(id) = self.dialogs.services.embedded.row
-        {
-            self.account_audio(true);
-            #[cfg(windows)]
-            let was_spotify = self.dialogs.services.embedded.spotify;
-            let next = self.adjacent_embed_track(id, 1);
-            self.dialogs.services.embedded.close();
-            if let Some(next) = next {
-                self.advance_embedded(next, ctx);
-            } else {
-                #[cfg(windows)]
-                if was_spotify {
-                    self.dialogs.services.spotify_player.close();
-                }
-            }
-        }
-        self.sync_video_state();
-        self.tick_levels(ctx);
+        self.poll_embedded_playback(ctx);
         if self.fullscreen_video(ctx) {
             self.observe_lastfm();
             self.flush_volume(ctx);
@@ -1674,12 +1720,7 @@ impl Player {
         if self.mini_player_open {
             self.mini_player(ctx);
         }
-        self.refresh_gapless();
-        self.preload_next(ctx);
-        self.flush_volume(ctx);
-        if !cfg!(windows) || ctx.cumulative_frame_nr() != 0 {
-            self.refresh_windows_controls();
-        }
+        self.finish_playback_tick(ctx);
         if let (Some(log), Some(started)) = (&mut self.frame_log, frame_started) {
             let _ = writeln!(
                 log,

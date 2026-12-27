@@ -461,7 +461,8 @@ impl Embedded {
         if self.spotify {
             return;
         }
-        if self.video() && self.video_rect.is_none() {
+        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
+        if self.video() && self.video_rect.is_none() && !hidden {
             ctx.request_repaint_after(Duration::from_millis(150));
             return;
         }
@@ -494,7 +495,11 @@ impl Embedded {
         }
 
         let bounds = if self.video() {
-            let r = self.video_rect.unwrap();
+            // A new track can start before layout runs again. Use a valid
+            // child size until video_ui supplies the actual panel rectangle.
+            let r = self.video_rect.unwrap_or_else(|| {
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(352., 198.))
+            });
             let k = ctx.pixels_per_point();
             [r.left(), r.top(), r.width(), r.height()].map(|v| (v * k).round() as i32)
         } else {
@@ -503,6 +508,7 @@ impl Embedded {
         // A child WebView can retain :hover after the cursor moves back to egui.
         // Check physical client coordinates only while a video is present.
         if self.video()
+            && !hidden
             && let Some(view) = &self.view
         {
             let hovered = cursor_in_video(frame, bounds);
@@ -524,6 +530,7 @@ impl Embedded {
             ctx.request_repaint();
         }
         if self.video()
+            && !hidden
             && let Some(view) = &self.view
         {
             let cuts = video_cutouts(ctx, bounds);
@@ -722,6 +729,53 @@ mod tests {
         host.spotify_progress(t(3), t(90), false);
         assert_eq!(host.display_position(), t(3));
     }
+    #[test]
+    fn hidden_player_consumes_progress_and_advances_once_without_drawing() {
+        for (minimized, occluded) in [(true, false), (false, true)] {
+            let mut t = crate::ui_tests::TestPlayer::with_library(|l| {
+                l.shuffle = false;
+                l.playlists[0].sort = crate::library::Sort::Added;
+                for id in ["abcdefghijk", "12345678901"] {
+                    l.playlists[0].tracks.push(crate::stream::media_entry(
+                        &format!("https://music-service.invalid/catalog/video/{id}"),
+                        &crate::stream::MediaTrack {
+                            title: id.into(),
+                            artist: "Test".into(),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                l.rebuild_locations();
+            });
+            let ctx = t.harness.ctx.clone();
+            let p = t.player();
+            let first = p.library.track_id((0, 0)).unwrap();
+            let second = p.library.track_id((0, 1)).unwrap();
+            p.start(first, &ctx);
+            assert_eq!(p.adjacent_embed_track(first, 1), Some(second));
+            p.dialogs
+                .services
+                .embedded
+                .event
+                .replace("ytabcdefghijk:30000:60000:0".into());
+            t.logic_only(minimized, occluded);
+            let host = &t.player().dialogs.services.embedded;
+            assert_eq!(host.elapsed.as_secs(), 30);
+            assert!(host.playing);
+            host.event.replace("ytabcdefghijk:30000:60000:1".into());
+            t.logic_only(minimized, occluded);
+            let host = &t.player().dialogs.services.embedded;
+            assert!(!host.playing);
+            assert_eq!(host.row, Some(first));
+            host.event.replace("ytabcdefghijk:end".into());
+            t.logic_only(false, false);
+            assert_eq!(t.player().transport_id(), Some(first));
+            t.logic_only(minimized, occluded);
+            t.logic_only(minimized, occluded);
+            assert_eq!(t.player().transport_id(), Some(second));
+        }
+    }
+
     #[test]
     fn video_scrobble_time_excludes_pauses_and_seeks() {
         let mut t = crate::ui_tests::TestPlayer::new();
