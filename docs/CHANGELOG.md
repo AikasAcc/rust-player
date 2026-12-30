@@ -1,5 +1,9 @@
 # Rust Player – Change Log
 
+## v0.14.4
+
+- The playback bar and queue now show the current cover as soon as the window is restored, even if the song changed while Rust Player was minimized or fully covered.
+
 ## v0.14.3
 
 - Lyrics searches ignore the 🅴 badge at the start or end of song titles. The displayed title stays unchanged. LRCLIB matches with a different duration can still supply plain lyrics.
