@@ -93,6 +93,7 @@ impl Player {
             gain_jobs: HashMap::new(),
             media_job: None,
             media_generation: 0,
+            hidden_cover: None,
             property_jobs: HashMap::new(),
             tag_job: None,
             cached_favorite: None,

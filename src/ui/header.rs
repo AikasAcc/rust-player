@@ -521,14 +521,15 @@ impl Player {
                 };
                 ui.add(egui::Image::new((tex, egui::Vec2::splat(side))).corner_radius(6.));
             } else if let Some(cover) = self.playing.as_ref().and_then(Playing::cover) {
-                let size = cover.texture.size_vec2();
+                let texture = cover.texture(ctx);
+                let size = texture.size_vec2();
                 let side = if ui.available_width() > 200. {
                     46.
                 } else {
                     34.
                 };
                 ui.add(
-                    egui::Image::new((cover.texture.id(), size * (side / size.x.max(size.y))))
+                    egui::Image::new((texture.id(), size * (side / size.x.max(size.y))))
                         .corner_radius(6.),
                 );
             } else if ui.available_width() > 196. {

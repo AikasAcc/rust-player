@@ -2004,6 +2004,90 @@ fn settings_resize_only_responds_to_primary_not_navigation_buttons() {
 }
 
 #[test]
+fn restored_player_uploads_current_cover_after_hidden_track_changes() {
+    let _guard = audio_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let files = [40, 190].map(|red| {
+        let folder = dir.path().join(red.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("track.wav");
+        std::fs::write(&file, test_servers::wav(12.)).unwrap();
+        image::RgbImage::from_pixel(32, 32, image::Rgb([red, 80, 120]))
+            .save(folder.join("cover.png"))
+            .unwrap();
+        file
+    });
+    let mut test = TestPlayer::with_library(|l| {
+        l.volume = 0.;
+        l.shuffle = false;
+        l.crossfade_seconds = 0;
+        l.playlists[0].sort = crate::library::Sort::Added;
+        l.playlists[0].tracks.extend(files);
+        l.rebuild_locations();
+    });
+    let ctx = test.harness.ctx.clone();
+    let mut previous = None;
+    for (index, red) in [40, 190].into_iter().enumerate() {
+        let id = test.player().library.track_id((0, index)).unwrap();
+        test.player().start(id, &ctx);
+        let start = Instant::now();
+        loop {
+            // Hidden frames discard their texture updates in the native renderer.
+            test.logic_only(index == 0, index == 1);
+            if test
+                .player()
+                .playing
+                .as_ref()
+                .is_some_and(|p| p.id == id && p.cover().is_some())
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "waiting for hidden cover"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        test.harness.step();
+        let texture = {
+            let cover = test.player().playing.as_ref().unwrap().cover().unwrap();
+            assert_eq!(cover.pixels()[(0, 0)][0], red);
+            cover.uploaded_texture().expect("visible cover").id()
+        };
+        let uploaded =
+            |out: &egui::FullOutput| out.textures_delta.set.iter().any(|(id, _)| *id == texture);
+        assert!(
+            uploaded(test.harness.output()),
+            "current cover missing from first visible frame"
+        );
+        if let Some(old) = previous.replace(texture) {
+            assert!(
+                test.harness.output().textures_delta.free.contains(&old),
+                "previous GPU texture was not released on restore"
+            );
+        }
+        test.logic_only(true, false);
+        test.harness.step();
+        assert_eq!(
+            test.player()
+                .playing
+                .as_ref()
+                .unwrap()
+                .cover()
+                .unwrap()
+                .uploaded_texture()
+                .unwrap()
+                .id(),
+            texture
+        );
+        assert!(
+            !uploaded(test.harness.output()),
+            "unchanged cover uploaded twice"
+        );
+    }
+}
+
+#[test]
 fn minimized_local_playback_finishes_open_and_advances_without_ui() {
     let _guard = audio_lock();
     let dir = tempfile::tempdir().unwrap();

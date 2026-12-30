@@ -1095,6 +1095,7 @@ struct Player {
     gain_jobs: HashMap<PathBuf, mpsc::Receiver<Result<gain::Report, String>>>,
     media_job: Option<(u64, mpsc::Receiver<Media>)>,
     media_generation: u64,
+    hidden_cover: Option<egui::TextureHandle>,
     property_jobs: HashMap<PathBuf, mpsc::Receiver<TrackProperties>>,
     tag_job: Option<TagJob>,
     cached_favorite: Option<(TrackId, bool)>,
@@ -1376,6 +1377,16 @@ impl eframe::App for Player {
 
 impl Player {
     fn background_playback(&mut self, ctx: &egui::Context) {
+        // Keep the last displayed texture alive if the track changes while hidden.
+        // Its GPU free must also be delivered in a visible frame.
+        if self.hidden_cover.is_none() {
+            self.hidden_cover = self
+                .playing
+                .as_ref()
+                .and_then(Playing::cover)
+                .and_then(background::Cover::uploaded_texture)
+                .cloned();
+        }
         self.sleep_tick(ctx);
         self.lastfm.poll(ctx);
         self.playback_commands(ctx);
@@ -1517,6 +1528,7 @@ impl Player {
 
     /// One frame of the whole window; the headless UI tests call it directly.
     fn frame(&mut self, root: &mut egui::Ui) {
+        self.hidden_cover = None;
         let ctx = &root.ctx().clone();
         let frame_started = self.frame_log.as_ref().map(|_| Instant::now());
         let motion = if self.library.reduce_motion {

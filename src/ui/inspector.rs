@@ -130,12 +130,11 @@ impl Player {
             r.center_top() + egui::vec2(0., size / 2. + 2.),
             egui::Vec2::splat(size - 4. + t * 4.),
         );
-        let scale = ring.size() / art.texture.size_vec2();
-        let cover = egui::Rect::from_center_size(
-            ring.center(),
-            art.texture.size_vec2() * scale.x.min(scale.y),
-        );
-        egui::Image::new(&art.texture)
+        let texture = art.texture(ui.ctx());
+        let scale = ring.size() / texture.size_vec2();
+        let cover =
+            egui::Rect::from_center_size(ring.center(), texture.size_vec2() * scale.x.min(scale.y));
+        egui::Image::new(texture)
             .corner_radius(8.)
             .paint_at(ui, cover);
         super::polish::rim(ui, cover, 8., 32);
@@ -192,10 +191,11 @@ impl Player {
                 .show(ui, |ui| {
                     let cover_edge = cover_edge.min(ui.available_width());
                     if let Some(artwork) = playing.cover() {
-                        let size = artwork.texture.size_vec2();
+                        let texture = artwork.texture(ui.ctx());
+                        let size = texture.size_vec2();
                         let response = ui.add(
                             egui::Image::new((
-                                artwork.texture.id(),
+                                texture.id(),
                                 size * (cover_edge / size.x.max(size.y)),
                             ))
                             .corner_radius(6)
@@ -241,7 +241,7 @@ impl Player {
                 });
         }
         if let Some((pixels, title, artist, source)) = cover_open {
-            self.open_cover_viewer(&ui.ctx().clone(), pixels, title, artist, source);
+            self.open_cover_viewer(pixels, title, artist, source);
         }
     }
 
@@ -328,15 +328,13 @@ impl Player {
             ui.weak("No cover artwork");
             return;
         };
-        let size = artwork.texture.size_vec2();
+        let texture = artwork.texture(ui.ctx());
+        let size = texture.size_vec2();
         let available = ui.available_size();
         let scale = (available.x / size.x).min(available.y / size.y).max(0.01);
         let response = ui
             .centered_and_justified(|ui| {
-                ui.add(
-                    egui::Image::new((artwork.texture.id(), size * scale))
-                        .sense(egui::Sense::click()),
-                )
+                ui.add(egui::Image::new((texture.id(), size * scale)).sense(egui::Sense::click()))
             })
             .inner;
         if response.double_clicked() {
@@ -347,7 +345,7 @@ impl Player {
                 .library
                 .track_path(playing.id)
                 .map(|path| path.to_path_buf());
-            self.open_cover_viewer(&ui.ctx().clone(), pixels, title, artist, source);
+            self.open_cover_viewer(pixels, title, artist, source);
         } else {
             response.on_hover_text("Double-click to open artwork");
         }

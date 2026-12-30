@@ -364,14 +364,13 @@ impl Player {
 
     pub(crate) fn open_cover_viewer(
         &mut self,
-        ctx: &egui::Context,
         pixels: std::sync::Arc<image::RgbaImage>,
         title: String,
         artist: String,
         source: Option<PathBuf>,
     ) {
         self.dialogs.cover_viewer = Some(CoverViewer {
-            cover: background::Cover::new(ctx, pixels.as_ref().clone()),
+            cover: background::Cover::new(pixels),
             title,
             artist,
             source,
@@ -402,15 +401,13 @@ impl Player {
                     ui.weak(&viewer.artist);
                 }
                 ui.add_space(8.0);
-                let size = viewer.cover.texture.size_vec2();
+                let texture = viewer.cover.texture(ctx);
+                let size = texture.size_vec2();
                 let available = ui.available_size();
                 let limit = available.x.min((available.y - 58.0).max(120.0)).min(700.0);
                 let response = ui.add(
-                    egui::Image::new((
-                        viewer.cover.texture.id(),
-                        size * (limit / size.x.max(size.y)),
-                    ))
-                    .sense(egui::Sense::click()),
+                    egui::Image::new((texture.id(), size * (limit / size.x.max(size.y))))
+                        .sense(egui::Sense::click()),
                 );
                 response.on_hover_text("Artwork preview");
                 ui.add_space(8.0);

@@ -194,7 +194,8 @@ impl Player {
                 let Some(cover) = self.playing.as_ref().and_then(Playing::cover) else {
                     return;
                 };
-                let size = cover.texture.size_vec2();
+                let texture = cover.texture(painter.ctx());
+                let size = texture.size_vec2();
                 let scale = (width / size.x).min(height / size.y).max(0.0);
                 let fitted = size * scale;
                 let rect = egui::Rect::from_min_size(
@@ -202,7 +203,7 @@ impl Player {
                     fitted,
                 );
                 painter.image(
-                    cover.texture.id(),
+                    texture.id(),
                     rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,

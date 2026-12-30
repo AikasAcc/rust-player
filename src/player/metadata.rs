@@ -257,7 +257,7 @@ impl Player {
                         .image
                         .as_deref()
                         .and_then(cover_image)
-                        .map(|image| background::Cover::new(ctx, image));
+                        .map(background::Cover::new);
                 } else {
                     playing.artwork_status =
                         result.err().unwrap_or("No matching public artwork found.");

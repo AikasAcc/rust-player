@@ -207,7 +207,7 @@ impl Player {
             .cover
             .as_deref()
             .and_then(cover_image)
-            .map(|image| background::Cover::new(ctx, image));
+            .map(background::Cover::new);
         if cover.is_none()
             || media
                 .cover

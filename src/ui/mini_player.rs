@@ -61,7 +61,10 @@ impl Player {
         let buttons = self.taskbar_buttons();
         let favorite = self.current_is_favorite();
         let media = self.playing.as_ref().map(|p| {
-            let art = p.cover().map(|a| (a.texture.id(), a.texture.size_vec2()));
+            let art = p.cover().map(|art| {
+                let texture = art.texture(root);
+                (texture.id(), texture.size_vec2())
+            });
             (
                 p.media.title.clone(),
                 p.media.artist.clone(),

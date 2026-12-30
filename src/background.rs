@@ -9,7 +9,7 @@ use std::{
     io::{self, BufReader, Cursor, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     },
@@ -338,18 +338,29 @@ pub fn copy_to_profile(source: &Path, library_path: &Path) -> io::Result<PathBuf
 }
 
 pub struct Cover {
-    pub texture: egui::TextureHandle,
+    texture: OnceLock<egui::TextureHandle>,
     pub accent: Option<[u8; 3]>,
     pixels: Arc<image::RgbaImage>,
 }
 
 impl Cover {
-    pub fn new(ctx: &egui::Context, pixels: image::RgbaImage) -> Self {
+    pub fn new(pixels: impl Into<Arc<image::RgbaImage>>) -> Self {
+        let pixels = pixels.into();
         Self {
             accent: crate::theme::sample_accent(&pixels),
-            texture: texture(ctx, &pixels),
-            pixels: Arc::new(pixels),
+            texture: OnceLock::new(),
+            pixels,
         }
+    }
+
+    /// The native renderer discards texture deltas during logic-only frames.
+    /// Keep the pixels available to background jobs, but upload only when drawn.
+    pub fn texture(&self, ctx: &egui::Context) -> &egui::TextureHandle {
+        self.texture.get_or_init(|| texture(ctx, &self.pixels))
+    }
+
+    pub fn uploaded_texture(&self) -> Option<&egui::TextureHandle> {
+        self.texture.get()
     }
 
     pub fn pixels(&self) -> Arc<image::RgbaImage> {
@@ -1238,8 +1249,8 @@ mod tests {
     #[test]
     fn cover_source_tracks_artwork_identity_and_clears_without_a_cover() {
         let ctx = egui::Context::default();
-        let first = Cover::new(&ctx, RgbaImage::from_pixel(20, 20, Rgba([0, 100, 0, 255])));
-        let second = Cover::new(&ctx, RgbaImage::from_pixel(20, 20, Rgba([100, 0, 0, 255])));
+        let first = Cover::new(RgbaImage::from_pixel(20, 20, Rgba([0, 100, 0, 255])));
+        let second = Cover::new(RgbaImage::from_pixel(20, 20, Rgba([100, 0, 0, 255])));
         let settings = Settings {
             enabled: true,
             source: SourceKind::CurrentCover,
@@ -1293,7 +1304,7 @@ mod tests {
     #[test]
     fn cover_transition_retains_one_frame_and_releases_it_after_fade() {
         let ctx = egui::Context::default();
-        let cover = Cover::new(&ctx, RgbaImage::from_pixel(8, 8, Rgba([80, 50, 20, 255])));
+        let cover = Cover::new(RgbaImage::from_pixel(8, 8, Rgba([80, 50, 20, 255])));
         let settings = Settings {
             enabled: true,
             source: SourceKind::CurrentCover,
