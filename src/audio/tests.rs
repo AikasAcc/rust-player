@@ -519,6 +519,29 @@ fn extra_codecs_are_compiled_in() {
 }
 
 #[test]
+fn spectrum_ring_reads_match_individual_samples_across_wraps_and_gaps() {
+    for size in 0..=17 {
+        let tap = Tap {
+            samples: (1..=size).map(|i| i as f32).collect(),
+            end: 39,
+        };
+        for until in 0..60_u64 {
+            for n in [0, 1, 2, 8, 24, 64] {
+                let mut out = vec![f32::NAN; n];
+                tap.window(until, &mut out);
+                for (i, &got) in out.iter().enumerate() {
+                    let expected = until
+                        .checked_sub((n - i) as u64)
+                        .filter(|t| (39 - size..39).contains(t))
+                        .map_or(0., |t| (1 + t % size) as f32);
+                    assert_eq!(got, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn spectrum_tap_returns_the_frames_just_before_the_play_position() {
     let mut tap = Tap::default();
     // Stereo float frames whose mono mix equals the frame number.

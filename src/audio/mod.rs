@@ -331,16 +331,22 @@ impl Tap {
     fn window(&self, until: u64, out: &mut [f32]) {
         let size = self.samples.len() as u64;
         let oldest = self.end.saturating_sub(size);
-        let first = until.saturating_sub(out.len() as u64);
-        let pad = out.len() - (until - first) as usize;
-        out[..pad].fill(0.0);
-        for (slot, frame) in out[pad..].iter_mut().zip(first..until) {
-            *slot = if frame >= oldest && frame < self.end {
-                self.samples[(frame % size) as usize]
-            } else {
-                0.0
-            };
+        let first = until.saturating_sub(out.len() as u64).max(oldest);
+        let end = until.min(self.end);
+        if first >= end {
+            out.fill(0.);
+            return;
         }
+        // The intersection is contiguous in time, so at most two copies
+        // are needed even when it crosses the end of the ring.
+        let start = out.len() - (until - first) as usize;
+        let len = (end - first) as usize;
+        let offset = (first % size) as usize;
+        let head = len.min(self.samples.len() - offset);
+        out[..start].fill(0.);
+        out[start..start + head].copy_from_slice(&self.samples[offset..offset + head]);
+        out[start + head..start + len].copy_from_slice(&self.samples[..len - head]);
+        out[start + len..].fill(0.);
     }
 }
 

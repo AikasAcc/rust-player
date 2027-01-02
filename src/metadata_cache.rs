@@ -31,7 +31,7 @@ struct CueStamp {
 struct Stamp {
     modified: SystemTime,
     bytes: u64,
-    cue: Option<CueStamp>,
+    cue: Option<Box<CueStamp>>,
 }
 
 impl Default for Stamp {
@@ -64,12 +64,12 @@ impl Stamp {
             return Some(Self {
                 modified,
                 bytes: sheet_meta.len(),
-                cue: Some(CueStamp {
+                cue: Some(Box::new(CueStamp {
                     sheet_modified: modified,
                     sheet_bytes: sheet_meta.len(),
                     audio_modified,
                     audio_bytes: audio_meta.len(),
-                }),
+                })),
             });
         }
         let meta = fs::metadata(p).ok().filter(fs::Metadata::is_file)?;
@@ -112,7 +112,11 @@ fn stamps<'a>(run: &'a [&PathBuf]) -> impl Iterator<Item = Option<Stamp>> + 'a {
     let listing = (run.len() >= LIST_FOLDER_FROM)
         .then(|| run[0].parent())
         .flatten()
-        .filter(|folder| !folder.as_os_str().is_empty() && crate::cue::reference(run[0]).is_none())
+        .filter(|folder| {
+            !folder.as_os_str().is_empty()
+                && !crate::stream::is_stream(run[0])
+                && crate::cue::reference(run[0]).is_none()
+        })
         .map(folder_stamps);
     // A disconnected library can contain thousands of siblings. Only a
     // definite missing parent rules them all out. Virtual paths still need
@@ -120,6 +124,9 @@ fn stamps<'a>(run: &'a [&PathBuf]) -> impl Iterator<Item = Option<Stamp>> + 'a {
     let absent = matches!(&listing, Some(Err(e)) if e.kind() == io::ErrorKind::NotFound);
     let listing = listing.and_then(Result::ok).unwrap_or_default();
     run.iter().map(move |path| {
+        if crate::stream::is_stream(path) {
+            return None;
+        }
         if absent && !crate::archive::is_member(path) && crate::cue::reference(path).is_none() {
             return None;
         }
@@ -322,8 +329,14 @@ impl Cache {
     }
 }
 
-/// `save()` sends the same path set on many state changes; rebuilding the
-/// HashSet and retaining every entry on each of those frames is pure overhead.
+fn local_paths(paths: Vec<PathBuf>) -> HashSet<PathBuf> {
+    paths
+        .into_iter()
+        .filter(|p| !crate::stream::is_stream(p))
+        .collect()
+}
+
+/// Keep the last path set even when the clean disk index is no longer resident.
 fn prune_if_changed(
     cache: &mut Cache,
     last_keep: &mut Option<HashSet<PathBuf>>,
@@ -331,10 +344,7 @@ fn prune_if_changed(
 ) -> bool {
     // The selected playlist still needs every row during the scan, but streams
     // never produce disk metadata and can have long embedded descriptions.
-    let keep: HashSet<PathBuf> = paths
-        .into_iter()
-        .filter(|p| !crate::stream::is_stream(p))
-        .collect();
+    let keep = local_paths(paths);
     if last_keep.as_ref() == Some(&keep) {
         return false;
     }
@@ -444,45 +454,103 @@ enum Job {
 }
 
 pub struct Indexer(mpsc::Sender<Job>);
+
+fn load_index(file: &Path) -> (Cache, bool) {
+    Cache::load(file).unwrap_or_else(|error| {
+        crate::diagnostics::append_error(
+            "metadata-cache",
+            &format!("Could not load metadata cache: {error}"),
+        );
+        (Cache::default(), false)
+    })
+}
+
+// Keep consecutive scans hot. After the burst, the visible views already
+// own their tags, so the indexer doesn't need a second large copy in RAM.
+fn next_job(
+    recv: &mpsc::Receiver<Job>,
+    resident: &mut Option<Cache>,
+    dirty: bool,
+    grace: std::time::Duration,
+) -> Result<Job, mpsc::RecvTimeoutError> {
+    if !dirty
+        && resident
+            .as_ref()
+            .is_some_and(|cache| cache.entries.len() >= 512)
+    {
+        let result = recv.recv_timeout(grace);
+        if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+            *resident = None;
+        }
+        return result;
+    }
+    recv.recv().map_err(Into::into)
+}
+
 impl Indexer {
     pub fn new(file: PathBuf) -> Self {
         let (send, recv) = mpsc::channel::<Job>();
         thread::spawn(move || {
-            let (mut cache, mut dirty) = Cache::load(&file).unwrap_or_else(|error| {
-                crate::diagnostics::append_error(
-                    "metadata-cache",
-                    &format!("Could not load metadata cache: {error}"),
-                );
-                (Cache::default(), false)
-            });
+            let (initial, mut dirty) = load_index(&file);
+            let mut resident = Some(initial);
             let mut save_failed = false;
-            let mut last_keep = None;
-            for job in recv {
-                match job {
+            let mut last_keep: Option<HashSet<PathBuf>> = None;
+            loop {
+                let job = match next_job(
+                    &recv,
+                    &mut resident,
+                    dirty,
+                    std::time::Duration::from_secs(3),
+                ) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                // Ordinary settings saves often have exactly the same paths.
+                // They must not wake a cold index or trigger disk reads.
+                let reload = || {
+                    let (cache, changed) = load_index(&file);
+                    dirty |= changed;
+                    cache
+                };
+                let cache = match job {
                     Job::Startup {
                         snapshot,
                         reply,
                         ctx,
                     } => {
+                        let cache = resident.get_or_insert_with(reload);
                         let (tracks, changed) =
                             cache.scan(&snapshot.paths[snapshot.selected.clone()]);
                         dirty |= changed;
                         let _ = reply.send(Indexed::prepare(&snapshot, tracks));
                         ctx.request_repaint();
-                        dirty |= prune_if_changed(&mut cache, &mut last_keep, snapshot.paths);
+                        dirty |= prune_if_changed(cache, &mut last_keep, snapshot.paths);
+                        cache
                     }
                     Job::Scan { paths, reply, ctx } => {
+                        let cache = resident.get_or_insert_with(reload);
                         let (tracks, changed) = cache.scan(&paths);
                         dirty |= changed;
                         let _ = reply.send(Indexed::Tracks(tracks));
                         ctx.request_repaint();
+                        cache
                     }
                     Job::Paths(paths) => {
-                        dirty |= prune_if_changed(&mut cache, &mut last_keep, paths);
+                        let keep = local_paths(paths);
+                        if resident.is_none() && last_keep.as_ref() == Some(&keep) {
+                            continue;
+                        }
+                        let cache = resident.get_or_insert_with(reload);
+                        if last_keep.as_ref() != Some(&keep) {
+                            dirty |= cache.prune(&keep);
+                            last_keep = Some(keep);
+                        }
+                        cache
                     }
-                }
+                };
                 if dirty {
-                    match save_json(&cache, &file) {
+                    match save_json(cache, &file) {
                         Ok(()) => {
                             dirty = false;
                             save_failed = false;
@@ -671,6 +739,31 @@ mod tests {
             Indexed::prepare(&StartupPaths::collect(&l), tracks),
             Indexed::Tracks(_)
         ));
+    }
+
+    #[test]
+    fn idle_index_only_releases_persisted_entries_and_wakes_for_new_work() {
+        let mut cache = Cache::default();
+        for i in 0..512 {
+            cache
+                .entries
+                .insert(format!("song-{i}").into(), Entry::default());
+        }
+        let mut resident = Some(cache);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Job::Paths(vec![])).unwrap();
+        assert!(next_job(&rx, &mut resident, false, std::time::Duration::ZERO).is_ok());
+        assert!(resident.is_some());
+        tx.send(Job::Paths(vec![])).unwrap();
+        assert!(next_job(&rx, &mut resident, true, std::time::Duration::ZERO).is_ok());
+        assert!(resident.is_some());
+        assert!(matches!(
+            next_job(&rx, &mut resident, false, std::time::Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(resident.is_none());
+        tx.send(Job::Paths(vec![])).unwrap();
+        assert!(next_job(&rx, &mut resident, false, std::time::Duration::ZERO).is_ok());
     }
 
     #[test]

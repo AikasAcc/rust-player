@@ -89,6 +89,9 @@ impl Player {
             ctx,
         );
         let mut frame = egui::Frame::central_panel(&ctx.global_style());
+        if self.background.covers_panel(&background) {
+            frame.fill = egui::Color32::TRANSPARENT;
+        }
         frame.inner_margin.bottom = 0;
         egui::CentralPanel::default()
             .frame(frame)

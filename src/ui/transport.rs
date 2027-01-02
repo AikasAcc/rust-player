@@ -254,6 +254,22 @@ pub(crate) fn seek_bar(
     if commit { position } else { None }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct WaveformKey {
+    rail: egui::Rect,
+    colors: [egui::Color32; 2],
+    split_column: usize,
+    scale: f32,
+    options: egui::epaint::TessellationOptions,
+}
+
+#[derive(Clone, Default)]
+struct WaveformCache {
+    last: Option<WaveformKey>,
+    peaks: Vec<u8>,
+    mesh: std::sync::Arc<egui::Mesh>,
+}
+
 /// Mirrored peak bars, 2 px wide with a 1 px gap; the played part in `played`.
 fn draw_waveform(
     painter: &egui::Painter,
@@ -263,23 +279,92 @@ fn draw_waveform(
     played: egui::Color32,
     rest: egui::Color32,
 ) {
-    const STEP: f32 = 3.0;
     if peaks.is_empty() {
         return;
     }
-    // Quiet recordings still fill the bar: scale to the loudest peak.
-    let loudest = f32::from(peaks.iter().copied().max().unwrap_or(0).max(1));
-    let columns = (rail.width() / STEP).floor().max(1.0) as usize;
+    let columns = (rail.width() / 3.).floor().max(1.0) as usize;
     let split = rail.left() + rail.width() * fraction;
+    let key = WaveformKey {
+        rail,
+        colors: [played, rest],
+        split_column: (0..columns)
+            .take_while(|i| rail.left() + *i as f32 * 3. + 1. <= split)
+            .count(),
+        scale: painter.pixels_per_point(),
+        options: painter.ctx().tessellation_options(|o| *o),
+    };
+    // The existing waveform changes only when playback crosses a bar.
+    // Keep a single mesh per viewport, including the original antialiasing.
+    let id = egui::Id::new(("seek waveform", painter.ctx().viewport_id()));
+    let mesh = painter.ctx().data_mut(|data| {
+        let cached = data.get_temp_mut_or_default::<WaveformCache>(id);
+        if cached.last != Some(key) || cached.peaks != peaks {
+            cached.peaks.clear();
+            cached.peaks.extend_from_slice(peaks);
+            cached.mesh = std::sync::Arc::new(waveform_mesh(key, peaks, columns));
+            cached.last = Some(key);
+        }
+        cached.mesh.clone()
+    });
+    painter.add(egui::Shape::Mesh(mesh));
+}
+
+fn waveform_mesh(key: WaveformKey, peaks: &[u8], columns: usize) -> egui::Mesh {
+    let rail = key.rail;
+    let mut mesh = egui::Mesh::default();
+    // Untextured rectangles only use WHITE_UV and no prepared font discs.
+    let mut tessellator =
+        egui::epaint::Tessellator::new(key.scale, key.options, [1, 1], Vec::new());
+    let loudest = f32::from(peaks.iter().copied().max().unwrap_or(0).max(1));
     for column in 0..columns {
         let first = (column * peaks.len() / columns).min(peaks.len() - 1);
         let end = ((column + 1) * peaks.len() / columns).clamp(first + 1, peaks.len());
         let peak = f32::from(peaks[first..end].iter().copied().max().unwrap_or(0)) / loudest;
-        let x = rail.left() + column as f32 * STEP;
+        let x = rail.left() + column as f32 * 3.;
         let bar = egui::Rect::from_center_size(
             egui::pos2(x + 1.0, rail.center().y),
             egui::vec2(2.0, (peak * rail.height()).max(1.0)),
         );
-        painter.rect_filled(bar, 0.0, if x + 1.0 <= split { played } else { rest });
+        let color = key.colors[usize::from(column >= key.split_column)];
+        tessellator.tessellate_rect(&egui::epaint::RectShape::filled(bar, 0., color), &mut mesh);
     }
+    mesh
+}
+
+#[test]
+fn waveform_cache_respects_seek_peaks_geometry_and_scale() {
+    let ctx = egui::Context::default();
+    let draw = |width, pos, peaks: &[u8], scale| {
+        let input = egui::RawInput::default();
+        ctx.set_pixels_per_point(scale);
+        let mut result = None;
+        let _ = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx();
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            draw_waveform(
+                &painter,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 16.)),
+                peaks,
+                pos,
+                egui::Color32::WHITE,
+                egui::Color32::GRAY,
+            );
+            let id = egui::Id::new(("seek waveform", ctx.viewport_id()));
+            result = ctx
+                .data(|d| d.get_temp::<WaveformCache>(id))
+                .map(|c| c.mesh);
+        });
+        result.unwrap()
+    };
+    let a = draw(30., 0., &[1, 3], 1.);
+    assert!(a.is_valid() && !a.vertices.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&a, &draw(30., 0.01, &[1, 3], 1.)));
+    let b = draw(30., 1., &[1, 3], 1.);
+    assert!(!std::sync::Arc::ptr_eq(&a, &b));
+    assert!(b.vertices.iter().any(|v| v.color == egui::Color32::WHITE));
+    let c = draw(30., 1., &[3, 1], 1.);
+    assert!(!std::sync::Arc::ptr_eq(&b, &c));
+    let d = draw(60., 1., &[3, 1], 1.);
+    assert!(!std::sync::Arc::ptr_eq(&c, &d));
+    assert!(!std::sync::Arc::ptr_eq(&d, &draw(60., 1., &[3, 1], 2.)));
 }

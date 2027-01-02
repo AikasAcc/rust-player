@@ -1299,6 +1299,16 @@ fn load_startup(path: &std::path::Path) -> (LibraryFiles, metadata_cache::Startu
 }
 
 impl eframe::App for Player {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let style = self.display_theme();
+        let color = if !self.library.flat_surfaces && !style.high_contrast && !style.is_xp() {
+            visuals.panel_fill.lerp_to_gamma(egui::Color32::BLACK, 0.24)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180)
+        };
+        color.to_normalized_gamma_f32()
+    }
+
     #[cfg(windows)]
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         if input.viewport_id == egui::ViewportId::ROOT {
@@ -1624,6 +1634,9 @@ impl Player {
         } else {
             crate::theme::FadeDuration(0)
         };
+        // Glow clears before UI layout. Only repaint the backdrop when the
+        // theme changed after that clear, instead of overdrawing every pixel.
+        let cleared = ctx.global_style().visuals.panel_fill;
         self.update_accent(ctx);
         let style = self.display_theme();
         ui::polish::set_liquid(ctx, !self.library.satin_only);
@@ -1638,7 +1651,11 @@ impl Player {
             self.refresh_windows_controls();
             return;
         }
-        if !self.library.flat_surfaces && !style.high_contrast && !style.is_xp() {
+        if !self.library.flat_surfaces
+            && !style.high_contrast
+            && !style.is_xp()
+            && cleared != ctx.global_style().visuals.panel_fill
+        {
             let surface = ctx.global_style().visuals.panel_fill;
             ctx.layer_painter(egui::LayerId::background()).rect_filled(
                 ctx.content_rect(),
@@ -1961,9 +1978,28 @@ fn playlist_text(
     let galley = ui.painter().layout_job(job);
     let bounds =
         egui::Align2([align, egui::Align::Center]).align_size_within_rect(galley.size(), cell);
-    ui.painter()
-        .with_clip_rect(cell)
-        .galley(bounds.min, galley, color);
+    paint_cell(ui.painter(), cell, bounds.min, galley, color);
+}
+
+/// Keep adjacent labels in the same GPU batch when the actual glyphs
+/// already fit. Overhangs and truncated cells retain their exact scissor.
+fn paint_cell(
+    painter: &egui::Painter,
+    cell: egui::Rect,
+    pos: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    color: egui::Color32,
+) {
+    use egui::emath::GuiRounding as _;
+    let bounds = galley
+        .mesh_bounds
+        .translate(pos.round_to_pixels(painter.pixels_per_point()).to_vec2());
+    if cell.contains_rect(bounds) && cell.contains_rect(galley.mesh_bounds.translate(pos.to_vec2()))
+    {
+        painter.galley(pos, galley, color);
+    } else {
+        painter.with_clip_rect(cell).galley(pos, galley, color);
+    }
 }
 
 struct ArtistLinkStyle {
@@ -2363,9 +2399,7 @@ fn playlist_columns(
                     ));
                 }
             }
-            ui.painter()
-                .with_clip_rect(cell)
-                .galley(title_bounds.min, title_galley, color);
+            paint_cell(ui.painter(), cell, title_bounds.min, title_galley, color);
             let Some((name, active)) = artist else {
                 continue;
             };

@@ -573,7 +573,6 @@ impl Player {
                                 );
                                 label_clip.max.x -= 43.0;
                             }
-                            let label_painter = painter.with_clip_rect(label_clip);
                             let align = if artist.is_empty() {
                                 egui::Align2::LEFT_CENTER
                             } else {
@@ -588,8 +587,10 @@ impl Player {
                                 job.wrap.max_width = (label_clip.right() - label.x).max(1.);
                                 job.wrap.max_rows = 1;
                                 job.wrap.break_anywhere = true;
-                                let galley = label_painter.layout_job(job);
-                                label_painter.galley(
+                                let galley = ui.painter().layout_job(job);
+                                crate::paint_cell(
+                                    ui.painter(),
+                                    label_clip,
                                     align.anchor_size(label, galley.size()).min,
                                     galley,
                                     color,

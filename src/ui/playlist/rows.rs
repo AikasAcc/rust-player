@@ -145,9 +145,7 @@ impl Player {
                         let text_width = galley.size().x.min(cell.width());
                         let bounds =
                             egui::Align2::LEFT_CENTER.align_size_within_rect(galley.size(), cell);
-                        painter
-                            .with_clip_rect(cell)
-                            .galley(bounds.min, galley, album_text);
+                        crate::paint_cell(ui.painter(), cell, bounds.min, galley, album_text);
                         let text_rect = egui::Rect::from_min_max(
                             cell.min,
                             egui::pos2(cell.left() + text_width, cell.bottom()),

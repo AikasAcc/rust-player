@@ -99,6 +99,8 @@ pub struct Spectrum {
     im: Vec<f32>,
     hann: Vec<f32>,
     layout: Option<BandLayout>,
+    analysed: Vec<f32>,
+    targets: [f32; BANDS],
     /// Bar heights between 0 and 1.
     pub levels: [f32; BANDS],
     pub trace: [f32; FFT_SIZE],
@@ -121,6 +123,8 @@ impl Default for Spectrum {
             im: vec![0.0; FFT_SIZE / 2],
             hann,
             layout: None,
+            analysed: Vec::new(),
+            targets: [0.; BANDS],
             levels: [0.0; BANDS],
             trace: [0.; FFT_SIZE],
             fps: 0.,
@@ -189,18 +193,23 @@ impl Spectrum {
     /// Analyses `window` (sampled at `rate`) and moves the bars towards it.
     /// Bars rise at once and fall smoothly over `seconds` since the last call.
     pub fn analyse(&mut self, rate: u32, seconds: f32) {
-        self.real_fft();
-        if self
+        let rate_changed = self
             .layout
             .as_ref()
-            .is_none_or(|layout| layout.rate != rate)
-        {
+            .is_none_or(|layout| layout.rate != rate);
+        if rate_changed {
             self.layout = Some(BandLayout::new(rate));
         }
-        let targets = self.layout.as_ref().unwrap().levels(&self.re, &self.im);
+        // Multiple renders can observe the same audio packet. Reuse only
+        // the transform, never the animated levels or their frame timing.
+        if rate_changed || self.analysed != self.window {
+            self.real_fft();
+            self.targets = self.layout.as_ref().unwrap().levels(&self.re, &self.im);
+            self.analysed.clone_from(&self.window);
+        }
         // Capture packets arrive more slowly than a high-refresh display.
         let attack = 1. - (-seconds / 0.009).exp();
-        for (level, target) in self.levels.iter_mut().zip(targets) {
+        for (level, target) in self.levels.iter_mut().zip(self.targets) {
             *level = if target >= *level {
                 *level + (target - *level) * attack
             } else {
@@ -547,6 +556,23 @@ mod tests {
         });
         drop(waves);
         assert!(cancel.load(Relaxed));
+    }
+
+    #[test]
+    fn repeated_packets_keep_animating_and_rate_changes_invalidate_targets() {
+        let mut cached = Spectrum::default();
+        let mut reference = Spectrum::default();
+        cached.window = sine(1000., 48000, 0.5);
+        for rate in [48000, 48000, 44100, 44100, 96000, 96000] {
+            reference.window.clone_from(&cached.window);
+            reference.analysed.clear();
+            reference.analyse(rate, 1. / 320.);
+            cached.analyse(rate, 1. / 320.);
+            assert_eq!(cached.levels, reference.levels);
+        }
+        let before = cached.levels;
+        cached.analyse(96000, 1. / 320.);
+        assert_ne!(before, cached.levels);
     }
 
     #[test]

@@ -425,6 +425,7 @@ struct Effect {
 struct Frame {
     base: egui::TextureHandle,
     blurred: Option<egui::TextureHandle>,
+    opaque: bool,
 }
 
 struct Clip {
@@ -700,6 +701,20 @@ impl Preview {
         }
     }
 
+    /// Only skip the panel fill when every pixel is guaranteed to be covered.
+    pub fn covers_panel(&self, settings: &Settings) -> bool {
+        settings.enabled
+            && matches!(settings.fit, Fit::Cover | Fit::Stretch)
+            && settings.opacity >= 1.
+            && !settings.animate_blur
+            && self.fade_start.is_none()
+            && self
+                .clip
+                .as_ref()
+                .and_then(|clip| clip.frames.get(self.frame))
+                .is_some_and(|frame| frame.opaque)
+    }
+
     pub fn paint(&self, settings: &Settings, ui: &egui::Ui, power_save: bool) {
         if !settings.enabled || !ui.clip_rect().is_positive() {
             return;
@@ -772,18 +787,17 @@ impl Preview {
         if settings.motion == Motion::Aurora && settings.motion_amount > 0. {
             coverage = 1.;
         }
-        ui.painter().rect_filled(
-            rect,
-            0.,
-            Color32::from_black_alpha((settings.dim.clamp(0., 1.) * 255. * coverage) as u8),
-        );
+        let dim = Color32::from_black_alpha((settings.dim.clamp(0., 1.) * 255. * coverage) as u8);
         let strength = settings.liquid_strength.clamp(0., 1.) * coverage;
         if settings.liquid && strength > 0. {
             ui.painter().add(Shape::Mesh(Arc::new(glass_mesh(
                 rect,
                 (self.liquid_time / LIQUID_CYCLE) as f32,
                 strength,
+                dim,
             ))));
+        } else if dim.a() != 0 {
+            ui.painter().rect_filled(rect, 0., dim);
         }
     }
 
@@ -963,7 +977,7 @@ fn displaced_uv(uv: Rect, s: f32, t: f32, phase: f32, strength: f32) -> Pos2 {
 /// A translucent highlight mesh drawn above the darkened wallpaper. The alpha
 /// gradient forms a soft diagonal sheen plus a faint rim light, which reads as
 /// glossy glass instead of moving water.
-fn glass_mesh(area: Rect, phase: f32, strength: f32) -> Mesh {
+fn glass_mesh(area: Rect, phase: f32, strength: f32, dim: Color32) -> Mesh {
     let columns = ((area.width() / 32.0).round() as u32).clamp(2, 40);
     let rows = ((area.height() / 32.0).round() as u32).clamp(2, 28);
     let mut mesh = Mesh::with_texture(egui::TextureId::default());
@@ -980,7 +994,9 @@ fn glass_mesh(area: Rect, phase: f32, strength: f32) -> Mesh {
                     area.min.y + area.height() * t,
                 ),
                 uv: WHITE_UV,
-                color: glass_tint(s, t, phase, strength),
+                // Uniform black under a premultiplied gradient can be
+                // composed at the vertices instead of in a separate pass.
+                color: dim.blend(glass_tint(s, t, phase, strength)),
             });
         }
     }
@@ -999,10 +1015,10 @@ fn glass_mesh(area: Rect, phase: f32, strength: f32) -> Mesh {
 fn glass_tint(s: f32, t: f32, phase: f32, strength: f32) -> Color32 {
     let tau = std::f32::consts::TAU;
     let diagonal = s * 0.7 + t * 0.45 - phase * 0.22;
-    let sheen = (0.5 + 0.5 * (tau * diagonal).cos()).powf(10.0);
+    let sheen = (0.5 + 0.5 * (tau * diagonal).cos()).powi(10);
     let edge_x = (s * (1.0 - s) * 4.0).max(0.0).sqrt();
     let edge_y = (t * (1.0 - t) * 4.0).max(0.0).sqrt();
-    let rim = (1.0 - edge_x * edge_y).powf(4.0);
+    let rim = (1.0 - edge_x * edge_y).powi(4);
     let alpha = ((0.14 * sheen + 0.07 * rim) * strength * 255.0)
         .round()
         .clamp(0.0, 255.0) as u8;
@@ -1135,8 +1151,10 @@ fn prepare_frame(ctx: &egui::Context, rgba: image::RgbaImage, effect: Effect) ->
             image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle);
         texture(ctx, &blur_image(reduced, effect.blur / 2 + 9))
     });
+    let base = blur_image(rgba, effect.blur);
     Frame {
-        base: texture(ctx, &blur_image(rgba, effect.blur)),
+        opaque: base.pixels().all(|p| p.0[3] == 255),
+        base: texture(ctx, &base),
         blurred,
     }
 }
@@ -1184,6 +1202,68 @@ fn downscale(image: DynamicImage, max_width: u32, max_height: u32) -> image::Rgb
 mod tests {
     use super::*;
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+
+    #[test]
+    fn panel_fill_is_elided_only_under_opaque_full_coverage() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut preview = Preview::default();
+        assert!(!preview.covers_panel(&settings));
+        let clip = |a| {
+            still_clip(
+                &ctx,
+                RgbaImage::from_pixel(2, 2, Rgba([40, 90, 120, a])),
+                Effect::default(),
+            )
+        };
+        preview.clip = Some(clip(255));
+        assert!(preview.covers_panel(&settings));
+        settings.fit = Fit::Contain;
+        assert!(!preview.covers_panel(&settings));
+        settings.fit = Fit::Stretch;
+        settings.opacity = 0.7;
+        assert!(!preview.covers_panel(&settings));
+        settings.opacity = 1.;
+        preview.fade_start = Some(1.);
+        assert!(!preview.covers_panel(&settings));
+        preview.fade_start = None;
+        preview.clip = Some(clip(254));
+        assert!(!preview.covers_panel(&settings));
+    }
+
+    #[test]
+    fn combined_glass_matches_two_pass_blend_to_one_byte() {
+        for dim in [0, 45, 95, 160, 255] {
+            let dim = Color32::from_black_alpha(dim);
+            let mesh = glass_mesh(
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(640.)),
+                0.3,
+                1.,
+                dim,
+            );
+            for v in mesh.vertices {
+                let tint = glass_tint(v.pos.x / 640., v.pos.y / 640., 0.3, 1.);
+                for base in [
+                    Color32::WHITE,
+                    Color32::BLACK,
+                    Color32::BLUE,
+                    Color32::from_gray(111),
+                ] {
+                    let old = base.blend(dim).blend(tint);
+                    let new = base.blend(v.color);
+                    assert!(
+                        old.to_array()
+                            .into_iter()
+                            .zip(new.to_array())
+                            .all(|(a, b)| a.abs_diff(b) <= 1)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn camera_path_loops_without_exposing_edges() {
