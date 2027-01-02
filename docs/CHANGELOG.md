@@ -1,5 +1,11 @@
 # Rust Player – Change Log
 
+## v0.14.5
+
+- Large playlists share unchanged track data across undo steps. Rust Player also frees the metadata index when it sits idle and reloads it when needed.
+- The player reuses waveform geometry and spectrum calculations, batches track labels and reduces background overdraw. Animation timing and visual effects stay the same.
+- On Windows, Rust Player shares read-only fallback font data and uses the segment heap.
+
 ## v0.14.4
 
 - The playback bar and queue now show the current cover as soon as the window is restored, even if the song changed while Rust Player was minimized or fully covered.
