@@ -3690,6 +3690,7 @@ dependencies = [
  "libc",
  "lofty",
  "memchr",
+ "memmap2",
  "notify",
  "playwire",
  "rand",

@@ -57,6 +57,7 @@ csv = "1.4"
 
 # Windows: Win32/WinRT APIs and the system TLS (SChannel).
 [target.'cfg(windows)'.dependencies]
+memmap2 = "0.9"
 # Fullscreen events and Esc from the embedded YouTube frame (same version as wry).
 webview2-com = "=0.39.1"
 # Interface::cast for WebView2 memory hints (same ABI as webview2-com).

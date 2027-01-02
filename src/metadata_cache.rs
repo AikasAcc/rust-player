@@ -137,9 +137,9 @@ struct Entry {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(default)]
 struct Cache {
     version: u32,
+    #[serde(default)]
     entries: HashMap<PathBuf, Entry>,
 }
 
@@ -169,15 +169,10 @@ impl Cache {
             }
             Err(error) => return Err(error),
         };
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|error| Self::invalid(file, error))?;
-        if value
-            .get("version")
-            .and_then(serde_json::Value::as_u64)
-            .is_some()
-        {
-            let cache: Self =
-                serde_json::from_value(value).map_err(|error| Self::invalid(file, error))?;
+        // Decode the normal format directly. A JSON value tree would keep a
+        // second, allocation-heavy copy of every track and tag during startup.
+        // Requiring the version field distinguishes a legacy map of paths.
+        if let Ok(cache) = serde_json::from_slice::<Self>(&bytes) {
             if cache.version > CACHE_VERSION {
                 return Err(Self::invalid(
                     file,
@@ -201,7 +196,7 @@ impl Cache {
             ));
         }
         let entries: HashMap<PathBuf, Entry> =
-            serde_json::from_value(value).map_err(|error| Self::invalid(file, error))?;
+            serde_json::from_slice(&bytes).map_err(|error| Self::invalid(file, error))?;
         Ok((
             Self {
                 version: CACHE_VERSION,
@@ -749,6 +744,19 @@ mod tests {
         assert_eq!(cache.entries.len(), 1);
         assert!(cache.entries.contains_key(&path));
         Ok(())
+    }
+
+    #[test]
+    fn versioned_cache_accepts_reordered_fields_and_rejects_broken_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("metadata-cache.json");
+        let value = format!(r#"{{"entries":{{"test.wav":{{}}}},"version":{CACHE_VERSION}}}"#);
+        fs::write(&file, value).unwrap();
+        let (cache, dirty) = Cache::load(&file).unwrap();
+        assert!(!dirty);
+        assert!(cache.entries.contains_key(Path::new("test.wav")));
+        fs::write(&file, br#"{"version":4,"entries":false}"#).unwrap();
+        assert!(Cache::load(&file).is_err());
     }
 
     #[test]

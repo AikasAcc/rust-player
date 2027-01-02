@@ -42,15 +42,59 @@ fn read_font(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(windows)]
+enum SystemFont {
+    Mapped(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+#[cfg(windows)]
+impl std::ops::Deref for SystemFont {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn system_font(path: &Path) -> io::Result<SystemFont> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+
+    // Keep infrequently used glyph tables on disk. A replacement by rename
+    // is fine, but a mapping must never share the file with a writer.
+    let file = File::options()
+        .read(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+        .open(path);
+    if let Ok(file) = file {
+        let len = file.metadata()?.len();
+        if (1..=MAX_FONT_BYTES).contains(&len) {
+            // SAFETY: Only fixed system fonts use this path. Windows denies
+            // concurrent writes/truncation, and memmap2 retains a duplicate
+            // of the read handle for the entire lifetime of the mapping.
+            if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+                return Ok(SystemFont::Mapped(map));
+            }
+        }
+    }
+    // A font installer or another writer can prevent a read-only mapping.
+    read_font(path).map(SystemFont::Owned)
+}
+
 /// Load the system fallback fonts once. Missing fonts are simply skipped: the
 /// bundled epaint fonts still cover the Latin UI, only exotic scripts would
 /// show replacement boxes on a system without these fonts.
 #[cfg(windows)]
-fn system_fallbacks() -> &'static [(String, Vec<u8>)] {
+fn system_fallbacks() -> &'static [(String, SystemFont)] {
     // FontData::from_owned causes epaint to clone each font into a FontVec.
     // These fixed system fonts live for the process lifetime, so each font
     // renderer can borrow the same bytes. Custom fonts remain replaceable.
-    static FONTS: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
+    static FONTS: OnceLock<Vec<(String, SystemFont)>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let directory = std::env::var_os("WINDIR")
             .map(PathBuf::from)
@@ -59,7 +103,7 @@ fn system_fallbacks() -> &'static [(String, Vec<u8>)] {
         SYSTEM_FALLBACKS
             .iter()
             .filter_map(|file| {
-                let bytes = read_font(&directory.join(file)).ok()?;
+                let bytes = system_font(&directory.join(file)).ok()?;
                 skrifa::FontRef::from_index(&bytes, 0).ok()?;
                 Some((format!("system_{file}"), bytes))
             })
@@ -207,6 +251,24 @@ mod tests {
                 assert_eq!(font.as_ptr(), bytes.as_ptr());
             }
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn mapped_font_excludes_writers_and_busy_font_uses_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ttf");
+        std::fs::write(&path, b"example").unwrap();
+        let font = system_font(&path).unwrap();
+        assert!(matches!(font, SystemFont::Mapped(_)));
+        assert_eq!(&*font, b"example");
+        assert!(File::options().write(true).open(&path).is_err());
+        drop(font);
+        let writer = File::options().write(true).open(&path).unwrap();
+        let snapshot = system_font(&path).unwrap();
+        assert!(matches!(snapshot, SystemFont::Owned(_)));
+        writer.set_len(0).unwrap();
+        assert_eq!(&*snapshot, b"example");
     }
 
     #[test]
