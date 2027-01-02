@@ -329,7 +329,12 @@ fn prune_if_changed(
     last_keep: &mut Option<HashSet<PathBuf>>,
     paths: Vec<PathBuf>,
 ) -> bool {
-    let keep: HashSet<PathBuf> = paths.into_iter().collect();
+    // The selected playlist still needs every row during the scan, but streams
+    // never produce disk metadata and can have long embedded descriptions.
+    let keep: HashSet<PathBuf> = paths
+        .into_iter()
+        .filter(|p| !crate::stream::is_stream(p))
+        .collect();
     if last_keep.as_ref() == Some(&keep) {
         return false;
     }
@@ -353,9 +358,16 @@ impl StartupPaths {
         let mut selected = 0..0;
         for (i, p) in library.playlists.iter().enumerate() {
             let start = paths.len();
-            paths.extend_from_slice(&p.tracks);
             if i == library.selected {
+                paths.extend_from_slice(&p.tracks);
                 selected = start..paths.len();
+            } else {
+                paths.extend(
+                    p.tracks
+                        .iter()
+                        .filter(|p| !crate::stream::is_stream(p))
+                        .cloned(),
+                );
             }
         }
         let ordering = initial_order(library, library.selected);
@@ -617,6 +629,24 @@ mod tests {
         let s = StartupPaths::collect(&l);
         assert!(s.selected.is_empty());
         assert_eq!(s.paths.len(), 2);
+    }
+
+    #[test]
+    fn only_selected_streams_reach_the_scan_and_none_stay_in_the_file_cache() {
+        let mut l = Library::default();
+        l.playlists[0].tracks = vec!["local.mp3".into(), "HTTPS://example.org/a".into()];
+        let mut second = l.playlists[0].clone();
+        second.tracks = vec!["http://example.org/b".into(), "other.wav".into()];
+        l.playlists.push(second);
+        l.selected = 1;
+        let snapshot = StartupPaths::collect(&l);
+        assert_eq!(snapshot.paths.len(), 3);
+        assert_eq!(snapshot.paths[snapshot.selected], l.playlists[1].tracks);
+        let mut kept = None;
+        prune_if_changed(&mut Cache::default(), &mut kept, snapshot.paths);
+        let kept = kept.unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(Path::new("other.wav")) && kept.contains(Path::new("local.mp3")));
     }
 
     #[test]

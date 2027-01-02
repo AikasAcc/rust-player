@@ -228,9 +228,9 @@ fn apply_track_edit<T>(items: &mut Vec<T>, index: usize, edit: TrackEdit) {
 #[derive(Clone)]
 struct PlaylistSnapshot {
     list: usize,
-    tracks: Vec<PathBuf>,
+    tracks: Vec<std::sync::Arc<std::path::Path>>,
     ids: Vec<TrackId>,
-    metadata: Vec<TrackInfo>,
+    metadata: Vec<std::sync::Arc<TrackInfo>>,
     has_view: bool,
     sort: Sort,
     descending: bool,

@@ -5,7 +5,9 @@ impl Player {
             .library
             .playlists
             .iter()
-            .flat_map(|playlist| playlist.tracks.iter().cloned())
+            .flat_map(|playlist| &playlist.tracks)
+            .filter(|path| !crate::stream::is_stream(path))
+            .cloned()
             .collect();
         self.indexer.set_paths(paths);
     }

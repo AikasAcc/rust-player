@@ -155,6 +155,41 @@ impl TestPlayer {
 }
 
 #[test]
+fn history_shares_unchanged_rows_but_restores_exact_paths_and_tags() {
+    let mut test = TestPlayer::new();
+    let player = test.player();
+    player.library.playlists[0].tracks = vec!["one.wav".into(), "two.wav".into(), "two.wav".into()];
+    player.library.rebuild_locations();
+    let ids = player.library.playlists[0].ids.clone();
+    let tracks = ["A", "B", "C"].map(|s| TrackInfo {
+        title: s.into(),
+        ..Default::default()
+    });
+    player.views.insert(
+        0,
+        PlaylistView::build(tracks.into(), library::Sort::Added, false),
+    );
+    player.edit_track((0, 0), TrackEdit::Move(1));
+    player.library.playlists[0].tracks[2] = "TWO.wav".into();
+    player.views.get_mut(&0).unwrap().tracks[2].title = "updated".into();
+    player.remove_tracks(0, &[2]);
+    let (a, b) = (&player.undo[0], &player.undo[1]);
+    assert!(std::sync::Arc::ptr_eq(&a.tracks[0], &b.tracks[1]));
+    assert!(std::sync::Arc::ptr_eq(&a.metadata[0], &b.metadata[1]));
+    assert!(!std::sync::Arc::ptr_eq(&a.metadata[2], &b.metadata[2]));
+    player.undo_edit();
+    assert_eq!(player.library.playlists[0].tracks[2].as_os_str(), "TWO.wav");
+    assert_eq!(player.views[&0].tracks[2].title, "updated");
+    player.undo_edit();
+    assert_eq!(player.library.playlists[0].ids, ids);
+    assert_eq!(player.library.playlists[0].tracks[2].as_os_str(), "two.wav");
+    assert_eq!(player.views[&0].tracks[2].title, "C");
+    player.redo_edit();
+    player.redo_edit();
+    assert_eq!(player.library.playlists[0].ids, [ids[1], ids[0]]);
+}
+
+#[test]
 fn starts_without_a_window_and_shows_the_main_controls() {
     let test = TestPlayer::new();
     assert!(test.has("Settings"));

@@ -202,7 +202,7 @@ impl Sort {
     }
 }
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackInfo {
     #[serde(skip)]

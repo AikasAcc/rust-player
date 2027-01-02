@@ -44,8 +44,13 @@ pub const NO_END: &str =
 /// True for `http://` and `https://` entries.
 pub fn is_stream(path: &Path) -> bool {
     path.as_os_str().to_str().is_some_and(|text| {
-        let start = text.get(..8).unwrap_or(text).to_ascii_lowercase();
-        start.starts_with("http://") || start.starts_with("https://")
+        let bytes = text.as_bytes();
+        bytes
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"http://"))
+            || bytes
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"https://"))
     })
 }
 

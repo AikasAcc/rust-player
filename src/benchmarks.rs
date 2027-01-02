@@ -913,3 +913,59 @@ fn favorite_membership_cost() {
         println!("HEART_SAMPLE {indexed} {elapsed}");
     }
 }
+
+/// Run in a separate process so the working set delta covers just undo history.
+#[cfg(windows)]
+#[test]
+#[ignore = "isolated memory and timing benchmark"]
+fn playlist_edit_memory() {
+    let mut test = crate::ui_tests::TestPlayer::new();
+    let player = test.player();
+    let n = 1766;
+    let list = 0;
+    let paths: Vec<_> = (0..n)
+        .map(|i| {
+            PathBuf::from(format!(
+                "C:/Music/Artist {}/Album {}/Track {i}.flac",
+                i / 48,
+                i / 12
+            ))
+        })
+        .collect();
+    let tags = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let mut info = generated_tags(i);
+            info.prepare_search(path);
+            info
+        })
+        .collect();
+    player.library.playlists[list].tracks = paths;
+    player.library.rebuild_locations();
+    player
+        .views
+        .insert(list, PlaylistView::build(tags, library::Sort::Added, false));
+    let before = process_usage().working_set;
+    let start = Instant::now();
+    for index in 0..64 {
+        player.record_edit(list);
+        let p = &mut player.library.playlists[list];
+        p.tracks.swap(index, index + 1);
+        p.ids.swap(index, index + 1);
+        player
+            .views
+            .get_mut(&list)
+            .unwrap()
+            .tracks
+            .swap(index, index + 1);
+    }
+    let elapsed = start.elapsed();
+    let delta = process_usage().working_set.saturating_sub(before);
+    assert_eq!(player.undo.len(), 64);
+    println!(
+        "64 edits, delta KiB {}, time us {}",
+        delta / 1024,
+        elapsed.as_micros()
+    );
+}

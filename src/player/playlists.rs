@@ -309,14 +309,65 @@ impl Player {
         self.refresh_playback_ids(saved);
     }
 
-    pub(crate) fn snapshot_playlist(&self, list: usize) -> PlaylistSnapshot {
+    fn snapshot_playlist(
+        &self,
+        list: usize,
+        previous: Option<&PlaylistSnapshot>,
+    ) -> PlaylistSnapshot {
+        use std::sync::Arc;
         let playlist = &self.library.playlists[list];
         let view = self.views.get(&list);
+        // Share only exact matches. Stable IDs survive reorders, but a relink
+        // or a tag edit can change the data associated with the same ID.
+        let mut positions = None;
+        let mut prior = |index: usize| {
+            let old = previous?;
+            let id = playlist.ids.get(index)?;
+            let pos = if old.ids.get(index) == Some(id) {
+                index
+            } else {
+                *positions
+                    .get_or_insert_with(|| {
+                        old.ids
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(i, id)| (id, i))
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .get(id)?
+            };
+            Some((old, pos))
+        };
+        let tracks = playlist
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                prior(i)
+                    .and_then(|(old, pos)| old.tracks.get(pos))
+                    .filter(|p| p.as_os_str() == path.as_os_str())
+                    .cloned()
+                    .unwrap_or_else(|| Arc::from(path.as_path()))
+            })
+            .collect();
+        let metadata = view
+            .into_iter()
+            .flat_map(|v| &v.tracks)
+            .enumerate()
+            .map(|(i, info)| {
+                prior(i)
+                    .and_then(|(old, pos)| old.metadata.get(pos))
+                    .filter(|p| p.as_ref() == info)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(info.clone()))
+            })
+            .collect();
         PlaylistSnapshot {
             list,
-            tracks: playlist.tracks.clone(),
+            tracks,
             ids: playlist.ids.clone(),
-            metadata: view.map(|view| view.tracks.clone()).unwrap_or_default(),
+            metadata,
             has_view: view.is_some(),
             sort: playlist.sort,
             descending: playlist.descending,
@@ -326,7 +377,8 @@ impl Player {
     }
 
     pub(crate) fn record_edit(&mut self, list: usize) {
-        self.undo.push(self.snapshot_playlist(list));
+        let prior = self.undo.iter().rev().find(|s| s.list == list);
+        self.undo.push(self.snapshot_playlist(list, prior));
         if self.undo.len() > 64 {
             self.undo.remove(0);
         }
@@ -337,7 +389,11 @@ impl Player {
         let saved = self.previously_saved();
         {
             let playlist = &mut self.library.playlists[snapshot.list];
-            playlist.tracks = snapshot.tracks;
+            playlist.tracks = snapshot
+                .tracks
+                .into_iter()
+                .map(|path| path.to_path_buf())
+                .collect();
             playlist.ids = snapshot.ids;
             playlist.sort = snapshot.sort;
             playlist.descending = snapshot.descending;
@@ -351,7 +407,11 @@ impl Player {
             self.views.insert(
                 snapshot.list,
                 PlaylistView::for_list(
-                    snapshot.metadata,
+                    snapshot
+                        .metadata
+                        .into_iter()
+                        .map(std::sync::Arc::unwrap_or_clone)
+                        .collect(),
                     &self.library,
                     &self.listening,
                     snapshot.list,
@@ -371,7 +431,8 @@ impl Player {
             self.status = "Nothing to undo.".into();
             return;
         };
-        self.redo.push(self.snapshot_playlist(snapshot.list));
+        self.redo
+            .push(self.snapshot_playlist(snapshot.list, Some(&snapshot)));
         self.apply_playlist_snapshot(snapshot);
         self.status = "Undid playlist edit.".into();
     }
@@ -381,7 +442,8 @@ impl Player {
             self.status = "Nothing to redo.".into();
             return;
         };
-        self.undo.push(self.snapshot_playlist(snapshot.list));
+        self.undo
+            .push(self.snapshot_playlist(snapshot.list, Some(&snapshot)));
         self.apply_playlist_snapshot(snapshot);
         self.status = "Redid playlist edit.".into();
     }
